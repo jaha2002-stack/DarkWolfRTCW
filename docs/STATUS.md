@@ -13,6 +13,10 @@
 - [Debug 47058647762](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47058647762) подтвердил проверку исходников и компиляцию DXC. На шаге сборки runtime получен exit code 1. Диагностический ZIP не создан; аннотация GitHub не содержит первичного сообщения MSBuild, журнал недоступен из облачной среды.
 - Оба запуска использовали `main` на `53237ee1cad2186365bf61f381cee130de905f41`. Изменения от выбранного `b169834` относятся к handoff и отдельному AppVeyor. Входы Lab и GitHub workflow совпадают. [Как проверить Release на ПК](TEST_PROTOCOL.md).
 
+### Первый запуск на ПК владельца
+
+DXR OFF завершился с `-1073741515` (`0xC0000135 / STATUS_DLL_NOT_FOUND`) до engine log. В Release packaging подтверждён пропуск `sl.interposer.dll`, хотя IceBridge линкуется с Streamline. Исправленный набор и рецепт сборки включают `sl.interposer.dll` и `sl.common.dll` с лицензиями. SHA-256 обеих DLL совпал побайтно с production-файлами из официального [NVIDIA Streamline SDK 2.10.3](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.10.3), сам архив SDK проверен по опубликованному SHA-256. Лаунчер проверяет файлы и Microsoft Visual C++ x64 и прерывает парный прогон при сбое DXR OFF. Повторный запуск на ПК ожидается.
+
 ## Предложение по первым трём этапам
 
 | Этап | Объём и зависимости | Gate |

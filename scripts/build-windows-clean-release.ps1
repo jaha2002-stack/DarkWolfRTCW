@@ -128,6 +128,22 @@ try {
         }
     }
 
+    # WolfSP links the Streamline interposer even in the native-resolution profile.
+    $streamlineHashes = @{
+        'sl.interposer.dll' = 'FABB19BB6495D743182C1BC51BCBBDC4481ACC3DCAF445403F0B304A31A56CCC'
+        'sl.common.dll' = 'ECA8C0F1D4AF654103A2F8B315E91FCD54EE4437570AC20C90AB78131C791274'
+    }
+    foreach ($dll in $streamlineHashes.Keys) {
+        $source = Join-Path $RepoRoot $dll
+        if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $streamlineHashes[$dll]) {
+            throw "Unexpected SHA-256 for Streamline SDK 2.10.3 file: $dll"
+        }
+        Copy-Item -LiteralPath $source -Destination $dist
+    }
+    $licenseDir = Join-Path $dist 'licenses/streamline'
+    New-Item -ItemType Directory -Path $licenseDir -Force | Out-Null
+    Copy-Item -Path (Join-Path $RepoRoot 'docs/p00/streamline/*') -Destination $licenseDir
+
     $batDir = Join-Path $RepoRoot 'test-bats'
     if (Test-Path -LiteralPath $batDir) {
         Get-ChildItem -Path $batDir -Filter '*.bat' -File | ForEach-Object {

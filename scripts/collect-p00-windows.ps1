@@ -37,6 +37,20 @@ $pk3 = @(Get-ChildItem -LiteralPath $main -Filter '*.pk3' -File)
 if ($pk3.Count -eq 0) {
     throw "No RTCW PK3 files in $main. Supply the data from your own installation."
 }
+
+# OpenAL and Streamline use the shared Microsoft Visual C++ runtime.
+$system32 = Join-Path $env:windir 'System32'
+$missingRuntime = @(
+    foreach ($dll in @('MSVCP140.dll', 'MSVCP140_ATOMIC_WAIT.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll')) {
+        if (!(Test-Path -LiteralPath (Join-Path $root $dll) -PathType Leaf) -and
+            !(Test-Path -LiteralPath (Join-Path $system32 $dll) -PathType Leaf)) {
+            $dll
+        }
+    }
+)
+if ($missingRuntime.Count -gt 0) {
+    throw "Microsoft Visual C++ x64 runtime is missing ($($missingRuntime -join ', ')). Install it from https://aka.ms/vc14/vc_redist.x64.exe and rerun."
+}
 if ($SavePath) {
     $save = Get-Item -LiteralPath $SavePath
     if ($save.PSIsContainer -or $save.Extension -ne '.svg') {
@@ -132,5 +146,8 @@ finally {
 }
 
 if ($null -eq $exitCode -or $exitCode -ne 0 -or $copied -eq 0) {
+    if ($exitCode -eq -1073741515) {
+        throw "Windows loader failed (0xC0000135, DLL not found). Send $zip."
+    }
     throw "Incomplete run: engine exit=$exitCode, current engine logs=$copied. Inspect $zip."
 }
