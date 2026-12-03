@@ -16,6 +16,7 @@ extern void __cdecl Com_Printf(const char* fmt, ...);
 #include <thread>
 #include <atomic>
 #include <algorithm>
+#include <utility>
 #include <string>
 #include <string.h>
 #include <stdio.h>
@@ -656,6 +657,7 @@ struct glRaytracingSceneUploadBuffer_t
 struct glRaytracingSceneState_t
 {
 	std::vector<glRaytracingMeshRecord_t> meshes;
+	std::vector<ComPtr<ID3D12Resource>> replacedBlas;
 	std::vector<glRaytracingInstanceRecord_t> instances;
 	std::vector<int> activeInstanceIndices;
 	std::vector<D3D12_RAYTRACING_INSTANCE_DESC> cpuInstanceDescs;
@@ -701,6 +703,15 @@ struct glRaytracingSceneState_t
 };
 
 static glRaytracingSceneState_t g_glRaytracingScene;
+
+static void glRaytracingRetainReplacedBlas(glRaytracingBuffer_t& buffer)
+{
+	// The last published TLAS can still reference this address, including on
+	// frames where the build interval reuses that TLAS after a mesh update.
+	if (buffer.resource)
+		g_glRaytracingScene.replacedBlas.push_back(std::move(buffer.resource));
+	buffer = glRaytracingBuffer_t();
+}
 
 void glRaytracingClear(void);
 
@@ -901,7 +912,7 @@ static int glRaytracingEnsureMeshResultBuffers(glRaytracingMeshRecord_t* mesh, U
 	{
 		if (!mesh->blasResult[i].resource || mesh->blasResultSize < requiredResult)
 		{
-			mesh->blasResult[i].resource.Reset();
+			glRaytracingRetainReplacedBlas(mesh->blasResult[i]);
 			mesh->blasResult[i] = glRaytracingCreateBuffer(
 				g_glRaytracingCmd.device.Get(),
 				requiredResult,
@@ -915,7 +926,7 @@ static int glRaytracingEnsureMeshResultBuffers(glRaytracingMeshRecord_t* mesh, U
 	}
 
 	if (!mesh->descCpu.allowUpdate)
-		mesh->blasResult[1].resource.Reset();
+		glRaytracingRetainReplacedBlas(mesh->blasResult[1]);
 
 	mesh->blasResultSize = requiredResult;
 	return 1;
@@ -1407,6 +1418,9 @@ static int glRaytracingBuildSceneInternal(void)
 		return 0;
 
 	glRaytracingWaitFenceValue(tlasFenceValue, "TLAS submission");
+	const UINT64 completedFence = g_glRaytracingCmd.fence->GetCompletedValue();
+	if (completedFence == UINT64_MAX || completedFence < tlasFenceValue)
+		return 0;
 
 	g_glRaytracingScene.currentTLASIndex = glRaytracingGetInactiveTLASIndex();
 	g_glRaytracingScene.activeInstanceCount = activeCount;
@@ -1414,6 +1428,8 @@ static int glRaytracingBuildSceneInternal(void)
 	g_glRaytracingScene.tlasBuilt = 1;
 	g_glRaytracingScene.tlasNeedsRebuild = 0;
 	g_glRaytracingScene.tlasNeedsUpdate = 0;
+	// This signal follows earlier lighting dispatches on the same direct queue.
+	g_glRaytracingScene.replacedBlas.clear();
 
 	for (size_t i = 0; i < g_glRaytracingScene.instances.size(); ++i)
 	{
@@ -1527,8 +1543,8 @@ int glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytraci
 	mesh->vertexBuffer.resource.Reset();
 	mesh->indexBuffer.resource.Reset();
 	mesh->blasScratch.resource.Reset();
-	mesh->blasResult[0].resource.Reset();
-	mesh->blasResult[1].resource.Reset();
+	glRaytracingRetainReplacedBlas(mesh->blasResult[0]);
+	glRaytracingRetainReplacedBlas(mesh->blasResult[1]);
 	mesh->blasBuilt = 0;
 	mesh->dirty = 1;
 	mesh->currentBlasIndex = 0;

@@ -72,6 +72,11 @@ $uploadCalls = [regex]::Matches($ray, '\bglRaytracingLightingUpload(?:Lights|Con
 if ($uploadCalls.Count -ne 3 -or $ray -notmatch $fencedUpload) {
     throw 'Lab lighting buffers must be uploaded only by LightingExecute after acquiring the fenced command list.'
 }
+$safeBlasReplacement = 'glRaytracingRetainReplacedBlas\(mesh->blasResult\[0\]\);\s*glRaytracingRetainReplacedBlas\(mesh->blasResult\[1\]\);'
+$safeBlasRelease = '(?s)if \(completedFence == UINT64_MAX \|\| completedFence < tlasFenceValue\)\s*return 0;[^{}]*g_glRaytracingScene.replacedBlas.clear\(\);'
+if ($ray -notmatch $safeBlasReplacement -or $ray -notmatch $safeBlasRelease) {
+    throw 'Replaced mesh BLAS must stay alive until a new TLAS completes on the shared queue.'
+}
 $chunkMarker = 'static const char* const g_glRaytracingLightingHlslParts[] ='
 $hlslStart = $ray.IndexOf($chunkMarker, [StringComparison]::Ordinal)
 if ($hlslStart -lt 0) { throw 'MSVC-safe embedded Lab HLSL chunk array is missing.' }
