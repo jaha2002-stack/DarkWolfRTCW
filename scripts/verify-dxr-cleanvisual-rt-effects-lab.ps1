@@ -67,6 +67,11 @@ if ($scalarCount.Sum -ne 64) {
 
 $rayPath = Join-Path $RepoRoot 'src/opengl/gl_d3d12raylight.cpp'
 $ray = [IO.File]::ReadAllText($rayPath)
+$fencedUpload = '(?s)bool glRaytracingLightingExecute\([^)]*\).*?if \(!glRaytracingBeginCmd\(\)\)\s*return false;\s*glRaytracingLightingUploadLights\(\);\s*glRaytracingLightingUploadConstants\(\);\s*if \(needsResolve\)\s*glRaytracingLightingUploadResolveConstants\(\);'
+$uploadCalls = [regex]::Matches($ray, '\bglRaytracingLightingUpload(?:Lights|Constants|ResolveConstants)\(\);')
+if ($uploadCalls.Count -ne 3 -or $ray -notmatch $fencedUpload) {
+    throw 'Lab lighting buffers must be uploaded only by LightingExecute after acquiring the fenced command list.'
+}
 $chunkMarker = 'static const char* const g_glRaytracingLightingHlslParts[] ='
 $hlslStart = $ray.IndexOf($chunkMarker, [StringComparison]::Ordinal)
 if ($hlslStart -lt 0) { throw 'MSVC-safe embedded Lab HLSL chunk array is missing.' }

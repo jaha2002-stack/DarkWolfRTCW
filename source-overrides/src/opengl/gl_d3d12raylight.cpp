@@ -2764,7 +2764,7 @@ static int glRaytracingLightingCreateBuffers(void)
 		g_glRaytracingLighting.lightBuffer.resource;
 }
 
-static void glRaytracingLightingUpdateConstants(void)
+static void glRaytracingLightingUploadConstants(void)
 {
 	glRaytracingLightingConstants_t upload = g_glRaytracingLighting.constants;
 	upload.passMode = 0;
@@ -2775,7 +2775,7 @@ static void glRaytracingLightingUpdateConstants(void)
 		sizeof(upload));
 }
 
-static void glRaytracingLightingUpdateResolveConstants(void)
+static void glRaytracingLightingUploadResolveConstants(void)
 {
 	glRaytracingLightingConstants_t upload = g_glRaytracingLighting.constants;
 	upload.passMode = 1;
@@ -2786,7 +2786,7 @@ static void glRaytracingLightingUpdateResolveConstants(void)
 		sizeof(upload));
 }
 
-static void glRaytracingLightingUpdateLights(void)
+static void glRaytracingLightingUploadLights(void)
 {
 	if (g_glRaytracingLighting.cpuLights.empty())
 		return;
@@ -3221,9 +3221,6 @@ bool glRaytracingLightingInit(void)
 	g_glRaytracingLighting.historyValid = 0;
 	g_glRaytracingLighting.havePreviousView = 0;
 
-	glRaytracingLightingUpdateConstants();
-	glRaytracingLightingUpdateResolveConstants();
-
 	g_glRaytracingLighting.initialized = true;
 	glRaytracingLog("glRaytracingLightingInit ok");
 	return true;
@@ -3242,6 +3239,7 @@ bool glRaytracingLightingIsInitialized(void)
 	return g_glRaytracingLighting.initialized;
 }
 
+// These setters stage CPU data. Only LightingExecute uploads it after the previous dispatch fence.
 void glRaytracingLightingClearLights(bool clearPersistant)
 {
 	if (clearPersistant)
@@ -3269,8 +3267,6 @@ void glRaytracingLightingClearLights(bool clearPersistant)
 
 	g_glRaytracingLighting.constants.lightCount =
 		(uint32_t)g_glRaytracingLighting.cpuLights.size();
-
-	glRaytracingLightingUpdateConstants();
 }
 
 bool glRaytracingLightingAddLight(const glRaytracingLight_t* light)
@@ -3284,8 +3280,6 @@ bool glRaytracingLightingAddLight(const glRaytracingLight_t* light)
 	g_glRaytracingLighting.cpuLights.push_back(*light);
 	g_glRaytracingLighting.constants.lightCount = (uint32_t)g_glRaytracingLighting.cpuLights.size();
 
-	glRaytracingLightingUpdateLights();
-	glRaytracingLightingUpdateConstants();
 	return true;
 }
 
@@ -3295,7 +3289,6 @@ void glRaytracingLightingSetAmbient(float r, float g, float b, float intensity)
 	g_glRaytracingLighting.constants.ambientColor[1] = g;
 	g_glRaytracingLighting.constants.ambientColor[2] = b;
 	g_glRaytracingLighting.constants.ambientColor[3] = intensity;
-	glRaytracingLightingUpdateConstants();
 }
 
 void glRaytracingLightingSetCameraPosition(float x, float y, float z)
@@ -3304,7 +3297,6 @@ void glRaytracingLightingSetCameraPosition(float x, float y, float z)
 	g_glRaytracingLighting.constants.cameraPos[1] = y;
 	g_glRaytracingLighting.constants.cameraPos[2] = z;
 	g_glRaytracingLighting.constants.cameraPos[3] = 1.0f;
-	glRaytracingLightingUpdateConstants();
 }
 
 void glRaytracingLightingSetInvViewProjMatrix(const float* m16)
@@ -3313,7 +3305,6 @@ void glRaytracingLightingSetInvViewProjMatrix(const float* m16)
 		return;
 
 	memcpy(g_glRaytracingLighting.constants.invViewProj, m16, sizeof(float) * 16);
-	glRaytracingLightingUpdateConstants();
 }
 
 void glRaytracingLightingSetInvViewMatrix(const float* m16)
@@ -3338,7 +3329,6 @@ void glRaytracingLightingSetInvViewMatrix(const float* m16)
 	memcpy(g_glRaytracingLighting.previousView, m16, sizeof(float) * 16);
 	g_glRaytracingLighting.havePreviousView = 1;
 	memcpy(g_glRaytracingLighting.constants.invViewMatrix, m16, sizeof(float) * 16);
-	glRaytracingLightingUpdateConstants();
 }
 
 void glRaytracingLightingSetEffectsOptions(const glRaytracingEffectsOptions_t* options)
@@ -3414,8 +3404,6 @@ void glRaytracingLightingSetEffectsOptions(const glRaytracingEffectsOptions_t* o
 	g_glRaytracingLighting.constants.effects = o;
 	if (!o.temporalEnabled || oldTemporal != o.temporalEnabled)
 		g_glRaytracingLighting.historyValid = 0;
-	glRaytracingLightingUpdateConstants();
-	glRaytracingLightingUpdateResolveConstants();
 }
 
 void glRaytracingLightingResetHistory(void)
@@ -3423,50 +3411,41 @@ void glRaytracingLightingResetHistory(void)
 	g_glRaytracingLighting.historyValid = 0;
 	g_glRaytracingLighting.havePreviousView = 0;
 	memset(g_glRaytracingLighting.previousView, 0, sizeof(g_glRaytracingLighting.previousView));
-	glRaytracingLightingUpdateConstants();
-	glRaytracingLightingUpdateResolveConstants();
 }
 
 void glRaytracingLightingSetNormalReconstructSign(float signValue)
 {
 	g_glRaytracingLighting.constants.normalReconstructZ = signValue;
-	glRaytracingLightingUpdateConstants();
 }
 
 void glRaytracingLightingEnableSpecular(int enable)
 {
 	g_glRaytracingLighting.constants.enableSpecular = enable ? 1u : 0u;
-	glRaytracingLightingUpdateConstants();
 }
 
 void glRaytracingLightingEnableHalfLambert(int enable)
 {
 	g_glRaytracingLighting.constants.enableHalfLambert = enable ? 1u : 0u;
-	glRaytracingLightingUpdateConstants();
 }
 
 void glRaytracingLightingSetShadowBias(float bias)
 {
 	g_glRaytracingLighting.constants.shadowBias = bias;
-	glRaytracingLightingUpdateConstants();
 }
 
 void glRaytracingLightingSetExposure(float exposure)
 {
 	g_glRaytracingLighting.constants.exposure = exposure;
-	glRaytracingLightingUpdateConstants();
 }
 
 void glRaytracingLightingSetLegacyBlend(float legacyBlend)
 {
 	g_glRaytracingLighting.constants.legacyBlend = legacyBlend;
-	glRaytracingLightingUpdateConstants();
 }
 
 void glRaytracingLightingSetDebugMode(uint32_t mode)
 {
 	g_glRaytracingLighting.constants.debugMode = mode;
-	glRaytracingLightingUpdateConstants();
 }
 
 bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
@@ -3538,10 +3517,10 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 	if (!glRaytracingBeginCmd())
 		return false;
 
-	glRaytracingLightingUpdateLights();
-	glRaytracingLightingUpdateConstants();
+	glRaytracingLightingUploadLights();
+	glRaytracingLightingUploadConstants();
 	if (needsResolve)
-		glRaytracingLightingUpdateResolveConstants();
+		glRaytracingLightingUploadResolveConstants();
 
 	glRaytracingLightingCreatePerPassDescriptors(
 		pass,
