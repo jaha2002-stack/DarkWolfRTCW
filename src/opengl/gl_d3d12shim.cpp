@@ -145,6 +145,15 @@ static void QD3D12_UnregisterWindowDC(HDC dc);
 static HGLRC QD3D12_CreateGLContextHandle(HDC dc, QD3D12Window* window);
 
 extern bool D3D12_SwapBufferMultWindows;
+extern void __cdecl Com_Printf(const char* fmt, ...);
+
+bool QD3D12_P00DiagnosticsEnabled()
+{
+	char value[2] = {};
+	return GetEnvironmentVariableA("DARKWOLF_P00_DRED", value, sizeof(value)) == 1 && value[0] == '1';
+}
+
+static void QD3D12_ReportFatalDiagnostic(const char* message);
 
 static void QD3D12_Log(const char* fmt, ...)
 {
@@ -166,6 +175,7 @@ static void QD3D12_Fatal(const char* fmt, ...)
 	va_end(args);
 	OutputDebugStringA(buffer);
 	OutputDebugStringA("\n");
+	QD3D12_ReportFatalDiagnostic(buffer);
 	MessageBoxA(nullptr, buffer, "QD3D12 Fatal", MB_OK | MB_ICONERROR);
 	DebugBreak();
 }
@@ -992,6 +1002,53 @@ struct GLState
 };
 
 static GLState g_gl;
+
+static void QD3D12_ReportFatalDiagnostic(const char* message)
+{
+	if (!QD3D12_P00DiagnosticsEnabled())
+		return;
+
+	Com_Printf("P00 D3D12 failure: %s\n", message);
+	if (!g_gl.device)
+		return;
+
+	const HRESULT reason = g_gl.device->GetDeviceRemovedReason();
+	Com_Printf("P00 D3D12 GetDeviceRemovedReason=0x%08X\n", (unsigned)reason);
+	if (SUCCEEDED(reason))
+		return;
+
+	ComPtr<ID3D12DeviceRemovedExtendedData> dred;
+	const HRESULT interfaceHr = g_gl.device.As(&dred);
+	if (FAILED(interfaceHr))
+	{
+		Com_Printf("P00 DRED interface unavailable: 0x%08X\n", (unsigned)interfaceHr);
+		return;
+	}
+
+	D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT breadcrumbs = {};
+	D3D12_DRED_PAGE_FAULT_OUTPUT pageFault = {};
+	const HRESULT breadcrumbsHr = dred->GetAutoBreadcrumbsOutput(&breadcrumbs);
+	const HRESULT pageFaultHr = dred->GetPageFaultAllocationOutput(&pageFault);
+	Com_Printf("P00 DRED breadcrumbs=0x%08X pageFault=0x%08X VA=0x%llX\n",
+		(unsigned)breadcrumbsHr, (unsigned)pageFaultHr, (unsigned long long)pageFault.PageFaultVA);
+
+	unsigned scanned = 0;
+	unsigned pending = 0;
+	for (auto node = breadcrumbs.pHeadAutoBreadcrumbNode;
+		node && scanned < 256 && pending < 24; node = node->pNext, ++scanned)
+	{
+		if (!node->pLastBreadcrumbValue || *node->pLastBreadcrumbValue >= node->BreadcrumbCount)
+			continue;
+
+		const UINT completed = *node->pLastBreadcrumbValue;
+		const int nextOp = node->pCommandHistory ? (int)node->pCommandHistory[completed] : -1;
+		Com_Printf("P00 DRED list=%s queue=%s completed=%u/%u nextOp=%d\n",
+			node->pCommandListDebugNameA ? node->pCommandListDebugNameA : "(unnamed)",
+			node->pCommandQueueDebugNameA ? node->pCommandQueueDebugNameA : "(unnamed)",
+			completed, node->BreadcrumbCount, nextOp);
+		++pending;
+	}
+}
 static std::unordered_map<HWND, QD3D12Window> g_windows;
 QD3D12Window* g_currentWindow = nullptr;
 
@@ -3372,6 +3429,18 @@ static void QD3D12_RunUpscalerOrBlit(QD3D12Window& w)
 static void QD3D12_CreateDevice()
 {
 	QD3D12_InitStreamlineEarly();
+	const bool diagnostics = QD3D12_P00DiagnosticsEnabled();
+	if (diagnostics)
+	{
+		ComPtr<ID3D12DeviceRemovedExtendedDataSettings> settings;
+		const HRESULT hr = D3D12GetDebugInterface(IID_PPV_ARGS(&settings));
+		if (SUCCEEDED(hr))
+		{
+			settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+			settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+		}
+		Com_Printf("P00 DRED setup HRESULT=0x%08X\n", (unsigned)hr);
+	}
 #if defined(_DEBUG)
 	{
 		ComPtr<ID3D12Debug> debug;
@@ -3386,6 +3455,16 @@ static void QD3D12_CreateDevice()
 	D3D12_COMMAND_QUEUE_DESC qd{};
 	qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
 	QD3D12_CHECK(g_gl.device->CreateCommandQueue(&qd, IID_PPV_ARGS(&g_gl.queue)));
+
+	if (diagnostics)
+	{
+		g_gl.queue->SetName(L"P00 Shared Direct Queue");
+		const LUID luid = g_gl.device->GetAdapterLuid();
+		D3D12_FEATURE_DATA_D3D12_OPTIONS5 options = {};
+		const HRESULT tierHr = g_gl.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options, sizeof(options));
+		Com_Printf("P00 D3D12 adapter LUID=%08X:%08X DXR tier=%u tierHr=0x%08X\n",
+			(unsigned)luid.HighPart, (unsigned)luid.LowPart, (unsigned)options.RaytracingTier, (unsigned)tierHr);
+	}
 
 	QD3D12_StreamlineOnDeviceCreated();
 }
@@ -3633,6 +3712,8 @@ static D3D12_GPU_DESCRIPTOR_HANDLE QD3D12_SrvGpu(UINT index)
 static void QD3D12_CreateCommandObjects()
 {
 	QD3D12_CHECK(g_gl.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_currentWindow->frames[0].cmdAlloc.Get(), nullptr, IID_PPV_ARGS(&g_gl.cmdList)));
+	if (QD3D12_P00DiagnosticsEnabled())
+		g_gl.cmdList->SetName(L"P00 IceBridge Raster");
 	QD3D12_CHECK(g_gl.cmdList->Close());
 
 	QD3D12_CHECK(g_gl.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_gl.fence)));

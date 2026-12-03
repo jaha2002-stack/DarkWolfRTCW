@@ -27,6 +27,8 @@ extern void __cdecl Com_Printf(const char* fmt, ...);
 
 using Microsoft::WRL::ComPtr;
 
+bool QD3D12_P00DiagnosticsEnabled();
+
 // ============================================================
 // Logging / checks
 // ============================================================
@@ -337,7 +339,7 @@ int glRaytracingHasDeviceLost(void)
 	return g_glRaytracingDeviceLost ? 1 : 0;
 }
 
-static void glRaytracingWaitFenceValue(UINT64 value)
+static void glRaytracingWaitFenceValue(UINT64 value, const char* work)
 {
 	if (glRaytracingShouldAbortWork())
 		return;
@@ -359,6 +361,15 @@ static void glRaytracingWaitFenceValue(UINT64 value)
 	DWORD waitResult = WaitForSingleObject(g_glRaytracingCmd.fenceEvent, waitMs);
 	if (waitResult == WAIT_TIMEOUT)
 	{
+		if (QD3D12_P00DiagnosticsEnabled())
+		{
+			Com_Printf("P00 DXR timeout: stage=%s waitMs=%lu requested=%llu completed=%llu lighting=%llu blas=%llu tlas=%llu\n",
+				work, (unsigned long)waitMs, (unsigned long long)value,
+				(unsigned long long)g_glRaytracingCmd.fence->GetCompletedValue(),
+				(unsigned long long)g_glRaytracingCmd.cmdLastFenceValue,
+				(unsigned long long)g_glRaytracingCmd.blasLastFenceValue,
+				(unsigned long long)g_glRaytracingCmd.tlasLastFenceValue);
+		}
 		glRaytracingHandleFailure(DXGI_ERROR_DEVICE_HUNG, "Fence wait timeout", __FILE__, __LINE__);
 		return;
 	}
@@ -382,7 +393,7 @@ static UINT64 glRaytracingSignalQueue(void)
 static void glRaytracingWaitIdle(void)
 {
 	UINT64 value = glRaytracingSignalQueue();
-	glRaytracingWaitFenceValue(value);
+	glRaytracingWaitFenceValue(value, "queue idle");
 }
 
 static int glRaytracingInitCmdContext(void)
@@ -425,6 +436,8 @@ static int glRaytracingInitCmdContext(void)
 		nullptr,
 		IID_PPV_ARGS(&g_glRaytracingCmd.cmdList)));
 
+	if (QD3D12_P00DiagnosticsEnabled())
+		g_glRaytracingCmd.cmdList->SetName(L"P00 DXR Lighting");
 	GLR_CHECK(g_glRaytracingCmd.cmdList->Close());
 
 	GLR_CHECK(g_glRaytracingCmd.device->CreateCommandAllocator(
@@ -438,6 +451,8 @@ static int glRaytracingInitCmdContext(void)
 		nullptr,
 		IID_PPV_ARGS(&g_glRaytracingCmd.blasCmdList)));
 
+	if (QD3D12_P00DiagnosticsEnabled())
+		g_glRaytracingCmd.blasCmdList->SetName(L"P00 DXR BLAS");
 	GLR_CHECK(g_glRaytracingCmd.blasCmdList->Close());
 
 	GLR_CHECK(g_glRaytracingCmd.device->CreateCommandAllocator(
@@ -451,6 +466,8 @@ static int glRaytracingInitCmdContext(void)
 		nullptr,
 		IID_PPV_ARGS(&g_glRaytracingCmd.tlasCmdList)));
 
+	if (QD3D12_P00DiagnosticsEnabled())
+		g_glRaytracingCmd.tlasCmdList->SetName(L"P00 DXR TLAS");
 	GLR_CHECK(g_glRaytracingCmd.tlasCmdList->Close());
 
 	GLR_CHECK(g_glRaytracingCmd.device->CreateFence(
@@ -490,7 +507,7 @@ static int glRaytracingBeginCmd(void)
 	if (glRaytracingShouldAbortWork())
 		return 0;
 
-	glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue);
+	glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "lighting list");
 	if (glRaytracingShouldAbortWork())
 		return 0;
 
@@ -516,7 +533,7 @@ static int glRaytracingBeginBlasCmd(void)
 	if (glRaytracingShouldAbortWork())
 		return 0;
 
-	glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue);
+	glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS list");
 	if (glRaytracingShouldAbortWork())
 		return 0;
 
@@ -541,7 +558,7 @@ static int glRaytracingBeginTlasCmd(void)
 	if (glRaytracingShouldAbortWork())
 		return 0;
 
-	glRaytracingWaitFenceValue(g_glRaytracingCmd.tlasLastFenceValue);
+	glRaytracingWaitFenceValue(g_glRaytracingCmd.tlasLastFenceValue, "TLAS list");
 	if (glRaytracingShouldAbortWork())
 		return 0;
 
@@ -1153,7 +1170,7 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 	if (!blasFenceValue)
 		return 0;
 
-	glRaytracingWaitFenceValue(blasFenceValue);
+	glRaytracingWaitFenceValue(blasFenceValue, "BLAS submission");
 
 	for (size_t i = 0; i < builds.size(); ++i)
 	{
@@ -1361,7 +1378,7 @@ static int glRaytracingBuildSceneInternal(void)
 	glRaytracingBuffer_t* dstTLAS = glRaytracingGetBuildTLASBuffer();
 	const glRaytracingBuffer_t* srcTLAS = glRaytracingGetCurrentTLASBufferConst();
 
-	glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue);
+	glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS list");
 
 	if (!glRaytracingBeginTlasCmd())
 		return 0;
@@ -1389,7 +1406,7 @@ static int glRaytracingBuildSceneInternal(void)
 	if (!tlasFenceValue)
 		return 0;
 
-	glRaytracingWaitFenceValue(tlasFenceValue);
+	glRaytracingWaitFenceValue(tlasFenceValue, "TLAS submission");
 
 	g_glRaytracingScene.currentTLASIndex = glRaytracingGetInactiveTLASIndex();
 	g_glRaytracingScene.activeInstanceCount = activeCount;
@@ -3593,6 +3610,13 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 	g_glRaytracingCmd.cmdList->SetComputeRootConstantBufferView(
 		2,
 		g_glRaytracingLighting.constantBuffer.gpuVA);
+	static bool loggedFirstDispatch = false;
+	if (!loggedFirstDispatch && QD3D12_P00DiagnosticsEnabled())
+	{
+		Com_Printf("P00 DXR first dispatch: %ux%u resolve=%u\n",
+			rays.Width, rays.Height, (unsigned)needsResolve);
+		loggedFirstDispatch = true;
+	}
 	g_glRaytracingCmd.cmdList->DispatchRays(&rays);
 
 	D3D12_RESOURCE_BARRIER uav = {};
@@ -3695,7 +3719,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 	// queue. Queue submission order provides the GPU dependency; an immediate
 	// CPU fence wait only serializes every frame and destroys performance.
 	if (!g_glRaytracingCleanVisualPerformance.asyncSubmit)
-		glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue);
+		glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "lighting list");
 
 	g_glRaytracingCleanVisualHasOutput = 1;
 	return true;

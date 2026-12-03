@@ -17,6 +17,13 @@
 
 DXR OFF завершился с `-1073741515` (`0xC0000135 / STATUS_DLL_NOT_FOUND`) до engine log. В Release packaging подтверждён пропуск `sl.interposer.dll`, хотя IceBridge линкуется с Streamline. Исправленный набор и рецепт сборки включают `sl.interposer.dll` и `sl.common.dll` с лицензиями. SHA-256 обеих DLL совпал побайтно с production-файлами из официального [NVIDIA Streamline SDK 2.10.3](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.10.3), сам архив SDK проверен по опубликованному SHA-256. Лаунчер проверяет файлы и Microsoft Visual C++ x64 и прерывает парный прогон при сбое DXR OFF. Повторный запуск на ПК ожидается. [Windows CI 47067636731](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47067636731) на `85160da` прошёл и загрузил [исправленный Release ZIP](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47067636731/artifacts/15699973438). GitHub сообщает SHA-256 `29dabc6121ee0bf2914940dd4a46671f3b2d6db1fc2ac357f8c3fa9f760f1b80`. Для уже распакованного пакета достаточно обновить [набор P00](p00/DarkWolf-P00-Test-Tools.zip).
 
+### Парный аппаратный прогон, 2026-12-03
+
+- Три ранних OFF запустились с `0xC0000135` и без engine log. В последующей паре файл `WolfSP.exe` тот же (SHA-256 `56f1b01a28c21ab62e76c52549d19be9a4d0031440ec73e365ac5bead7cd425d`), Streamline DLL присутствуют в обоих inventory.
+- OFF: `084437676Z-T01-off`, Windows 11 build 26300, RTX 3060 Ti в системном inventory. `escape1` загрузилась, четыре F12 снимка, штатный выход. Подтверждён smoke test OFF.
+- ON: `084657120Z-T01-on`. После загрузки `escape1` лог сообщает `Fence wait timeout` в Lab raylight. `0x887A0006` передаёт сама ветка таймаута, а `GetDeviceRemovedReason()` в тот момент вернул `S_OK`. На последующем `CreateGraphicsPipelineState` в shim, строка 4081 материализованного Lab, диалог показал `0x887A0005 / DXGI_ERROR_DEVICE_REMOVED`. Первопричина и конкретная очередь работы на первом таймауте пока не установлены. T01 ON — FAIL, P00 ожидает аппаратного подтверждения.
+- Диагностический Release с одним запуском ON включает DRED только через лаунчер, логирует tier/LUID, ожидание fence с именем этапа и первые незавершённые DXR/raster команды при device removal. Настройки эффектов, таймауты, правила ожидания и HLSL оставлены прежними. Снимки и локальные JSON владельца в Git не загружены.
+
 ## Предложение по первым трём этапам
 
 | Этап | Объём и зависимости | Gate |

@@ -144,6 +144,13 @@ try {
     New-Item -ItemType Directory -Path $licenseDir -Force | Out-Null
     Copy-Item -Path (Join-Path $RepoRoot 'docs/p00/streamline/*') -Destination $licenseDir
 
+    if ($Configuration -eq 'Release') {
+        foreach ($file in @('RUN_P00_DXR_DIAGNOSTICS.bat', 'collect-p00-windows.ps1')) {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $dist
+        }
+        Copy-Item -LiteralPath (Join-Path $RepoRoot 'test-cfgs/p00-dxr.cfg') -Destination (Join-Path $dist 'main')
+    }
+
     $batDir = Join-Path $RepoRoot 'test-bats'
     if (Test-Path -LiteralPath $batDir) {
         Get-ChildItem -Path $batDir -Filter '*.bat' -File | ForEach-Object {
