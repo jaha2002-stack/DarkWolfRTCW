@@ -150,6 +150,8 @@ try {
         }
         Copy-Item -LiteralPath (Join-Path $RepoRoot 'test-cfgs/p00-dxr.cfg') -Destination (Join-Path $dist 'main')
         Copy-Item -LiteralPath (Join-Path $RepoRoot 'test-cfgs/p00-shadows.cfg') -Destination (Join-Path $dist 'main')
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'RUN_P00_SHADOW_COMPOSITE.bat') -Destination $dist
+        Copy-Item -LiteralPath (Join-Path $RepoRoot 'test-cfgs/p00-shadow-composite.cfg') -Destination (Join-Path $dist 'main')
     }
 
     $batDir = Join-Path $RepoRoot 'test-bats'

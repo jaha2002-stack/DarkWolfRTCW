@@ -1653,7 +1653,7 @@ typedef struct glRaytracingLight_s
 	uint32_t           samples;
 	uint32_t           twoSided;
 	float              persistant;
-	float              pad1;
+	float              skipLegacyShadow;
 } glRaytracingLight_t;
 
 typedef struct glRaytracingEffectsOptions_s

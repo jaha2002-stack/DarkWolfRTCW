@@ -1828,7 +1828,7 @@ R"DXRHLSL(struct Light
     uint   samples;
     uint   twoSided;
     float  persistant;
-    float  pad1;
+    float  skipLegacyShadow;
 };
 
 struct ShadowPayload
@@ -2478,6 +2478,9 @@ void RayGen()
     float3 specularAccum = 0.0;
     float debugShadow = 1.0;
     uint pointLightBlockers = 0u;
+    const float3 luminance = float3(0.2126, 0.7152, 0.0722);
+    float mapLightEnergy = 0.0;
+    float mapShadowLoss = 0.0;
 
     if (gSkyEnabled != 0)
     {
@@ -2524,7 +2527,14 @@ void RayGen()
                 if (ndl > 0.0001 && atten > 0.0)
                     shadow = PointLightShadow(worldPos, N, light, toLight, dist, pixel, pointLightBlockers);
                 debugShadow = min(debugShadow, shadow);
-                lightingAccum += light.color * (intensity * atten * ndl * shadow);
+                float pointWeight = intensity * atten * ndl;
+                lightingAccum += light.color * (pointWeight * shadow);
+                if (light.skipLegacyShadow == 0.0)
+                {
+                    float energy = dot(max(light.color * pointWeight, 0.0), luminance);
+                    mapLightEnergy += energy;
+                    mapShadowLoss += energy * (1.0 - shadow);
+                }
                 specularAccum += ComputeSpecular(N, V, L, light.color, intensity, atten, shadow, baseAlbedo);
             }
             else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
@@ -2556,13 +2566,22 @@ void RayGen()
                 }
                 rectDiffuseAccum /= (float)lightSamples;
                 rectSpecAccum /= (float)lightSamples;
-                lightingAccum += clamp(rectDiffuseAccum * atten * shadow, 0.0, 4.0);
+                float3 rectDiffuse = rectDiffuseAccum * atten;
+                float3 shadowedDiffuse = clamp(rectDiffuse * shadow, 0.0, 4.0);
+                lightingAccum += shadowedDiffuse;
+                if (light.skipLegacyShadow == 0.0)
+                {
+                    float3 unshadowedDiffuse = clamp(rectDiffuse, 0.0, 4.0);
+                    mapLightEnergy += dot(unshadowedDiffuse, luminance);
+                    mapShadowLoss += dot(max(unshadowedDiffuse - shadowedDiffuse, 0.0), luminance);
+                }
                 specularAccum += rectSpecAccum * atten * shadow;
             }
         }
     }
 
-    lightingAccum *= ao;
+)DXRHLSL",
+R"DXRHLSL(    lightingAccum *= ao;
     specularAccum *= lerp(1.0, ao, 0.5);
     if (geoFlag == GEOMETRY_FLAG_SKELETAL)
     {
@@ -2581,7 +2600,16 @@ void RayGen()
     {
         float3 rtLitColor = albedo * lightingAccum + specularAccum + reflection + gi;
         rtLitColor = max(rtLitColor, baseAlbedo * 0.15);
-        finalColor = lerp(rtLitColor, baseAlbedo, saturate(gLegacyBlend));
+        // Preserve the original blend ratio and the already-shadowed RT term.
+        // Apply only the local map-light occlusion to the baked contribution.
+        float3 legacyColor = baseAlbedo;
+        if (gDebugEffect != 7 && mapShadowLoss > 0.0)
+        {
+            float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a, 0.0), luminance);
+            float visibility = 1.0 - saturate(mapShadowLoss / max(mapLightEnergy + ambientEnergy, 0.001));
+            legacyColor *= visibility;
+        }
+        finalColor = lerp(rtLitColor, legacyColor, saturate(gLegacyBlend));
         finalColor *= max(gExposure, 0.001);
 
         if (gDebugMode == 1)
@@ -3438,7 +3466,7 @@ void glRaytracingLightingSetEffectsOptions(const glRaytracingEffectsOptions_t* o
 	o.saturation = glRaytracingClamp(o.saturation, 0.0f, 4.0f);
 	o.contrast = glRaytracingClamp(o.contrast, 0.0f, 4.0f);
 	o.outputGamma = glRaytracingClamp(o.outputGamma, 0.1f, 4.0f);
-	o.debugEffect = glRaytracingClamp(o.debugEffect, 0u, 6u);
+	o.debugEffect = glRaytracingClamp(o.debugEffect, 0u, 7u);
 
 	g_glRaytracingLighting.constants.effects = o;
 	if (!o.temporalEnabled || oldTemporal != o.temporalEnabled)
@@ -3778,7 +3806,7 @@ glRaytracingLight_t glRaytracingLightingMakePointLight(
 	l.samples = 1;
 	l.twoSided = 0;
 	l.persistant = 0.0f;
-	l.pad1 = 0.0f;
+	l.skipLegacyShadow = 0.0f;
 	return l;
 }
 
@@ -3837,7 +3865,7 @@ glRaytracingLight_t glRaytracingLightingMakeRectLight(
 	l.samples = samples ? samples : 4u;
 	l.twoSided = twoSided ? 1u : 0u;
 	l.persistant = 0.0f;
-	l.pad1 = 0.0f;
+	l.skipLegacyShadow = 0.0f;
 
 	return l;
 }
