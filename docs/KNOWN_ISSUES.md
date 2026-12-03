@@ -1,0 +1,19 @@
+# P00 — дефекты и блокеры
+
+Приоритеты определяют порядок будущих проверок. Причины TDR на реальном ПК пока не измерены. Строки с доказанным дефектом исходника не подразумевают воспроизведённый crash.
+
+| ID | Приоритет и наблюдение | Следующая проверка |
+|---|---|---|
+| DW-01 | P0 — нет принятого образа сборки. Базовый CI вызывает несуществующий путь к проекту. Lab рецепт материализует другой source tree. | P01: выбрать и зафиксировать recipe SHA, воспроизвести Release + Debug Windows, сверить набор .exe/.dll/HLSL и toolchain. |
+| DW-02 | P0 — в raw `glRaytracingWaitFenceValue` и `glRaytracingWaitIdle` пусты. Lighting/BLAS/TLAS allocators сбрасываются без доказанного завершения их GPU work. Upload/descriptor storage обновляется перед началом записи. Raw `Signal` не проверяет HRESULT. | P02: D3D12 validation и DRED, ownership таблица allocator/upload/SBT/descriptor по fence value, lifetime при map/restart. Сравнить с Lab и проверенными компонентами Reference; T01/T07/T08/T10. |
+| DW-03 | P0 — raw lighting dispatch сам копирует output в swap-chain, а shim позже делает composite/resolve. DXR возвращает output в PS SRV, shim записывает UAV в свой state tracker. Возможны неверный BeforeState, несовпадение размера copy при scale и перезапись кадра. | P02: PIX/resource barrier trace в native и scaled, отдельно transparent и UI. Подтвердить одного владельца переходов и финального resolve. |
+| DW-04 | P0 — capability/adapter. Raw создаёт device с default adapter и требует DXR при первом WGL init, измеренный tier и fallback отсутствуют в доказательствах. | P01: захват активного adapter LUID, `OPTIONS5.RaytracingTier`, HRESULT; проверить без DXR и на dual-GPU. |
+| DW-05 | P1 — `RB_UpdateDXRMesh` кэширует frame для всего mesh, поэтому соседняя tess surface может быть пропущена. Snapshot Lab содержит per-surface правку. Static BSP creation обходит весь массив и требует отдельных проверок submodels и ALPHASHADOW. | P03: coverage IDs, transform, winding, masks, view weapon, doors и silhouettes вне текущего PVS. T03/T04. |
+| DW-06 | P1 — стоимость. `glFinish` и main command list wait на RT hook, full render size, AO+sky и многократные shadow rays по light count. Исторические TDRSafe limits уменьшали работу, при этом исключали движение TLAS, часть мешей и свет. | P02/P03: разделить CPU wait, GPU AS, dispatch и resolve. Никакого global wait как production исправления. Сохранить эффекты; диагностические ограничения маркировать. |
+| DW-07 | P1 — raster parity lights. В `RE_AddLightToScene` прежняя запись raster dlights под `#if 0`; raw DXR board управляет transient points. По коду выключение DXR способно менять видимость динамического света. | P01 снять два факела и лампу с одинаковыми settings. P05 определить контракт registry/fallback без двойного baked вклада. |
+| DW-08 | P1 — snapshot fallback конфликтует с воспроизводимостью и может затереть чужие правки целевых файлов. Patch 06 Lab формально не парсится Git, 08 расходится по контексту. TrueRT бинарно не проверен; patch 14 чинит порядок material constant. | P01: версионированная исходная база с manifest и review диффом. Не применять поверх неизвестного branch. |
+| DW-09 | P1 — PVS исторически затрагивался patch 03. Lab apply меняет `src/botlib/be_aas_route.cpp`; затронут путь навигации. | P01/P03: T11 и смена карты, сравнить AAS/AI с известной сборкой. Геометрический PVS и AAS PVS проверять отдельно. |
+| DW-10 | P0 для выпуска — происхождение IceBridge и права на bundled runtime/DLL/ресурсы требуют подтверждения. | До упаковки составить лицензионный manifest для исходников и файлов. |
+| DW-11 | P1 — volume/temporal/material подходы из различных kits визуально не подтверждены. History по текущему пикселю особенно уязвима при disocclusion. | T04/T05/T06/T07. Принять P03/P04 до внедрения material-aware эффектов. |
+
+Основные ссылки на код и порядок исполнения приведены в [карте рендеринга](render-graph.md).
