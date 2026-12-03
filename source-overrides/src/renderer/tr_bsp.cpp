@@ -2442,6 +2442,8 @@ static void R_CreateRaytracingWorldMeshes(void) {
 
 	memset(s_bspRtMeshes, 0, sizeof(bspRaytracingMesh_t) * s_worldData.numsurfaces);
 
+	const bmodel_t& worldModel = s_worldData.bmodels[0];
+	const msurface_t* worldSurfaceEnd = worldModel.firstSurface + worldModel.numSurfaces;
 	for (i = 0; i < s_worldData.numsurfaces; ++i) {
 		msurface_t* surf = &s_worldData.surfaces[i];
 		surfaceType_t* data = s_worldData.surfaces[i].data;
@@ -2491,7 +2493,8 @@ static void R_CreateRaytracingWorldMeshes(void) {
 
 			glRaytracingInstanceDesc_t instDesc = {};
 			instDesc.meshHandle = mesh;
-			instDesc.instanceID = 0;
+			instDesc.instanceID = (surf < worldModel.firstSurface || surf >= worldSurfaceEnd)
+				? GL_RAYTRACING_INSTANCE_BAKED_SUBMODEL : 0;
 			instDesc.mask = 0xFF;
 
 			instDesc.transform[0] = 1.0f; instDesc.transform[1] = 0.0f; instDesc.transform[2] = 0.0f; instDesc.transform[3] = 0.0f;

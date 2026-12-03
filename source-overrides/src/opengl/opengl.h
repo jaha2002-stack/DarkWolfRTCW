@@ -1608,6 +1608,13 @@ typedef struct glRaytracingMeshDesc_s
 	int                         opaque;
 } glRaytracingMeshDesc_t;
 
+// InstanceID tags read by the Lab shadow-hit diagnostic. InstanceMask still controls visibility.
+enum
+{
+    GL_RAYTRACING_INSTANCE_BAKED_SUBMODEL = 2,
+    GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH = 4
+};
+
 typedef struct glRaytracingInstanceDesc_s
 {
 	uint32_t meshHandle;

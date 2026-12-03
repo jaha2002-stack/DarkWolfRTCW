@@ -1966,6 +1966,13 @@ void ShadowMiss(inout ShadowPayload payload)
 void ShadowClosestHit(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttributes attr)
 {
     payload.hit = 1;
+    if (gDebugEffect == 6)
+    {
+        // Match the Lab InstanceID tags in opengl.h. Untagged geometry is blue.
+        uint instanceTag = InstanceID();
+        if (instanceTag == 2u || instanceTag == 4u)
+            payload.hit = instanceTag;
+    }
 }
 
 uint GetShadowRayFlags()
@@ -1978,10 +1985,10 @@ uint GetShadowRayFlags()
     return flags;
 }
 
-float TraceVisibility(float3 origin, float3 dir, float maxT)
+uint TraceShadowHit(float3 origin, float3 dir, float maxT, bool closestHit)
 {
     if (maxT <= 0.001)
-        return 1.0;
+        return 0u;
 
     RayDesc ray;
     ray.Origin = origin;
@@ -1992,8 +1999,16 @@ float TraceVisibility(float3 origin, float3 dir, float maxT)
     ShadowPayload payload;
     payload.hit = 0;
 
-    TraceRay(gSceneBVH, GetShadowRayFlags(), 0xFF, 0, 1, 0, ray, payload);
-    return (payload.hit != 0) ? 0.0 : 1.0;
+    uint flags = GetShadowRayFlags();
+    if (closestHit)
+        flags &= ~RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH;
+    TraceRay(gSceneBVH, flags, 0xFF, 0, 1, 0, ray, payload);
+    return payload.hit;
+}
+
+float TraceVisibility(float3 origin, float3 dir, float maxT)
+{
+    return (TraceShadowHit(origin, dir, maxT, false) != 0u) ? 0.0 : 1.0;
 }
 
 float Hash12(float2 p)
@@ -2061,7 +2076,7 @@ float FinalShadowVisibility(float visibility)
     return lerp(1.0, visibility, saturate(gShadowStrength));
 }
 
-float PointLightShadow(float3 worldPos, float3 N, Light light, float3 toLight, float dist, uint2 pixel)
+float PointLightShadow(float3 worldPos, float3 N, Light light, float3 toLight, float dist, uint2 pixel, inout uint blockers)
 {
     if (gShadowsEnabled == 0 || gDynamicLightShadows == 0)
         return 1.0;
@@ -2088,15 +2103,18 @@ R"DXRHLSL(        float2 disk = (sampleCount == 1) ? float2(0.0, 0.0) : Concentr
         float ndl = saturate(dot(N, sampleDir));
         float bias = lerp(gShadowBias * 3.0, gShadowBias * 0.65, ndl);
         float3 origin = worldPos + N * bias + sampleDir * (gShadowBias * 0.35);
-        visibility += TraceVisibility(origin, sampleDir, max(sampleDist - gShadowBias, 0.001));
+        uint hit = TraceShadowHit(origin, sampleDir, max(sampleDist - gShadowBias, 0.001), gDebugEffect == 6);
+        blockers |= hit;
+        visibility += (hit == 0u) ? 1.0 : 0.0;
     }
     visibility /= (float)sampleCount;
 
     if (gContactShadows != 0 && gContactShadowLength > 0.0)
     {
         float3 origin = worldPos + N * max(gShadowBias * 0.65, 0.002);
-        float contact = TraceVisibility(origin, centerDir, min(dist, gContactShadowLength));
-        visibility = min(visibility, contact);
+        uint hit = TraceShadowHit(origin, centerDir, min(dist, gContactShadowLength), gDebugEffect == 6);
+        blockers |= hit;
+        visibility = min(visibility, (hit == 0u) ? 1.0 : 0.0);
     }
 
     return FinalShadowVisibility(visibility);
@@ -2459,6 +2477,7 @@ void RayGen()
     float3 lightingAccum = gAmbientColor.rgb * gAmbientColor.a;
     float3 specularAccum = 0.0;
     float debugShadow = 1.0;
+    uint pointLightBlockers = 0u;
 
     if (gSkyEnabled != 0)
     {
@@ -2503,7 +2522,7 @@ void RayGen()
                 float ndl = saturate((dot(N, L) + 0.35) / 1.35);
                 float shadow = 1.0;
                 if (ndl > 0.0001 && atten > 0.0)
-                    shadow = PointLightShadow(worldPos, N, light, toLight, dist, pixel);
+                    shadow = PointLightShadow(worldPos, N, light, toLight, dist, pixel, pointLightBlockers);
                 debugShadow = min(debugShadow, shadow);
                 lightingAccum += light.color * (intensity * atten * ndl * shadow);
                 specularAccum += ComputeSpecular(N, V, L, light.color, intensity, atten, shadow, baseAlbedo);
@@ -2585,6 +2604,10 @@ R"DXRHLSL(            finalColor = (ao * skyVisibility).xxx;
             finalColor = reflection;
         else if (gDebugEffect == 5)
             finalColor = gi;
+        else if (gDebugEffect == 6)
+            finalColor = float3((pointLightBlockers & 2u) != 0u,
+                                (pointLightBlockers & 4u) != 0u,
+                                (pointLightBlockers & 1u) != 0u);
     }
 
     if (!NeedsResolvePass())
@@ -3415,7 +3438,7 @@ void glRaytracingLightingSetEffectsOptions(const glRaytracingEffectsOptions_t* o
 	o.saturation = glRaytracingClamp(o.saturation, 0.0f, 4.0f);
 	o.contrast = glRaytracingClamp(o.contrast, 0.0f, 4.0f);
 	o.outputGamma = glRaytracingClamp(o.outputGamma, 0.1f, 4.0f);
-	o.debugEffect = glRaytracingClamp(o.debugEffect, 0u, 5u);
+	o.debugEffect = glRaytracingClamp(o.debugEffect, 0u, 6u);
 
 	g_glRaytracingLighting.constants.effects = o;
 	if (!o.temporalEnabled || oldTemporal != o.temporalEnabled)

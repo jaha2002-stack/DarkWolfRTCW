@@ -76,6 +76,11 @@ if ($SavePath) {
 $common = Join-Path $main 'dxr_lab_common.cfg'
 $files = @(Get-Item -LiteralPath $exe, $cfg, $common) + $pk3 +
     @(Get-ChildItem -LiteralPath $root, $main -Filter '*.dll' -File)
+if ($Profile -eq 'p00-shadows.cfg') {
+    $baseline = Join-Path $main 'p00-dxr.cfg'
+    Copy-Item -LiteralPath $baseline -Destination $evidence
+    $files += Get-Item -LiteralPath $baseline
+}
 $rootPrefixLength = $root.TrimEnd([IO.Path]::DirectorySeparatorChar).Length + 1
 $files | Sort-Object FullName | ForEach-Object {
     $relative = $_.FullName.Substring($rootPrefixLength)
