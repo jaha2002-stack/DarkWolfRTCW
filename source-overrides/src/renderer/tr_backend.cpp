@@ -923,6 +923,8 @@ void RB_UpdateDXRInstance(trDXRMesh_t* mesh, int surfaceId, uint32_t instanceID,
 	glRaytracingInstanceDesc_t desc = {};
 	desc.meshHandle = (uint32_t)surf->dxrMeshHandle;
 	desc.instanceID = instanceID;
+	if (R_GetModelByHandle(backEnd.currentEntity->e.hModel)->type == MOD_BRUSH)
+		desc.instanceID = GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH;
 	desc.mask = 0xFF;
 
 	RB_CopyModelMatrixToDXRTransform(modelMatrix, desc.transform);
