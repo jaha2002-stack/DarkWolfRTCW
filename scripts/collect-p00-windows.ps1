@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+#Requires -Version 5.1
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
@@ -20,7 +20,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-if (!$IsWindows) {
+if ($env:OS -ne 'Windows_NT') {
     throw 'The P00 runtime collector requires Windows.'
 }
 
@@ -59,10 +59,12 @@ if ($SavePath) {
         Set-Content -LiteralPath (Join-Path $evidence 'SAVE_SHA256.txt') -Encoding utf8
 }
 
-$files = @(Get-Item -LiteralPath $exe, $cfg) + $pk3 +
+$common = Join-Path $main 'dxr_lab_common.cfg'
+$files = @(Get-Item -LiteralPath $exe, $cfg, $common) + $pk3 +
     @(Get-ChildItem -LiteralPath $root, $main -Filter '*.dll' -File)
+$rootPrefixLength = $root.TrimEnd([IO.Path]::DirectorySeparatorChar).Length + 1
 $files | Sort-Object FullName | ForEach-Object {
-    $relative = [IO.Path]::GetRelativePath($root, $_.FullName)
+    $relative = $_.FullName.Substring($rootPrefixLength)
     '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $relative
 } | Set-Content -LiteralPath (Join-Path $evidence 'SHA256SUMS.txt') -Encoding utf8
 
@@ -81,12 +83,10 @@ $launch.FileName = $exe
 $launch.WorkingDirectory = $root
 $launch.UseShellExecute = $false
 # A fresh home directory prevents archived cvars and prior logs leaking between runs.
-foreach ($argument in @(
-    '+set', 'fs_basepath', $root, '+set', 'fs_homepath', $homePath,
-    '+exec', $Profile, '+set', 'developer', '1', '+set', 'logfile', '2'
-)) {
-    $launch.ArgumentList.Add($argument)
-}
+# WolfSP reads the raw WinMain command line. Avoid a backslash before a closing quote.
+$basePath = Join-Path $root '.'
+$launch.Arguments =
+    '+set fs_basepath "{0}" +set fs_homepath "{1}" +exec {2} +set developer 1 +set logfile 2' -f $basePath, $homePath, $Profile
 
 $started = [DateTime]::UtcNow
 $exitCode = $null
@@ -110,6 +110,11 @@ finally {
             $copied += 1
             Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $evidence "$copied-$($file.Name)")
         }
+    }
+
+    $screenshots = Join-Path $homePath 'main/screenshots'
+    if (Test-Path -LiteralPath $screenshots -PathType Container) {
+        Copy-Item -LiteralPath $screenshots -Destination $evidence -Recurse
     }
 
     [ordered]@{
