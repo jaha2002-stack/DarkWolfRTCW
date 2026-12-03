@@ -2,10 +2,16 @@
 
 | Этап | Статус | Доказательства |
 |---|---|---|
-| P00 | `WAITING_FOR_HARDWARE_VALIDATION` | Аудит кода, Git и CI завершён в Linux. Проверен Lab apply/verify и офлайн HLSL. Ожидаются Windows launch, adapter/tier, визуальный smoke test и решение владельца об эталоне. |
+| P00 | `WAITING_FOR_HARDWARE_VALIDATION` | Аудит завершён. Windows Release CI прошёл и опубликовал ZIP. Windows Debug CI завершился ошибкой. Ожидаются запуск Release на ПК владельца, проверка адаптера/DXR и приёмка. |
 | P01–P13 | `PLANNED` | Gates в handoff v1.0. P01–P03 имеют оценку ниже; работа по ним не начата. |
 
 Исходный SHA исследования `53237ee1cad2186365bf61f381cee130de905f41`; поддерживаемая ветка аудита `research/icebridge-recovery`. История принятия: ни одного подтверждённого владельцем SHA на момент аудита. Windows CI history и SHA кандидатов — [audit.md](audit.md).
+
+## Windows Lab для проверки P00
+
+- [Release ZIP](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47058579240/artifacts/15697005579), 14 529 504 байта. GitHub сообщает SHA-256 `b69a536c0e837773c76b93e03a62306a53050690dcb76883a638406cee9459d9`. [Прогон 47058579240](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47058579240) подтвердил наложение патчей, проверку исходников, компиляцию DXC, сборку MSBuild и загрузку артефакта. Облачная среда получила метаданные, но хранилище артефактов вернуло HTTP 403 на скачивание. Хеш и содержимое ZIP независимо не проверены.
+- [Debug 47058647762](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47058647762) подтвердил проверку исходников и компиляцию DXC. На шаге сборки runtime получен exit code 1. Диагностический ZIP не создан; аннотация GitHub не содержит первичного сообщения MSBuild, журнал недоступен из облачной среды.
+- Оба запуска использовали `main` на `53237ee1cad2186365bf61f381cee130de905f41`. Изменения от выбранного `b169834` относятся к handoff и отдельному AppVeyor. Входы Lab и GitHub workflow совпадают. [Как проверить Release на ПК](TEST_PROTOCOL.md).
 
 ## Предложение по первым трём этапам
 

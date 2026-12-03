@@ -8,6 +8,10 @@
 
 **Кандидат на baseline для этого репозитория** — `b169834def63b056e4f06beaf63d997ce1bd43dc` плюс результат конкретного workflow **DarkWolf DXR CleanVisual RT Effects Lab**, run [29229122421](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/29229122421). Это доступный исторический Windows CI success, исходники workflow и его входы в `src`, `scripts`, `source-overrides`, `patches` совпадают с проверенным HEAD. API артефактов вернул пустой список. Воспроизвести тот же рецепт, зафиксировать SHA-256 нового бинарника и пройти smoke test до назначения эталона. Если у владельца сохранился принятый артефакт с привязкой к SHA, сначала проверить именно его. Голый `53237ee` фиксирует точку исследования, его DXR-конвейер отличается от выходного дерева Lab.
 
+**Решение владельца:** первым проверяем Lab `b169834`; старого принятого архива у владельца нет. Запуски Release [47058579240](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47058579240) и Debug [47058647762](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47058647762) используют `53237ee` на `main`. Между SHA добавлены handoff и отдельный сценарий AppVeyor, а входы Lab совпадают.
+
+**Исторический контроль стабильности:** Stable Clear v2.2 на [Reference `229cd5d`](https://github.com/jaha2002-stack/DarkWolf-Clean-Visible-Reference/blob/229cd5d93b4c24ba705c9821a871cccf31b34b96/README_DXR_STABLE_CLEAR_V2_2_RU.md). Цепочка 10 → 20 v2.1 → 30 v2.2 прошла проверку входных Git blobs и компиляцию HLSL `lib_6_3` под Linux. CFG включает `r_dxr 1`, синхронный путь и ограниченный набор теней. README следующей версии описывает видимую debug shadow mask и слабые тени после composite. Публичный Windows ZIP и свежая проверка на ПК отсутствуют. Этот рецепт не заменяет парный Lab smoke test.
+
 **Сравнительная линия** — EXP22.9 Reference `241f92f8a4f4a68dda94f57568ac4ee3cb1af933` с CI success [30737280226](https://github.com/jaha2002-stack/DarkWolf-Clean-Visible-Reference/actions/runs/30737280226) и [30737281528](https://github.com/jaha2002-stack/DarkWolf-Clean-Visible-Reference/actions/runs/30737281528). API также вернул пустые списки артефактов. Изменение целевого репозитория или импорт всего стека требуют явного решения владельца после сравнения с кандидатом Lab.
 
 ## Происхождение и лицензии
@@ -36,7 +40,7 @@
 | HEAD, история, Git refs, handoff, активные VS projects, `MANIFEST.sha256`, 36 payload Exp19.1 | PASS |
 | DXC Linux `v1.8.2505.1`, `-T lib_6_3 -Zi -Qembed_debug -O3 -all_resources_bound` | PASS для raw HEAD, pinned Reference 229cd5d, Lab override и временного TrueRT output. Хеши в [PERFORMANCE.md](PERFORMANCE.md). Проверена сборка HLSL и выход DXIL; C++/PSO/ресурсы GPU требуют отдельных проверок. |
 | Коллектор P00 | PASS синтаксис PowerShell 7.5.4 и Linux mock запуска: аргументы с пробелами, save staging, SHA-256, свежий лог и состав ZIP. Windows CIM, реальный движок и GPU не проверялись. |
-| Windows CI | Исторический CI success на точных SHA указан выше. На текущем HEAD Windows CI не запускался. |
-| Windows x64 Release/Debug, DXR tier и адаптер, PIX, T01–T12, baseline/OFF/ON, визуальные сравнения, тестовый ZIP | NOT RUN в Debian x86_64. Нужны Windows с пакетом игры и DXR GPU. |
+| Windows CI | Исторический CI success на точных SHA указан выше. В последующем прогоне на `53237ee` Release прошёл, Debug завершился ошибкой на шаге runtime. [Результаты и manifest](STATUS.md). |
+| Аппаратный запуск, DXR tier и адаптер, PIX, T01–T12, baseline/OFF/ON, визуальные сравнения | NOT RUN в Debian x86_64. Release ZIP опубликован отдельно через Windows CI. Нужны Windows с пакетом игры и DXR GPU. |
 
 Карта рендеринга — [render-graph.md](render-graph.md), эффекты — [effect-matrix.md](effect-matrix.md), приоритеты — [KNOWN_ISSUES.md](KNOWN_ISSUES.md), аппаратный сценарий и сбор доказательств — [TEST_PROTOCOL.md](TEST_PROTOCOL.md). Изменения P00 ограничены документацией и средством сбора диагностики. Откатить их можно отдельным revert документационного коммита.
