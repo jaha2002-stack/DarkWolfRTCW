@@ -7,6 +7,7 @@ if not exist "main\dxr_lab_common.cfg" goto missing
 
 echo P00 shadow capture. Keep the camera still until the usual view returns.
 echo F8: capture the closed door. F9: capture the open door.
+echo Optional at torch: F6 mask, F7 blockers, F12 screenshot, F5 normal.
 echo Quit the game to save the results.
 set "PSEXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 set "DARKWOLF_P00_DRED=1"
