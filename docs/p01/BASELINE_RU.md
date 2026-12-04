@@ -34,6 +34,15 @@ P03 проверяет двери, решётки, персонажей и ге�
 
 ## Актуальные тестовые пакеты
 
+[CI 47273458947](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47273458947) собрал и проверил состав обоих пакетов на `8e15228`. Повтор сохранённой записи на ПК с DXR ожидается.
+
+| Пакет | SHA-256 ZIP по GitHub |
+|---|---|
+| [Release для замеров](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47273458947/artifacts/15811219340) | `abadee2bd4f531134cd258ce43f50e4268c56d6aca6ff81554cb610d4a28fceb` |
+| [Debug для диагностики](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47273458947/artifacts/15811044746) | `1931f33e437e5c33f14e9b935c3b20ec3886c246f668eb8b9d5d3258ef4dc6a1` |
+
+## Пакеты до исправления запуска демо
+
 [CI 47271870177](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47271870177) собрал Release и Debug на `a413ef9` и проверил точный список содержимого перед публикацией. Исходники игры, шейдеры и тестовые профили соответствуют предыдущей сборке P01. Локальная проверка упаковки отклонила контрольные пакеты с лишними BAT/CFG или пропущенной обязательной DLL. Скачивание Release в облако вернуло HTTP 403.
 
 | Пакет | SHA-256 ZIP по GitHub |
