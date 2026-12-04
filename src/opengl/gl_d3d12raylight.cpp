@@ -1042,6 +1042,8 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 	if (dirtyMeshes.empty())
 		return 1;
 
+	QD3D12_P01Sample("blas_dirty_meshes", double(dirtyMeshes.size()));
+	QD3D12CpuTimer prepare("cpu_blas_prepare_ms");
 	struct glRaytracingMeshBuildInfo_t
 	{
 		glRaytracingMeshRecord_t* mesh;
@@ -1122,6 +1124,8 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 		info.barrierResource = mesh->blasResult[info.newBlasIndex].resource.Get();
 	}
 
+	prepare.Finish();
+	QD3D12CpuTimer submit("cpu_blas_submit_ms");
 	if (!glRaytracingBeginBlasCmd())
 		return 0;
 
@@ -1136,6 +1140,7 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 	}
 
 	const UINT64 blasFenceValue = glRaytracingEndBlasCmd();
+	submit.Finish();
 	if (!blasFenceValue)
 		return 0;
 

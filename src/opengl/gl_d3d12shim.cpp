@@ -201,8 +201,8 @@ void QD3D12_P01SampleAt(const char* metric, double value, QD3D12ProfileStamp sta
 	if (FILE* file = QD3D12_P01Telemetry())
 	{
 		static const bool soak = QD3D12_EnvFlag("DARKWOLF_P02_SOAK");
-		// Bound log volume during a long hardware run. Timedemo streams stay full.
-		if (soak && stamp.frame > 3000 && stamp.frame % 32 != 0 &&
+		// Use an odd stride so sampling also covers both phases of the default BLAS build interval.
+		if (soak && stamp.frame > 3000 && stamp.frame % 31 != 0 &&
 			strcmp(metric, "local_vram_bytes") != 0 && strcmp(metric, "local_vram_budget_bytes") != 0)
 			return;
 		fprintf(file, "%llu,%u,%s,%.6f,%llu\n", GetTickCount64(), unsigned(stamp.replay), metric, value, stamp.frame);

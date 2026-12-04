@@ -29,6 +29,11 @@ public:
 
 	~QD3D12CpuTimer()
 	{
+		Finish();
+	}
+
+	void Finish()
+	{
 		if (!start.QuadPart)
 			return;
 		static const LONGLONG frequency = []()
@@ -41,6 +46,7 @@ public:
 		LARGE_INTEGER end = {};
 		QueryPerformanceCounter(&end);
 		QD3D12_P01SampleAt(metric, 1000.0 * (end.QuadPart - start.QuadPart) / frequency, stamp);
+		start.QuadPart = 0;
 	}
 
 private:
