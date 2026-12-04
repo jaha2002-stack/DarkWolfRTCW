@@ -1741,9 +1741,17 @@ struct glRaytracingLightingConstants_t
 static_assert(sizeof(glRaytracingEffectsOptions_t) == 256, "DXR Lab effects constants must stay cbuffer-compatible");
 static_assert(sizeof(glRaytracingLightingConstants_t) == 480, "DXR Lab lighting constants layout changed");
 
+static const uint32_t GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY = GL_RAYTRACING_MAX_LIGHTS + 1;
+static_assert(GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY == 257, "DXR light buffer must match the shader loop limit");
+
 struct glRaytracingLightingState_t
 {
 	std::vector<glRaytracingLight_t> cpuLights;
+	glRaytracingLight_t cameraFill{};
+	bool hasCameraFill = false;
+	glRaytracingLight_t selectedLights[GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY] = {};
+	uint32_t selectedLightCount = 0;
+	uint32_t selectedSceneLightCount = 0;
 	glRaytracingLightingConstants_t constants;
 
 	ComPtr<ID3D12DescriptorHeap> descriptorHeap;
@@ -2491,7 +2499,7 @@ void RayGen()
 
     if (gDynamicLightsEnabled != 0)
     {
-        uint lightLimit = min(gLightCount, min(gMaxLights, 256u));
+        uint lightLimit = min(gLightCount, min(gMaxLights, 257u));
         [loop]
         for (uint i = 0; i < lightLimit; ++i)
         {
@@ -2806,7 +2814,7 @@ static int glRaytracingLightingCreateBuffers(void)
 
 	g_glRaytracingLighting.lightBuffer = glRaytracingCreateBuffer(
 		g_glRaytracingCmd.device.Get(),
-		sizeof(glRaytracingLight_t) * GL_RAYTRACING_MAX_LIGHTS,
+		sizeof(glRaytracingLight_t) * GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY,
 		D3D12_HEAP_TYPE_UPLOAD,
 		D3D12_RESOURCE_STATE_GENERIC_READ,
 		D3D12_RESOURCE_FLAG_NONE);
@@ -2819,6 +2827,8 @@ static int glRaytracingLightingCreateBuffers(void)
 static void glRaytracingLightingUploadConstants(void)
 {
 	glRaytracingLightingConstants_t upload = g_glRaytracingLighting.constants;
+	upload.lightCount = g_glRaytracingLighting.selectedLightCount;
+	upload.effects.maxLights = upload.lightCount;
 	upload.passMode = 0;
 	upload.historyValid = g_glRaytracingLighting.historyValid ? 1u : 0u;
 	glRaytracingMapCopy(
@@ -2830,6 +2840,8 @@ static void glRaytracingLightingUploadConstants(void)
 static void glRaytracingLightingUploadResolveConstants(void)
 {
 	glRaytracingLightingConstants_t upload = g_glRaytracingLighting.constants;
+	upload.lightCount = g_glRaytracingLighting.selectedLightCount;
+	upload.effects.maxLights = upload.lightCount;
 	upload.passMode = 1;
 	upload.historyValid = g_glRaytracingLighting.historyValid ? 1u : 0u;
 	glRaytracingMapCopy(
@@ -2840,13 +2852,24 @@ static void glRaytracingLightingUploadResolveConstants(void)
 
 static void glRaytracingLightingUploadLights(void)
 {
-	if (g_glRaytracingLighting.cpuLights.empty())
+	auto& lighting = g_glRaytracingLighting;
+	const auto& effects = lighting.constants.effects;
+	lighting.selectedSceneLightCount = 0;
+	lighting.selectedLightCount = 0;
+	if (!effects.dynamicLightsEnabled || !effects.maxLights)
 		return;
 
-	glRaytracingMapCopy(
-		g_glRaytracingLighting.lightBuffer.resource.Get(),
-		g_glRaytracingLighting.cpuLights.data(),
-		g_glRaytracingLighting.cpuLights.size() * sizeof(glRaytracingLight_t));
+	// Keep the same scene-light prefix, then append the camera light in its own slot.
+	// Map light count and order must not affect the camera light's presence.
+	lighting.selectedSceneLightCount = (std::min)(uint32_t(lighting.cpuLights.size()), effects.maxLights);
+	std::copy_n(lighting.cpuLights.begin(), lighting.selectedSceneLightCount, lighting.selectedLights);
+	lighting.selectedLightCount = lighting.selectedSceneLightCount;
+	if (lighting.hasCameraFill)
+		lighting.selectedLights[lighting.selectedLightCount++] = lighting.cameraFill;
+
+	if (lighting.selectedLightCount)
+		glRaytracingMapCopy(lighting.lightBuffer.resource.Get(), lighting.selectedLights,
+			lighting.selectedLightCount * sizeof(glRaytracingLight_t));
 }
 
 static void glRaytracingLightingCreatePersistentLightSRV(void)
@@ -2856,7 +2879,7 @@ static void glRaytracingLightingCreatePersistentLightSRV(void)
 	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 	srv.Format = DXGI_FORMAT_UNKNOWN;
 	srv.Buffer.FirstElement = 0;
-	srv.Buffer.NumElements = GL_RAYTRACING_MAX_LIGHTS;
+	srv.Buffer.NumElements = GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY;
 	srv.Buffer.StructureByteStride = sizeof(glRaytracingLight_t);
 	srv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_NONE;
 
@@ -3294,6 +3317,7 @@ bool glRaytracingLightingIsInitialized(void)
 // These setters stage CPU data. Only LightingExecute uploads it after the previous dispatch fence.
 void glRaytracingLightingClearLights(bool clearPersistant)
 {
+	g_glRaytracingLighting.hasCameraFill = false;
 	if (clearPersistant)
 	{
 		g_glRaytracingLighting.cpuLights.clear();
@@ -3316,9 +3340,12 @@ void glRaytracingLightingClearLights(bool clearPersistant)
 
 		g_glRaytracingLighting.cpuLights.resize(writeIndex);
 	}
+}
 
-	g_glRaytracingLighting.constants.lightCount =
-		(uint32_t)g_glRaytracingLighting.cpuLights.size();
+void glRaytracingLightingSetCameraFill(const glRaytracingLight_t& light)
+{
+	g_glRaytracingLighting.cameraFill = light;
+	g_glRaytracingLighting.hasCameraFill = true;
 }
 
 bool glRaytracingLightingAddLight(const glRaytracingLight_t* light)
@@ -3330,7 +3357,6 @@ bool glRaytracingLightingAddLight(const glRaytracingLight_t* light)
 		return false;
 
 	g_glRaytracingLighting.cpuLights.push_back(*light);
-	g_glRaytracingLighting.constants.lightCount = (uint32_t)g_glRaytracingLighting.cpuLights.size();
 
 	return true;
 }
@@ -3563,8 +3589,6 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 	g_glRaytracingLighting.constants.screenSize[1] = (float)pass->height;
 	g_glRaytracingLighting.constants.screenSize[2] = 1.0f / (float)pass->width;
 	g_glRaytracingLighting.constants.screenSize[3] = 1.0f / (float)pass->height;
-	g_glRaytracingLighting.constants.lightCount =
-		(uint32_t)glRaytracingClamp<size_t>(g_glRaytracingLighting.cpuLights.size(), 0, GL_RAYTRACING_MAX_LIGHTS);
 
 	ID3D12Resource* primaryOutput = needsResolve
 		? g_glRaytracingLighting.labRawTexture.Get()
@@ -3752,17 +3776,18 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 	if (QD3D12_P01Enabled() && GetTickCount64() >= nextProfileLog)
 	{
 		nextProfileLog = GetTickCount64() + 1000;
-		const unsigned registered = g_glRaytracingLighting.constants.lightCount;
-		const unsigned limit = effects.dynamicLightsEnabled ? (std::min)(registered, effects.maxLights) : 0;
-		Com_Printf("P01_DXR width=%u height=%u resolve=%u lights=%u selected=%u meshes=%u instances=%u\n",
-			rays.Width, rays.Height, unsigned(needsResolve), registered, limit,
-			glRaytracingGetMeshCount(), glRaytracingGetInstanceCount());
+		const auto& lighting = g_glRaytracingLighting;
+		const unsigned limit = lighting.selectedLightCount;
+		Com_Printf("P01_DXR width=%u height=%u resolve=%u lights=%u selected=%u meshes=%u instances=%u sceneSelected=%u cameraSelected=%u\n",
+			rays.Width, rays.Height, unsigned(needsResolve), glRaytracingLightingGetLightCount(), limit,
+			glRaytracingGetMeshCount(), glRaytracingGetInstanceCount(),
+			lighting.selectedSceneLightCount, limit - lighting.selectedSceneLightCount);
 		for (unsigned slot = 0; slot < limit; ++slot)
 		{
-			const auto& light = g_glRaytracingLighting.cpuLights[slot];
+			const auto& light = lighting.selectedLights[slot];
 			Com_Printf("P01_LIGHT slot=%u type=%u origin=%.2f,%.2f,%.2f radius=%.2f intensity=%.2f camera=%u\n",
 				slot, light.type, light.position.x, light.position.y, light.position.z,
-				light.radius, light.intensity, unsigned(light.skipLegacyShadow != 0.0f));
+				light.radius, light.intensity, unsigned(slot >= lighting.selectedSceneLightCount));
 		}
 	}
 
@@ -3891,6 +3916,6 @@ glRaytracingLight_t glRaytracingLightingMakeRectLight(
 
 uint32_t glRaytracingLightingGetLightCount(void)
 {
-	return (uint32_t)g_glRaytracingLighting.cpuLights.size();
+	return uint32_t(g_glRaytracingLighting.cpuLights.size()) + unsigned(g_glRaytracingLighting.hasCameraFill);
 }
 

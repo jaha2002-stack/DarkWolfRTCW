@@ -31,7 +31,7 @@ jobs:
             throw 'Unexpected SHA-256 for the Windows DXC archive.'
           }
           Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'p01-dxc')
-      - name: Compile shader and verify accepted HLSL
+      - name: Compile shader and verify the P02 lighting shader
         shell: pwsh
         run: |
           $manifest = Join-Path $env:RUNNER_TEMP 'p01-shader.json'
@@ -39,10 +39,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'DXR HLSL validation failed.' }
           $shader = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
           if ($shader.hlslSha256 -notin @(
-            '2b98e45b536bf43b94c924f15e90ce2695f0e972f5f3947a2fec0e661f5e4eba',
-            'e4673ceaccc7ec820956c183c6b39543371f7875038d7562d1905709cffbd890'
+            'c6241f7ca15f056d8e3a7f11901be4e780a145ace01e0d12f80484541ffa0134',
+            'f7e725c74be0193e0091673b72344cff4acd8675b4c189d9cdd2f770639d2ffa'
           )) {
-            throw "Unexpected change to the P00 shader: $($shader.hlslSha256)"
+            throw "Unexpected change to the P02 lighting shader: $($shader.hlslSha256)"
           }
       - name: Build x64 runtime
         shell: pwsh

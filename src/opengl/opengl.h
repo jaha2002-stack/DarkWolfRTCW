@@ -1788,6 +1788,7 @@ int                        glRaytracingHasDeviceLost(void);
 
 void                       glRaytracingLightingClearLights(bool clearPersistant);
 bool                       glRaytracingLightingAddLight(const glRaytracingLight_t* light);
+void                       glRaytracingLightingSetCameraFill(const glRaytracingLight_t& light);
 
 void                       glRaytracingLightingSetAmbient(float r, float g, float b, float intensity);
 void                       glRaytracingLightingSetCameraPosition(float x, float y, float z);

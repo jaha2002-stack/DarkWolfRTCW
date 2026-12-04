@@ -1154,7 +1154,7 @@ static void RB_AddDXRFallbackLightIfNeeded(void)
 		1.00f, 0.96f, 0.90f,
 		intensity);
 	light.skipLegacyShadow = 1.0f;
-	glRaytracingLightingAddLight(&light);
+	glRaytracingLightingSetCameraFill(light);
 }
 
 static glRaytracingEffectsOptions_t RB_BuildDXREffectsOptions(void)
