@@ -98,7 +98,7 @@ try {
         'src/renderer/tr_local.h'
     )
     if ($Stage -eq 'P02') {
-        $sourceFiles += @('src/opengl/gl_d3d12fence.h', 'src/opengl/gl_d3d12wgl.cpp')
+        $sourceFiles += @('src/opengl/gl_d3d12fence.h', 'src/opengl/gl_d3d12hang.h', 'src/opengl/gl_d3d12wgl.cpp', 'src/win32/win_main.cpp')
     }
     $sources = [ordered]@{}
     foreach ($source in ($sourceFiles | Sort-Object -Unique)) {

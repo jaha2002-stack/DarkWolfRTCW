@@ -4,6 +4,7 @@
 #include <d3d12.h>
 #include <dxgi.h>
 #include "gl_d3d12profile.h"
+#include "gl_d3d12hang.h"
 
 inline HRESULT QD3D12_FenceStatus(ID3D12Fence* fence, UINT64 value)
 {
@@ -14,13 +15,14 @@ inline HRESULT QD3D12_FenceStatus(ID3D12Fence* fence, UINT64 value)
 }
 
 inline HRESULT QD3D12_WaitForFence(ID3D12Fence* fence, HANDLE event, UINT64 value,
-	DWORD timeoutMs, const char* waitMetric)
+	DWORD timeoutMs, const char* waitMetric, const char* stage)
 {
 	if (!value)
 		return S_OK;
 	if (!fence || !event)
 		return E_POINTER;
 
+	QD3D12HangScope watch(stage);
 	HRESULT hr = QD3D12_FenceStatus(fence, value);
 	if (hr != S_FALSE)
 		return hr;

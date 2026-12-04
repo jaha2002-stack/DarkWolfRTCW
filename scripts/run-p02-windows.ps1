@@ -16,7 +16,7 @@ Write-Host 'F6 loads escape2, F7 returns to escape1. Repeat the map change and c
 Write-Host 'Release: play 30 to 60 minutes for T10. Quit normally to finish collecting the ZIP.'
 try {
     & (Join-Path $root 'collect-test-windows.ps1') -GameRoot $root -Executable $exe `
-        -Profile p02-stability.cfg -Label P02-Stability -OutputRoot $output -Telemetry -SoakTelemetry -Dred -GpuValidation:$validation -TimeoutSeconds 3600
+        -Profile p02-stability.cfg -Label P02-Stability -OutputRoot $output -Telemetry -SoakTelemetry -HangDiagnostics -Dred -GpuValidation:$validation -TimeoutSeconds 3600
 }
 catch {
     Write-Warning $_.Exception.Message

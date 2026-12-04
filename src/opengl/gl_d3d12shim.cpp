@@ -46,6 +46,7 @@ using Microsoft::WRL::ComPtr;
 
 #include "opengl.h"
 #include "gl_d3d12arb.h"
+#include <process.h>
 #include "gl_d3d12fence.h"
 
 
@@ -187,6 +188,108 @@ static FILE* QD3D12_P01Telemetry()
 bool QD3D12_P01Enabled()
 {
 	return QD3D12_P01Telemetry() != nullptr;
+}
+
+struct QD3D12HangLane
+{
+	std::atomic<const char*> stage{ nullptr };
+	std::atomic<UINT64> revision{ 0 };
+
+	const char* SetStage(const char* next)
+	{
+		const char* old = stage.exchange(next, std::memory_order_relaxed);
+		revision.fetch_add(1, std::memory_order_release);
+		return old;
+	}
+};
+
+class QD3D12HangWatchdog
+{
+public:
+	QD3D12HangWatchdog()
+	{
+		wchar_t path[32768];
+		const DWORD length = GetEnvironmentVariableW(L"DARKWOLF_P02_HANG_LOG", path, _countof(path));
+		if (!length || length >= _countof(path))
+			return;
+
+		file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+			FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, nullptr);
+		if (file == INVALID_HANDLE_VALUE)
+			return;
+
+		// Diagnostics run for the process lifetime, including across vid_restart.
+		// Close the thread handle here. Windows closes the file at process exit.
+		const HANDLE worker = reinterpret_cast<HANDLE>(_beginthreadex(nullptr, 0, Run, this, 0, nullptr));
+		if (!worker)
+		{
+			CloseHandle(file);
+			file = INVALID_HANDLE_VALUE;
+			return;
+		}
+		CloseHandle(worker);
+	}
+
+	QD3D12HangLane* GetLane(QD3D12HangThread thread)
+	{
+		return file != INVALID_HANDLE_VALUE ? &lanes[thread == QD3D12HangThread::Game ? 0 : 1] : nullptr;
+	}
+
+private:
+	static unsigned __stdcall Run(void* data)
+	{
+		auto& watchdog = *static_cast<QD3D12HangWatchdog*>(data);
+		// This thread never acquires engine, renderer, or graphics driver locks.
+		UINT64 lastRevision[2] = {};
+		ULONGLONG since[2] = {};
+		ULONGLONG nextReport[2] = {};
+		for (;;)
+		{
+			Sleep(250);
+			const ULONGLONG now = GetTickCount64();
+			for (size_t i = 0; i < _countof(watchdog.lanes); ++i)
+			{
+				auto& lane = watchdog.lanes[i];
+				const UINT64 revision = lane.revision.load(std::memory_order_acquire);
+				if (revision != lastRevision[i])
+				{
+					lastRevision[i] = revision;
+					since[i] = now;
+					nextReport[i] = now + 2000;
+				}
+				const char* stage = lane.stage.load(std::memory_order_relaxed);
+				if (!stage || now < nextReport[i] || revision != lane.revision.load(std::memory_order_acquire))
+					continue;
+
+				nextReport[i] = now + 10000;
+				char record[256];
+				const int bytes = snprintf(record, sizeof(record), "wall_ms=%llu lane=%s elapsed_ms=%llu stage=%s\r\n",
+					now, i == 0 ? "game" : "renderer", now - since[i], stage);
+				if (bytes > 0 && size_t(bytes) < sizeof(record))
+				{
+					DWORD written = 0;
+					WriteFile(watchdog.file, record, DWORD(bytes), &written, nullptr);
+				}
+			}
+		}
+	}
+
+	QD3D12HangLane lanes[2];
+	HANDLE file = INVALID_HANDLE_VALUE;
+};
+
+QD3D12HangScope::QD3D12HangScope(const char* stage, QD3D12HangThread thread)
+{
+	static QD3D12HangWatchdog watchdog;
+	lane = watchdog.GetLane(thread);
+	if (lane)
+		previous = lane->SetStage(stage);
+}
+
+QD3D12HangScope::~QD3D12HangScope()
+{
+	if (lane)
+		lane->SetStage(previous);
 }
 
 static std::atomic<bool> g_p01Replay{ false };
@@ -2743,7 +2846,7 @@ static UINT64 QD3D12_SignalQueue()
 
 static void QD3D12_WaitRendererFence(UINT64 value, const char* stage, const char* metric)
 {
-	const HRESULT hr = QD3D12_WaitForFence(g_gl.fence.Get(), g_gl.fenceEvent, value, 30000, metric);
+	const HRESULT hr = QD3D12_WaitForFence(g_gl.fence.Get(), g_gl.fenceEvent, value, 30000, metric, stage);
 	if (FAILED(hr))
 		QD3D12_StopOnQueueFailure(hr, stage);
 }
@@ -3254,6 +3357,7 @@ static void QD3D12_PostFullscreenPass(ID3D12GraphicsCommandList* cl,
 
 static void QD3D12_ExecuteMainCommandListAndWait(QD3D12Window& w)
 {
+	QD3D12HangScope watch("raster intermediate submission");
 	QD3D12_CHECK(g_gl.cmdList->Close());
 
 	ID3D12CommandList* lists[] = { g_gl.cmdList.Get() };
@@ -4736,6 +4840,7 @@ void QD3D12_BeginFrame()
 
 void QD3D12_EndFrame()
 {
+	QD3D12HangScope watch("raster end frame");
 	if (!g_currentWindow)
 		return;
 	QD3D12Window& w = *g_currentWindow;
@@ -4834,6 +4939,7 @@ static void QD3D12_P01ReportWindow(const QD3D12Window& w)
 
 void QD3D12_Present()
 {
+	QD3D12HangScope watch("DXGI Present");
 	QD3D12Window& w = *g_currentWindow;
 
 	if (w.swapChain)
@@ -5626,6 +5732,7 @@ static void QD3D12_PackRGBA8ToTextureFormat(const uint8_t* srcRGBA, int pixelCou
 
 static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, GLsizei height, std::vector<uint8_t>& outRGBA)
 {
+	QD3D12HangScope watch("framebuffer readback");
 	outRGBA.clear();
 
 	if (!g_currentWindow || !g_gl.device || !g_gl.queue || !g_gl.cmdList)
@@ -9748,6 +9855,7 @@ static void QD3D12_ResolveSceneToOutputAndEnterNativePhase(QD3D12Window& w)
 
 void glLightScene(void)
 {
+	QD3D12HangScope watch("DXR lighting and composite");
 	const int width = (int)g_currentWindow->renderWidth;
 	const int height = (int)g_currentWindow->renderHeight;
 

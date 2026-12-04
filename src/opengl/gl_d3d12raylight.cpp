@@ -152,21 +152,22 @@ static glRaytracingBuffer_t glRaytracingCreateBuffer(
 	return out;
 }
 
-static void glRaytracingMapCopy(ID3D12Resource* res, const void* src, size_t bytes)
+static bool glRaytracingMapCopy(ID3D12Resource* res, const void* src, size_t bytes)
 {
 	if (glRaytracingShouldAbortWork() || !res || !src || bytes == 0)
-		return;
+		return false;
 
 	void* dst = nullptr;
 	HRESULT hr = res->Map(0, nullptr, &dst);
 	if (FAILED(hr) || !dst)
 	{
 		glRaytracingHandleFailure(FAILED(hr) ? hr : E_FAIL, "Map", __FILE__, __LINE__);
-		return;
+		return false;
 	}
 
 	memcpy(dst, src, bytes);
 	res->Unmap(0, nullptr);
+	return true;
 }
 
 static void glRaytracingTransition(
@@ -353,7 +354,7 @@ static bool glRaytracingWaitFenceValue(UINT64 value, const char* work, const cha
 	const DWORD waitMs = g_glRaytracingCleanVisualSafety.safeMode
 		? DWORD(g_glRaytracingCleanVisualSafety.fenceWaitMs) : 30000;
 	const HRESULT hr = QD3D12_WaitForFence(g_glRaytracingCmd.fence.Get(),
-		g_glRaytracingCmd.fenceEvent, value, waitMs, metric);
+		g_glRaytracingCmd.fenceEvent, value, waitMs, metric, work);
 	if (FAILED(hr))
 	{
 		glRaytracingStopQueueWork(hr, work);
@@ -493,20 +494,24 @@ static int glRaytracingBeginCmd(void)
 
 static int glRaytracingEndCmd(void)
 {
-	GLR_CHECK(g_glRaytracingCmd.cmdList->Close());
+	{
+		QD3D12HangScope watch("DXR lighting Close");
+		GLR_CHECK(g_glRaytracingCmd.cmdList->Close());
+	}
 
 	ID3D12CommandList* lists[] = { g_glRaytracingCmd.cmdList.Get() };
-	g_glRaytracingCmd.queue->ExecuteCommandLists(1, lists);
+	{
+		QD3D12HangScope watch("DXR lighting ExecuteCommandLists");
+		g_glRaytracingCmd.queue->ExecuteCommandLists(1, lists);
+	}
 
+	QD3D12HangScope watch("DXR lighting Signal");
 	g_glRaytracingCmd.cmdLastFenceValue = glRaytracingSignalQueue();
 	return g_glRaytracingCmd.cmdLastFenceValue != 0;
 }
 
 static int glRaytracingBeginBlasCmd(void)
 {
-	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS list"))
-		return 0;
-
 	GLR_CHECK(g_glRaytracingCmd.blasCmdAlloc->Reset());
 	GLR_CHECK(g_glRaytracingCmd.blasCmdList->Reset(g_glRaytracingCmd.blasCmdAlloc.Get(), nullptr));
 	g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.blasCmdList.Get(), P01_BLAS);
@@ -571,6 +576,7 @@ struct glRaytracingMeshRecord_t
 	int blasBuilt;
 	int dirty;
 	int currentBlasIndex;
+	bool needsUpload = true;
 
 	glRaytracingMeshRecord_t()
 	{
@@ -1026,6 +1032,7 @@ static int glRaytracingUploadMeshBuffers(glRaytracingMeshRecord_t* mesh);
 
 static int glRaytracingBuildDirtyMeshesInternal(void)
 {
+	QD3D12HangScope watch("BLAS build");
 	std::vector<glRaytracingMeshRecord_t*> dirtyMeshes;
 	dirtyMeshes.reserve(g_glRaytracingScene.meshes.size());
 
@@ -1042,6 +1049,9 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 	if (dirtyMeshes.empty())
 		return 1;
 
+	// The build fence protects CPU writes to input uploads and replacement of scratch.
+	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS input reuse"))
+		return 0;
 	QD3D12_P01Sample("blas_dirty_meshes", double(dirtyMeshes.size()));
 	QD3D12CpuTimer prepare("cpu_blas_prepare_ms");
 	struct glRaytracingMeshBuildInfo_t
@@ -1060,11 +1070,8 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 	for (size_t i = 0; i < dirtyMeshes.size(); ++i)
 	{
 		glRaytracingMeshRecord_t* mesh = dirtyMeshes[i];
-		if (!mesh->vertexBuffer.resource || !mesh->indexBuffer.resource)
-		{
-			if (!glRaytracingUploadMeshBuffers(mesh))
-				return 0;
-		}
+		if (mesh->needsUpload && !glRaytracingUploadMeshBuffers(mesh))
+			return 0;
 
 		glRaytracingMeshBuildInfo_t& info = builds[i];
 		memset(&info, 0, sizeof(info));
@@ -1172,26 +1179,19 @@ static int glRaytracingUploadMeshBuffers(glRaytracingMeshRecord_t* mesh)
 	const UINT64 vbBytes = UINT64(mesh->verticesCpu.size()) * sizeof(glRaytracingVertex_t);
 	const UINT64 ibBytes = UINT64(mesh->indicesCpu.size()) * sizeof(uint32_t);
 
-	mesh->vertexBuffer = glRaytracingCreateBuffer(
-		g_glRaytracingCmd.device.Get(),
-		vbBytes,
-		D3D12_HEAP_TYPE_UPLOAD,
-		D3D12_RESOURCE_STATE_GENERIC_READ,
-		D3D12_RESOURCE_FLAG_NONE);
+	if (!mesh->vertexBuffer.resource || mesh->vertexBuffer.size < vbBytes)
+		mesh->vertexBuffer = glRaytracingCreateBuffer(g_glRaytracingCmd.device.Get(), vbBytes,
+			D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
 
-	mesh->indexBuffer = glRaytracingCreateBuffer(
-		g_glRaytracingCmd.device.Get(),
-		ibBytes,
-		D3D12_HEAP_TYPE_UPLOAD,
-		D3D12_RESOURCE_STATE_GENERIC_READ,
-		D3D12_RESOURCE_FLAG_NONE);
+	if (!mesh->indexBuffer.resource || mesh->indexBuffer.size < ibBytes)
+		mesh->indexBuffer = glRaytracingCreateBuffer(g_glRaytracingCmd.device.Get(), ibBytes,
+			D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
 
-	if (!mesh->vertexBuffer.resource || !mesh->indexBuffer.resource)
+	if (!glRaytracingMapCopy(mesh->vertexBuffer.resource.Get(), mesh->verticesCpu.data(), (size_t)vbBytes) ||
+		!glRaytracingMapCopy(mesh->indexBuffer.resource.Get(), mesh->indicesCpu.data(), (size_t)ibBytes))
 		return 0;
 
-	glRaytracingMapCopy(mesh->vertexBuffer.resource.Get(), mesh->verticesCpu.data(), (size_t)vbBytes);
-	glRaytracingMapCopy(mesh->indexBuffer.resource.Get(), mesh->indicesCpu.data(), (size_t)ibBytes);
-
+	mesh->needsUpload = false;
 	return 1;
 }
 
@@ -1264,6 +1264,7 @@ struct glRaytracingResolvedInstance_t
 
 static int glRaytracingBuildSceneInternal(void)
 {
+	QD3D12HangScope watch("TLAS build");
 	UINT aliveCount = 0;
 	int anyDirty = 0;
 	int needsRebuild = g_glRaytracingScene.tlasNeedsRebuild;
@@ -1521,9 +1522,7 @@ int glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytraci
 	mesh->descCpu.vertices = nullptr;
 	mesh->descCpu.indices = nullptr;
 
-	mesh->vertexBuffer.resource.Reset();
-	mesh->indexBuffer.resource.Reset();
-	mesh->blasScratch.resource.Reset();
+	mesh->needsUpload = true;
 	glRaytracingRetainReplacedBlas(mesh->blasResult[0]);
 	glRaytracingRetainReplacedBlas(mesh->blasResult[1]);
 	mesh->blasBuilt = 0;

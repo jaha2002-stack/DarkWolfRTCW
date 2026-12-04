@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../client/client.h"
 #include "../qcommon/qcommon.h"
+#include "../opengl/gl_d3d12hang.h"
 #include "win_local.h"
 #include "resource.h"
 #include <errno.h>
@@ -1320,7 +1321,10 @@ int WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 		IN_Frame();
 
 		// run the game
-		Com_Frame();
+		{
+			QD3D12HangScope watch("Com_Frame", QD3D12HangThread::Game);
+			Com_Frame();
+		}
 
 		endTime = Sys_Milliseconds();
 		totalMsec += endTime - startTime;
