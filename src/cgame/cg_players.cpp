@@ -33,8 +33,8 @@ If you have questions concerning this license or the applicable additional terms
  *
 */
 
-#include "cg_local.h"
 #include <memory>
+#include "cg_local.h"
 
 #define SWING_RIGHT 1
 #define SWING_LEFT  2
