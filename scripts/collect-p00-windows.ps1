@@ -25,6 +25,7 @@ param(
     [switch]$Telemetry,
     [switch]$GpuValidation,
     [switch]$Dred,
+    [switch]$SoakTelemetry,
 
     [ValidateRange(0, 3600)]
     [int]$TimeoutSeconds = 0
@@ -149,6 +150,9 @@ if ($DemoPath) {
 $telemetryPath = Join-Path $evidence 'timings.csv'
 if ($Telemetry) {
     $launch.EnvironmentVariables['DARKWOLF_P01_TELEMETRY'] = $telemetryPath
+}
+if ($SoakTelemetry) {
+    $launch.EnvironmentVariables['DARKWOLF_P02_SOAK'] = '1'
 }
 if ($Dred -or $GpuValidation) {
     $launch.EnvironmentVariables['DARKWOLF_P00_DRED'] = '1'

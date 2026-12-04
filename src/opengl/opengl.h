@@ -1783,6 +1783,7 @@ void                       glRaytracingSetCleanVisualSafetyOptions(int safeMode,
 void                       glRaytracingSetCleanVisualPerformanceOptions(int asyncSubmit, int buildInterval, int dispatchInterval);
 void                       glRaytracingLightingSetEffectsOptions(const glRaytracingEffectsOptions_t* options);
 void                       glRaytracingLightingResetHistory(void);
+void                       glRaytracingLightingInvalidateOutput(void);
 int                        glRaytracingHasDeviceLost(void);
 
 void                       glRaytracingLightingClearLights(bool clearPersistant);

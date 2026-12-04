@@ -227,6 +227,7 @@ struct glRaytracingCmdContext_t
 	HANDLE fenceEvent;
 	UINT64 nextFenceValue;
 	bool initialized;
+	bool loggedFirstDispatch = false;
 
 	glRaytracingCmdContext_t()
 	{
@@ -431,7 +432,6 @@ static int glRaytracingInitCmdContext(void)
 
 	if (QD3D12_P00DiagnosticsEnabled())
 		g_glRaytracingCmd.blasCmdList->SetName(L"P00 DXR BLAS");
-	g_glRaytracingCmd.profile.End(g_glRaytracingCmd.blasCmdList.Get(), P01_BLAS);
 	GLR_CHECK(g_glRaytracingCmd.blasCmdList->Close());
 
 	GLR_CHECK(g_glRaytracingCmd.device->CreateCommandAllocator(
@@ -447,7 +447,6 @@ static int glRaytracingInitCmdContext(void)
 
 	if (QD3D12_P00DiagnosticsEnabled())
 		g_glRaytracingCmd.tlasCmdList->SetName(L"P00 DXR TLAS");
-	g_glRaytracingCmd.profile.End(g_glRaytracingCmd.tlasCmdList.Get(), P01_TLAS);
 	GLR_CHECK(g_glRaytracingCmd.tlasCmdList->Close());
 
 	GLR_CHECK(g_glRaytracingCmd.device->CreateFence(
@@ -528,9 +527,6 @@ static UINT64 glRaytracingEndBlasCmd(void)
 
 static int glRaytracingBeginTlasCmd(void)
 {
-	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.tlasLastFenceValue, "TLAS list"))
-		return 0;
-
 	GLR_CHECK(g_glRaytracingCmd.tlasCmdAlloc->Reset());
 	GLR_CHECK(g_glRaytracingCmd.tlasCmdList->Reset(g_glRaytracingCmd.tlasCmdAlloc.Get(), nullptr));
 	g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.tlasCmdList.Get(), P01_TLAS);
@@ -642,9 +638,6 @@ struct glRaytracingSceneState_t
 	glRaytracingBuffer_t tlasScratch;
 	glRaytracingBuffer_t tlasResult[2];
 
-	UINT64 tlasScratchSize;
-	UINT64 tlasResultSize;
-
 	int initialized;
 
 	UINT activeInstanceCount;
@@ -659,8 +652,6 @@ struct glRaytracingSceneState_t
 	{
 		nextMeshHandle = 1;
 		nextInstanceHandle = 1;
-		tlasScratchSize = 0;
-		tlasResultSize = 0;
 		initialized = 0;
 
 		activeInstanceCount = 0;
@@ -750,7 +741,7 @@ static int glRaytracingEnsureTLASBuffers(
 	}
 
 	const UINT64 requiredScratch = glRaytracingAlignUp(
-		prebuild.ScratchDataSizeInBytes,
+		(std::max)(prebuild.ScratchDataSizeInBytes, prebuild.UpdateScratchDataSizeInBytes),
 		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
 
 	const UINT64 requiredResult = glRaytracingAlignUp(
@@ -758,7 +749,7 @@ static int glRaytracingEnsureTLASBuffers(
 		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
 
 	if (!g_glRaytracingScene.tlasScratch.resource ||
-		g_glRaytracingScene.tlasScratchSize < requiredScratch)
+		g_glRaytracingScene.tlasScratch.size < requiredScratch)
 	{
 		g_glRaytracingScene.tlasScratch.resource.Reset();
 		g_glRaytracingScene.tlasScratch = glRaytracingCreateBuffer(
@@ -771,28 +762,24 @@ static int glRaytracingEnsureTLASBuffers(
 		if (!g_glRaytracingScene.tlasScratch.resource)
 			return 0;
 
-		g_glRaytracingScene.tlasScratchSize = requiredScratch;
 	}
 
-	for (int i = 0; i < 2; ++i)
+	// The active TLAS can still be read by queued lighting or serve as the
+	// next refit's source. Only replace the destination from a completed build.
+	glRaytracingBuffer_t& destination = *glRaytracingGetBuildTLASBuffer();
+	if (!destination.resource || destination.size < requiredResult)
 	{
-		if (!g_glRaytracingScene.tlasResult[i].resource ||
-			g_glRaytracingScene.tlasResultSize < requiredResult)
-		{
-			g_glRaytracingScene.tlasResult[i].resource.Reset();
-			g_glRaytracingScene.tlasResult[i] = glRaytracingCreateBuffer(
-				g_glRaytracingCmd.device.Get(),
-				requiredResult,
-				D3D12_HEAP_TYPE_DEFAULT,
-				D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-				D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-
-			if (!g_glRaytracingScene.tlasResult[i].resource)
-				return 0;
-		}
+		auto replacement = glRaytracingCreateBuffer(
+			g_glRaytracingCmd.device.Get(),
+			requiredResult,
+			D3D12_HEAP_TYPE_DEFAULT,
+			D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+			D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+		if (!replacement.resource)
+			return 0;
+		destination = std::move(replacement);
 	}
 
-	g_glRaytracingScene.tlasResultSize = requiredResult;
 	return 1;
 }
 
@@ -1115,7 +1102,8 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 			return 0;
 		}
 
-		if (!glRaytracingEnsureMeshScratch(mesh, prebuild.ScratchDataSizeInBytes))
+		if (!glRaytracingEnsureMeshScratch(mesh,
+			(std::max)(prebuild.ScratchDataSizeInBytes, prebuild.UpdateScratchDataSizeInBytes)))
 			return 0;
 		if (!glRaytracingEnsureMeshResultBuffers(mesh, prebuild.ResultDataMaxSizeInBytes))
 			return 0;
@@ -1341,6 +1329,8 @@ static int glRaytracingBuildSceneInternal(void)
 	if (!g_glRaytracingScene.tlasBuilt || activeCount != g_glRaytracingScene.builtInstanceCount)
 		needsRebuild = 1;
 
+	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.tlasLastFenceValue, "TLAS allocator and instance upload"))
+		return 0;
 	if (!glRaytracingUploadCachedInstanceDescs())
 		return 0;
 
@@ -1452,10 +1442,9 @@ void glRaytracingClear(void)
 		return;
 
 	g_glRaytracingCleanVisualBuildFrame = 0;
-	g_glRaytracingCleanVisualDispatchFrame = 0;
-	g_glRaytracingCleanVisualHasOutput = 0;
-	g_glRaytracingCleanVisualLastOutput = nullptr;
-	glRaytracingLightingResetHistory();
+	glRaytracingLightingInvalidateOutput();
+	if (g_glRaytracingCmd.initialized && QD3D12_P01Enabled())
+		Com_Printf("P02_LIFETIME map_reset dxr_fence=%llu\n", g_glRaytracingCmd.nextFenceValue);
 
 	g_glRaytracingScene.replacedBlas.clear();
 	g_glRaytracingScene.meshes.clear();
@@ -1471,12 +1460,10 @@ void glRaytracingClear(void)
 			g_glRaytracingScene.instanceDescUpload[i].buffer.resource->Unmap(0, nullptr);
 
 		g_glRaytracingScene.instanceDescUpload[i] = glRaytracingSceneUploadBuffer_t();
-		g_glRaytracingScene.tlasResult[i].resource.Reset();
+		g_glRaytracingScene.tlasResult[i] = glRaytracingBuffer_t{};
 	}
 
-	g_glRaytracingScene.tlasScratch.resource.Reset();
-	g_glRaytracingScene.tlasScratchSize = 0;
-	g_glRaytracingScene.tlasResultSize = 0;
+	g_glRaytracingScene.tlasScratch = glRaytracingBuffer_t{};
 	g_glRaytracingScene.activeInstanceCount = 0;
 	g_glRaytracingScene.builtInstanceCount = 0;
 	g_glRaytracingScene.tlasBuilt = 0;
@@ -3474,6 +3461,14 @@ void glRaytracingLightingResetHistory(void)
 	memset(g_glRaytracingLighting.previousView, 0, sizeof(g_glRaytracingLighting.previousView));
 }
 
+void glRaytracingLightingInvalidateOutput(void)
+{
+	g_glRaytracingCleanVisualDispatchFrame = 0;
+	g_glRaytracingCleanVisualHasOutput = 0;
+	g_glRaytracingCleanVisualLastOutput = nullptr;
+	glRaytracingLightingResetHistory();
+}
+
 void glRaytracingLightingSetNormalReconstructSign(float signValue)
 {
 	g_glRaytracingLighting.constants.normalReconstructZ = signValue;
@@ -3650,13 +3645,6 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 	g_glRaytracingCmd.cmdList->SetComputeRootConstantBufferView(
 		2,
 		g_glRaytracingLighting.constantBuffer.gpuVA);
-	static bool loggedFirstDispatch = false;
-	if (!loggedFirstDispatch && (QD3D12_P00DiagnosticsEnabled() || QD3D12_P01Enabled()))
-	{
-		Com_Printf("P00 DXR first dispatch: %ux%u resolve=%u\n",
-			rays.Width, rays.Height, (unsigned)needsResolve);
-		loggedFirstDispatch = true;
-	}
 	g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
 	g_glRaytracingCmd.cmdList->DispatchRays(&rays);
 	g_glRaytracingCmd.profile.End(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
@@ -3783,6 +3771,16 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 	if (!g_glRaytracingCleanVisualPerformance.asyncSubmit &&
 		!glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "lighting list"))
 		return false;
+
+	if (!g_glRaytracingCmd.loggedFirstDispatch && (QD3D12_P00DiagnosticsEnabled() || QD3D12_P01Enabled()))
+	{
+		const LUID luid = g_glRaytracingCmd.device->GetAdapterLuid();
+		Com_Printf("P00 DXR first dispatch: %ux%u resolve=%u\n", rays.Width, rays.Height, unsigned(needsResolve));
+		Com_Printf("P02_DXR_SUBMIT frame=%llu fence=%llu adapter=%08X:%08X\n",
+			QD3D12_CurrentProfileStamp().frame, g_glRaytracingCmd.cmdLastFenceValue,
+			unsigned(luid.HighPart), unsigned(luid.LowPart));
+		g_glRaytracingCmd.loggedFirstDispatch = true;
+	}
 
 	g_glRaytracingCleanVisualHasOutput = 1;
 	return true;

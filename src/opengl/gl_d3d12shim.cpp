@@ -199,7 +199,14 @@ void QD3D12_P01SetReplay(bool replay)
 void QD3D12_P01SampleAt(const char* metric, double value, QD3D12ProfileStamp stamp)
 {
 	if (FILE* file = QD3D12_P01Telemetry())
+	{
+		static const bool soak = QD3D12_EnvFlag("DARKWOLF_P02_SOAK");
+		// Bound log volume during a long hardware run. Timedemo streams stay full.
+		if (soak && stamp.frame > 3000 && stamp.frame % 32 != 0 &&
+			strcmp(metric, "local_vram_bytes") != 0 && strcmp(metric, "local_vram_budget_bytes") != 0)
+			return;
 		fprintf(file, "%llu,%u,%s,%.6f,%llu\n", GetTickCount64(), unsigned(stamp.replay), metric, value, stamp.frame);
+	}
 }
 
 void QD3D12_P01Sample(const char* metric, double value)
@@ -4856,7 +4863,6 @@ void QD3D12_Present()
 			QD3D12_P01ReportWindow(w);
 		}
 	}
-
 }
 
 
@@ -7975,7 +7981,7 @@ void QD3D12_Resize()
 #endif
 
 	QD3D12_ReleaseWindowSizeResources(*g_currentWindow);
-	glRaytracingLightingResetHistory();
+	glRaytracingLightingInvalidateOutput();
 
 	QD3D12_CHECK(g_currentWindow->swapChain->ResizeBuffers(
 		QD3D12_FrameCount,
@@ -8028,7 +8034,7 @@ static void QD3D12_ReconfigureCurrentWindowForUpscalerChange()
 #endif
 
 	QD3D12_ReleaseWindowSizeResources(*g_currentWindow);
-	glRaytracingLightingResetHistory();
+	glRaytracingLightingInvalidateOutput();
 
 	QD3D12_CHECK(g_currentWindow->swapChain->ResizeBuffers(
 		QD3D12_FrameCount,
