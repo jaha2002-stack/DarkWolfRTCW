@@ -138,6 +138,13 @@ $basePath = Join-Path $root '.'
 $launch.Arguments =
     '+set fs_basepath "{0}" +set fs_homepath "{1}" +exec {2}' -f $basePath, $homePath, $Profile
 
+if ($DemoPath) {
+    # Apply the resolution and mode before first renderer initialization.
+    $dxr = if ($Profile -eq 'p01-dxr.cfg') { 1 } else { 0 }
+    $launch.Arguments += " +set r_mode -1 +set r_customwidth 1280 +set r_customheight 720 +set r_fullscreen 0 +set r_smp 0 +set r_dxr $dxr"
+    $launch.EnvironmentVariables['DARKWOLF_P01_REPLAY'] = '1'
+}
+
 $telemetryPath = Join-Path $evidence 'timings.csv'
 if ($Telemetry) {
     $launch.EnvironmentVariables['DARKWOLF_P01_TELEMETRY'] = $telemetryPath
@@ -153,9 +160,11 @@ if (!$Telemetry -and !$CaptureDemo) {
 $started = [DateTime]::UtcNow
 $timedOut = $false
 $exitCode = $null
+$processId = $null
 try {
     $game = [Diagnostics.Process]::Start($launch)
     try {
+        $processId = $game.Id
         if ($TimeoutSeconds -and !$game.WaitForExit(1000 * $TimeoutSeconds)) {
             $timedOut = $true
             [void]$game.CloseMainWindow()
@@ -179,6 +188,30 @@ finally {
             Where-Object { $_.Name -match '^(qconsole|rtcwconsole).*\.log$' -and $_.LastWriteTimeUtc -ge $started }) {
             $copied += 1
             Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $evidence "$copied-$($file.Name)")
+        }
+    }
+
+    if ($DemoPath -and $null -ne $exitCode -and $exitCode -ne 0) {
+        # Keep the exception code, module and offset when Windows reports a crash.
+        $faults = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000; StartTime = $started.ToLocalTime() } -ErrorAction SilentlyContinue
+        foreach ($fault in $faults) {
+            $fields = @{}
+            $xml = [xml]$fault.ToXml()
+            foreach ($field in $xml.GetElementsByTagName('Data')) {
+                if ($field -is [Xml.XmlElement] -and $field.HasAttribute('Name')) {
+                    $fields[$field.GetAttribute('Name')] = $field.InnerText
+                }
+            }
+            if ($fields['AppName'] -eq $Executable -and $fields['ProcessId'] -eq ('0x{0:x}' -f $processId)) {
+                [ordered]@{
+                    app = $fields['AppName']
+                    module = $fields['ModuleName']
+                    moduleVersion = $fields['ModuleVersion']
+                    exceptionCode = $fields['ExceptionCode']
+                    faultingOffset = $fields['FaultingOffset']
+                } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'crash.json') -Encoding utf8
+                break
+            }
         }
     }
 

@@ -50,6 +50,7 @@ cvar_t  *cl_freezeDemo;
 cvar_t  *cl_shownet = NULL;     // NERVE - SMF - This is referenced in msg.c and we need to make sure it is NULL
 cvar_t  *cl_showSend;
 cvar_t  *cl_timedemo;
+static bool cl_p01LocalReplay;
 cvar_t  *cl_avidemo;
 cvar_t  *cl_forceavidemo;
 
@@ -518,8 +519,12 @@ void CL_PlayDemo_f( void ) {
 
 	// open the demo file
 	arg = Cmd_Argv( 1 );
+	const char* p01Replay = getenv( "DARKWOLF_P01_REPLAY" );
+	const bool measuredReplay = p01Replay && !strcmp( p01Replay, "1" ) && !strcmp( arg, "p01route" );
 	Com_sprintf( extension, sizeof( extension ), ".dm_%d", PROTOCOL_VERSION );
-	if ( !Q_stricmp( arg + strlen( arg ) - strlen( extension ), extension ) ) {
+	const size_t argLen = strlen( arg );
+	const size_t extLen = strlen( extension );
+	if ( argLen >= extLen && !Q_stricmp( arg + argLen - extLen, extension ) ) {
 		Com_sprintf( name, sizeof( name ), "demos/%s", arg );
 	} else {
 		Com_sprintf( name, sizeof( name ), "demos/%s.dm_%d", arg, PROTOCOL_VERSION );
@@ -537,6 +542,12 @@ void CL_PlayDemo_f( void ) {
 	cls.state = CA_CONNECTED;
 	clc.demoplaying = qtrue;
 	Q_strncpyz( cls.servername, Cmd_Argv( 1 ), sizeof( cls.servername ) );
+	cl_p01LocalReplay = measuredReplay;
+	if ( measuredReplay ) {
+		// This benchmark flag applies only to the staged local recording.
+		Cvar_Set( "timedemo", "1" );
+		Com_Printf( "P01_REPLAY local_demo timedemo=%d\n", cl_timedemo->integer );
+	}
 
 	// read demo messages until connected
 	while ( cls.state >= CA_CONNECTED && cls.state < CA_PRIMED ) {
@@ -593,7 +604,7 @@ void CL_NextDemo( void ) {
 CL_ShutdownAll
 =====================
 */
-void CL_ShutdownAll( void ) {
+static void CL_ShutdownAllInternal( qboolean destroyWindow ) {
 
 	// clear sounds
 	S_DisableSounds();
@@ -604,13 +615,17 @@ void CL_ShutdownAll( void ) {
 
 	// shutdown the renderer
 	if ( re.Shutdown ) {
-		re.Shutdown( qfalse );      // don't destroy window or context
+		re.Shutdown( destroyWindow );
 	}
 
 	cls.uiStarted = qfalse;
 	cls.cgameStarted = qfalse;
 	cls.rendererStarted = qfalse;
 	cls.soundRegistered = qfalse;
+}
+
+void CL_ShutdownAll( void ) {
+	CL_ShutdownAllInternal( qfalse );
 }
 
 /*
@@ -622,10 +637,10 @@ ways a client gets into a game
 Also called by Com_Error
 =================
 */
-void CL_FlushMemory( void ) {
+static void CL_FlushMemoryInternal( qboolean destroyWindow ) {
 
 	// shutdown all the client stuff
-	CL_ShutdownAll();
+	CL_ShutdownAllInternal( destroyWindow );
 
 	// if not running a server clear the whole hunk
 	if ( !com_sv_running->integer ) {
@@ -639,6 +654,10 @@ void CL_FlushMemory( void ) {
 	}
 
 	CL_StartHunkUsers();
+}
+
+void CL_FlushMemory( void ) {
+	CL_FlushMemoryInternal( qfalse );
 }
 
 /*
@@ -754,6 +773,11 @@ void CL_Disconnect( qboolean showMainMenu ) {
 	}
 
 	CL_ClearState();
+
+	if ( cl_p01LocalReplay ) {
+		Cvar_Set( "timedemo", "0" );
+		cl_p01LocalReplay = false;
+	}
 
 	// wipe the client connection
 	memset( &clc, 0, sizeof( clc ) );
@@ -1363,11 +1387,22 @@ void CL_DownloadsComplete( void ) {
 	// this will also (re)load the UI
 	// if this is a local client then only the client part of the hunk
 	// will be cleared, note that this is done after the hunk mark has been set
-	CL_FlushMemory();
+	const bool measuredReplay = clc.demoplaying && cl_p01LocalReplay;
+	if ( measuredReplay ) {
+		// Start the standalone demo with a fresh renderer after clearing the hunk.
+		Com_Printf( "P01_REPLAY restart_renderer\n" );
+		CL_FlushMemoryInternal( qtrue );
+		Com_Printf( "P01_REPLAY init_cgame\n" );
+	} else {
+		CL_FlushMemory();
+	}
 
 	// initialize the CGame
 	cls.cgameStarted = qtrue;
 	CL_InitCGame();
+	if ( measuredReplay ) {
+		Com_Printf( "P01_REPLAY cgame_ready\n" );
+	}
 
 	// set pure checksums
 	CL_SendPureChecksums();
