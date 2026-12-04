@@ -42,6 +42,15 @@ P03 проверяет двери, решётки, персонажей и ге�
 
 ## Актуальные тестовые пакеты
 
+Windows x64 Release и Debug на `4a77838` прошли [CI 47287627872](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47287627872). Локальная проверка подтвердила разбор исходных анимаций `bj2`, `infantryss` и `officerss` без сервера, повторное использование модели, обработку отсутствующих файлов и получение модели при наличии сервера. Полное воспроизведение на Windows и замеры DXR ожидают аппаратного прогона. Release можно распаковать в ту же папку P01 и запустить `RUN_P01_BASELINE.bat` с уже сохранённым маршрутом.
+
+| Пакет | SHA-256 ZIP по GitHub |
+|---|---|
+| [Release для замеров](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47287627872/artifacts/15818204453) | `9b1e0ab5b1f0e3864f09496b050bd3863ffb7692d7194d19633c5a930d14b46f` |
+| [Debug для диагностики](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47287627872/artifacts/15817884296) | `984ce4e14bbf475cf8abdab5d21143d86b1f97ef61d769b88271e24e68de58f1` |
+
+## Пакеты до исправления загрузки анимаций
+
 [CI 47273458947](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47273458947) собрал и проверил состав обоих пакетов на `8e15228`. Повтор сохранённой записи на ПК с DXR ожидается.
 
 | Пакет | SHA-256 ZIP по GitHub |
