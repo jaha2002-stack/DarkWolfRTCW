@@ -3,7 +3,7 @@
 | Этап | Статус | Доказательства |
 |---|---|---|
 | P00 | `ACCEPTED` | Владелец принял аудит 2026-12-04. База P01 — испытанный на ПК Windows Release `32278d7`. Видимость теней остаётся открытым дефектом DW-13. [Отчёт](p00/SHADOW_COMPOSITE_RU.md#аппаратный-ab-2026-12-04) |
-| P01 | `WAITING_FOR_HARDWARE_VALIDATION` | Windows x64 Release и Debug `39a4850` прошли CI. Один запуск собирает три повтора Raster/DXR. Ожидается аппаратный baseline. [Протокол и ZIP](p01/BASELINE_RU.md) |
+| P01 | `WAITING_FOR_HARDWARE_VALIDATION` | Windows x64 Release и Debug `a413ef9` прошли CI с проверкой точного состава архивов. Один запуск собирает три повтора Raster/DXR. Ожидается аппаратный baseline. [Протокол и ZIP](p01/BASELINE_RU.md) |
 | P02–P13 | `PLANNED` | Gates в handoff v1.0. P02–P03 имеют оценку ниже. |
 
 Исходный SHA исследования `53237ee1cad2186365bf61f381cee130de905f41`; поддерживаемая ветка аудита `research/icebridge-recovery`. История принятия: P00 — Go, 2026-12-04, тестовый runtime `32278d71a69de5b4f232b1edc545d2634a3a4e5d`. Windows CI history и SHA кандидатов — [audit.md](audit.md).
