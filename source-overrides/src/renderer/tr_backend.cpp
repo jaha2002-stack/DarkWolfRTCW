@@ -1104,10 +1104,13 @@ void RB_UpdateDrawSurfFlags(drawSurf_t* surf, shader_t *shader)
 	}
 }
 
+void QD3D12_P01Fallback(const char* reason);
+
 static qboolean RB_DXRShouldRenderLighting(void)
 {
 	if (r_dxr && !r_dxr->integer)
 	{
+		QD3D12_P01Fallback("disabled");
 		return qfalse;
 	}
 
@@ -1118,11 +1121,13 @@ static qboolean RB_DXRShouldRenderLighting(void)
 
 	if (!glRaytracingLightingIsInitialized())
 	{
+		QD3D12_P01Fallback("lighting_not_initialized");
 		return qfalse;
 	}
 
 	if (glRaytracingHasDeviceLost())
 	{
+		QD3D12_P01Fallback("device_lost");
 		return qfalse;
 	}
 

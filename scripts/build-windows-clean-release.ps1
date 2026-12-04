@@ -6,6 +6,8 @@ param(
     [ValidateSet('x64')]
     [string]$Platform = 'x64',
 
+    [switch]$P01,
+
     [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 )
 
@@ -70,7 +72,17 @@ function Invoke-MSBuildProject {
     }
 
     Write-Host "Building $Project"
-    & $msbuild @args
+    if ($P01 -and $env:GITHUB_ACTIONS -eq 'true') {
+        $output = & $msbuild @args 2>&1 | ForEach-Object { $_.ToString() }
+        $output | Write-Host
+        if ($LASTEXITCODE -ne 0) {
+            $output | Select-String -Pattern '\berror\s+[A-Z]+\d+:' | Select-Object -First 6 |
+                ForEach-Object { Write-Host "::error::$($_.Line.Trim().Replace('%', '%25'))" }
+        }
+    }
+    else {
+        & $msbuild @args
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "MSBuild failed for $Project with exit code $LASTEXITCODE"
     }
@@ -152,6 +164,22 @@ try {
         Copy-Item -LiteralPath (Join-Path $RepoRoot 'test-cfgs/p00-shadows.cfg') -Destination (Join-Path $dist 'main')
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'RUN_P00_SHADOW_COMPOSITE.bat') -Destination $dist
         Copy-Item -LiteralPath (Join-Path $RepoRoot 'test-cfgs/p00-shadow-composite.cfg') -Destination (Join-Path $dist 'main')
+    }
+
+    if ($P01) {
+        $suffix = if ($Configuration -eq 'Debug') { '_d' } else { '' }
+        $names = @("WolfSP$suffix.exe", "main/cgamex64$suffix.dll", "main/qagamex64$suffix.dll", "main/uix64$suffix.dll")
+        foreach ($file in $names) {
+            if (!(Test-Path -LiteralPath (Join-Path $dist $file) -PathType Leaf)) {
+                throw "Missing x64 $Configuration output: $file"
+            }
+        }
+        Get-ChildItem -LiteralPath $dist, (Join-Path $dist 'main') -File |
+            Where-Object { $_.Name -match '^(WolfSP|cgamex64|qagamex64|uix64)(_d)?\.(exe|dll)$' } |
+            Where-Object { $_.BaseName.EndsWith('_d') -ne ($Configuration -eq 'Debug') } |
+            Remove-Item -Force
+        $symbols = Join-Path $RepoRoot "src/$Configuration/WolfSP.pdb"
+        Copy-IfExists $symbols $dist
     }
 
     $batDir = Join-Path $RepoRoot 'test-bats'

@@ -1975,6 +1975,10 @@ CL_Frame
 
 ==================
 */
+#if defined(_WIN64)
+void QD3D12_P01SetReplay(bool replay);
+#endif
+
 void CL_Frame( int msec ) {
 
 	if ( !com_cl_running->integer ) {
@@ -2039,6 +2043,9 @@ void CL_Frame( int msec ) {
 
 	// decide on the serverTime to render
 	CL_SetCGameTime();
+#if defined(_WIN64)
+	QD3D12_P01SetReplay(cls.state == CA_ACTIVE && clc.demoplaying && cl_timedemo->integer);
+#endif
 
 	// update the screen
 	SCR_UpdateScreen();

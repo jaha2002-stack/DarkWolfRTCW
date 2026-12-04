@@ -1,6 +1,6 @@
-# P00 — baseline и измерения
+# Базовые измерения
 
-GPU/VRAM, CPU, RAM, драйвер, Windows build, DxR tier, adapter LUID, power plan, размер viewport и настройки на ПК владельца пока не зафиксированы. Baseline, current и delta для CPU/GPU **NOT RUN**. Linux DXC не измеряет стабильность, стоимость GPU или качество изображения.
+P00 подтвердил короткий запуск на Windows 11 с RTX 3060 Ti и вывод при 1280×720. Базовые CPU/GPU frame times и бюджеты ожидают аппаратного прогона P01. [Протокол P01](p01/BASELINE_RU.md)
 
 | Вход DXC lib_6_3 | SHA-256 извлечённого UTF-8 HLSL |
 |---|---|
