@@ -9755,6 +9755,12 @@ void glLightScene(void)
 		return;
 	}
 
+	if (!glRaytracingLightingIsInitialized())
+	{
+		QD3D12_P01Fallback("lighting_not_initialized");
+		return;
+	}
+
 	QD3D12_EnsureFrameOpen();
 
 	TextureResource* lightingTex = QD3D12_EnsureLightingTexture(width, height);
@@ -9764,9 +9770,13 @@ void glLightScene(void)
 		return;
 	}
 
-	glRaytracingBuildScene();
-
 	QD3D12_FlushQueuedBatches();
+
+	if (!glRaytracingBuildScene())
+	{
+		QD3D12_P01Fallback("acceleration_structure_unavailable");
+		return;
+	}
 
 	ID3D12GraphicsCommandList* cl = g_gl.cmdList.Get();
 	ID3D12Resource* sceneColor = g_currentWindow->sceneColorBuffers[g_currentWindow->frameIndex].Get();
@@ -9869,7 +9879,8 @@ void glLightScene(void)
 		return;
 	}
 
-	g_lightingTextureState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+	// glRaytracingLightingExecute leaves the output texture in SRV state.
+	g_lightingTextureState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
 	QD3D12_RunRayAIDenoiseIfEnabled(cl, *g_currentWindow, lightingTex->texture.Get());
 

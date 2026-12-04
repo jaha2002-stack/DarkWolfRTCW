@@ -40,6 +40,7 @@ try {
     $sourceFiles = @(& git diff --name-only HEAD -- src)
     if ($LASTEXITCODE -ne 0) { throw 'Could not enumerate materialized sources.' }
     $sourceFiles += @(
+        'src/botlib/be_aas_route.cpp',
         'src/client/cl_main.cpp',
         'src/opengl/gl_d3d12profile.h',
         'src/opengl/gl_d3d12raylight.cpp',

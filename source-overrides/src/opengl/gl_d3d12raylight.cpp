@@ -22,7 +22,6 @@ extern void __cdecl Com_Printf(const char* fmt, ...);
 #include <stdio.h>
 #include <stdarg.h>
 #include <assert.h>
-#include "gl_d3d12profile.h"
 
 #pragma comment(lib, "dxcompiler.lib")
 #pragma comment(lib, "d3dcompiler.lib")
@@ -202,8 +201,6 @@ static D3D12_GPU_DESCRIPTOR_HANDLE glRaytracingOffsetGpu(D3D12_GPU_DESCRIPTOR_HA
 // Shared command context
 // ============================================================
 
-enum { P01_BLAS, P01_TLAS, P01_DISPATCH, P01_RESOLVE, P01_DXR_QUERY_COUNT };
-
 struct glRaytracingCmdContext_t
 {
 	ComPtr<ID3D12Device5> device;
@@ -221,7 +218,6 @@ struct glRaytracingCmdContext_t
 	ComPtr<ID3D12GraphicsCommandList4> tlasCmdList;
 	UINT64 tlasLastFenceValue;
 
-	QD3D12TimestampQueries<P01_DXR_QUERY_COUNT> profile;
 	ComPtr<ID3D12Fence> fence;
 	HANDLE fenceEvent;
 	UINT64 nextFenceValue;
@@ -458,7 +454,6 @@ static int glRaytracingInitCmdContext(void)
 
 	if (QD3D12_P00DiagnosticsEnabled())
 		g_glRaytracingCmd.blasCmdList->SetName(L"P00 DXR BLAS");
-	g_glRaytracingCmd.profile.End(g_glRaytracingCmd.blasCmdList.Get(), P01_BLAS);
 	GLR_CHECK(g_glRaytracingCmd.blasCmdList->Close());
 
 	GLR_CHECK(g_glRaytracingCmd.device->CreateCommandAllocator(
@@ -474,7 +469,6 @@ static int glRaytracingInitCmdContext(void)
 
 	if (QD3D12_P00DiagnosticsEnabled())
 		g_glRaytracingCmd.tlasCmdList->SetName(L"P00 DXR TLAS");
-	g_glRaytracingCmd.profile.End(g_glRaytracingCmd.tlasCmdList.Get(), P01_TLAS);
 	GLR_CHECK(g_glRaytracingCmd.tlasCmdList->Close());
 
 	GLR_CHECK(g_glRaytracingCmd.device->CreateFence(
@@ -489,7 +483,6 @@ static int glRaytracingInitCmdContext(void)
 		return 0;
 	}
 
-	g_glRaytracingCmd.profile.Init(g_glRaytracingCmd.device.Get(), g_glRaytracingCmd.queue.Get());
 	g_glRaytracingCmd.initialized = true;
 	return 1;
 }
@@ -518,10 +511,6 @@ static int glRaytracingBeginCmd(void)
 	glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "lighting list");
 	if (glRaytracingShouldAbortWork())
 		return 0;
-	g_glRaytracingCmd.profile.Collect(P01_DISPATCH, "gpu_dispatch_ms",
-		g_glRaytracingCmd.fence.Get(), g_glRaytracingCmd.cmdLastFenceValue);
-	g_glRaytracingCmd.profile.Collect(P01_RESOLVE, "gpu_resolve_ms",
-		g_glRaytracingCmd.fence.Get(), g_glRaytracingCmd.cmdLastFenceValue);
 
 	GLR_CHECK(g_glRaytracingCmd.cmdAlloc->Reset());
 	GLR_CHECK(g_glRaytracingCmd.cmdList->Reset(g_glRaytracingCmd.cmdAlloc.Get(), nullptr));
@@ -548,12 +537,9 @@ static int glRaytracingBeginBlasCmd(void)
 	glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS list");
 	if (glRaytracingShouldAbortWork())
 		return 0;
-	g_glRaytracingCmd.profile.Collect(P01_BLAS, "gpu_blas_ms",
-		g_glRaytracingCmd.fence.Get(), g_glRaytracingCmd.blasLastFenceValue);
 
 	GLR_CHECK(g_glRaytracingCmd.blasCmdAlloc->Reset());
 	GLR_CHECK(g_glRaytracingCmd.blasCmdList->Reset(g_glRaytracingCmd.blasCmdAlloc.Get(), nullptr));
-	g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.blasCmdList.Get(), P01_BLAS);
 	return 1;
 }
 
@@ -576,12 +562,9 @@ static int glRaytracingBeginTlasCmd(void)
 	glRaytracingWaitFenceValue(g_glRaytracingCmd.tlasLastFenceValue, "TLAS list");
 	if (glRaytracingShouldAbortWork())
 		return 0;
-	g_glRaytracingCmd.profile.Collect(P01_TLAS, "gpu_tlas_ms",
-		g_glRaytracingCmd.fence.Get(), g_glRaytracingCmd.tlasLastFenceValue);
 
 	GLR_CHECK(g_glRaytracingCmd.tlasCmdAlloc->Reset());
 	GLR_CHECK(g_glRaytracingCmd.tlasCmdList->Reset(g_glRaytracingCmd.tlasCmdAlloc.Get(), nullptr));
-	g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.tlasCmdList.Get(), P01_TLAS);
 	return 1;
 }
 
@@ -3674,15 +3657,13 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 		2,
 		g_glRaytracingLighting.constantBuffer.gpuVA);
 	static bool loggedFirstDispatch = false;
-	if (!loggedFirstDispatch && (QD3D12_P00DiagnosticsEnabled() || QD3D12_P01Enabled()))
+	if (!loggedFirstDispatch && QD3D12_P00DiagnosticsEnabled())
 	{
 		Com_Printf("P00 DXR first dispatch: %ux%u resolve=%u\n",
 			rays.Width, rays.Height, (unsigned)needsResolve);
 		loggedFirstDispatch = true;
 	}
-	g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
 	g_glRaytracingCmd.cmdList->DispatchRays(&rays);
-	g_glRaytracingCmd.profile.End(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
 
 	D3D12_RESOURCE_BARRIER uav = {};
 	uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -3714,9 +3695,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 		g_glRaytracingCmd.cmdList->SetComputeRootConstantBufferView(
 			2,
 			g_glRaytracingLighting.resolveConstantBuffer.gpuVA);
-		g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.cmdList.Get(), P01_RESOLVE);
 		g_glRaytracingCmd.cmdList->DispatchRays(&rays);
-		g_glRaytracingCmd.profile.End(g_glRaytracingCmd.cmdList.Get(), P01_RESOLVE);
 
 		uav.UAV.pResource = pass->outputTexture;
 		g_glRaytracingCmd.cmdList->ResourceBarrier(1, &uav);
@@ -3777,24 +3756,6 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 			D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
 			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 		g_glRaytracingLighting.historyValid = 0;
-	}
-
-	static ULONGLONG nextProfileLog = 0;
-	if (QD3D12_P01Enabled() && GetTickCount64() >= nextProfileLog)
-	{
-		nextProfileLog = GetTickCount64() + 1000;
-		const unsigned registered = g_glRaytracingLighting.constants.lightCount;
-		const unsigned limit = effects.dynamicLightsEnabled ? (std::min)(registered, effects.maxLights) : 0;
-		Com_Printf("P01_DXR width=%u height=%u resolve=%u lights=%u selected=%u meshes=%u instances=%u\n",
-			rays.Width, rays.Height, unsigned(needsResolve), registered, limit,
-			glRaytracingGetMeshCount(), glRaytracingGetInstanceCount());
-		for (unsigned slot = 0; slot < limit; ++slot)
-		{
-			const auto& light = g_glRaytracingLighting.cpuLights[slot];
-			Com_Printf("P01_LIGHT slot=%u type=%u origin=%.2f,%.2f,%.2f radius=%.2f intensity=%.2f camera=%u\n",
-				slot, light.type, light.position.x, light.position.y, light.position.z,
-				light.radius, light.intensity, unsigned(light.skipLegacyShadow != 0.0f));
-		}
 	}
 
 	if (!glRaytracingEndCmd())

@@ -19,11 +19,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: microsoft/setup-msbuild@v2
-      - name: Materialize accepted Lab build recipe
+      - name: Verify canonical Lab sources
         shell: pwsh
-        run: |
-          ./scripts/apply-dxr-cleanvisual-rt-effects-lab.ps1
-          ./scripts/verify-dxr-cleanvisual-rt-effects-lab.ps1
+        run: ./scripts/verify-dxr-cleanvisual-rt-effects-lab.ps1
       - name: Fetch and verify DXC 1.8.2505.1
         shell: pwsh
         run: |
@@ -37,7 +35,8 @@ jobs:
         shell: pwsh
         run: |
           $manifest = Join-Path $env:RUNNER_TEMP 'p01-shader.json'
-          ./scripts/validate-dxr-cleanvisual-rt-effects-lab-hlsl.ps1 -CompilerPath (Join-Path $env:RUNNER_TEMP 'p01-dxc/bin/x64/dxc.exe') -ManifestPath $manifest
+          pwsh -NoProfile -File ./scripts/validate-dxr-cleanvisual-rt-effects-lab-hlsl.ps1 -CompilerPath (Join-Path $env:RUNNER_TEMP 'p01-dxc/bin/x64/dxc.exe') -ManifestPath $manifest
+          if ($LASTEXITCODE -ne 0) { throw 'DXR HLSL validation failed.' }
           $shader = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
           if ($shader.hlslSha256 -notin @(
             '2b98e45b536bf43b94c924f15e90ce2695f0e972f5f3947a2fec0e661f5e4eba',
