@@ -4,7 +4,9 @@ param(
     [ValidateSet('Release', 'Debug')]
     [string]$Configuration,
     [Parameter(Mandatory)]
-    [string]$ShaderManifest
+    [string]$ShaderManifest,
+    [ValidateSet('P01', 'P02')]
+    [string]$Stage = 'P01'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,21 +19,29 @@ $main = Join-Path $dist 'main'
 $debug = $Configuration -eq 'Debug'
 $suffix = if ($debug) { '_d' } else { '' }
 $launcher = if ($debug) { 'RUN_P01_DIAGNOSTICS.bat' } else { 'RUN_P01_BASELINE.bat' }
+$runner = 'run-p01-windows.ps1'
+$guide = 'p01/BASELINE_RU.md'
 $profiles = @('p01-common.cfg')
-if ($debug) {
+if ($Stage -eq 'P02') {
+    $launcher = 'RUN_P02_STABILITY.bat'
+    $runner = 'run-p02-windows.ps1'
+    $guide = 'p02/STABILITY_RU.md'
+    $profiles += 'p02-stability.cfg'
+}
+elseif ($debug) {
     $profiles += 'p01-diagnostics.cfg'
 }
 else {
     $profiles += @('p01-record.cfg', 'p01-raster.cfg', 'p01-dxr.cfg')
 }
 
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot $launcher), (Join-Path $PSScriptRoot 'run-p01-windows.ps1') -Destination $dist
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot $launcher), (Join-Path $PSScriptRoot $runner) -Destination $dist
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'collect-p00-windows.ps1') -Destination (Join-Path $dist 'collect-test-windows.ps1')
 foreach ($profile in $profiles) {
     Copy-Item -LiteralPath (Join-Path $root "test-cfgs/$profile") -Destination $main
 }
 Copy-Item -LiteralPath (Join-Path $root 'main/dxr_lab_common.cfg') -Destination $main
-Copy-Item -LiteralPath (Join-Path $root 'docs/p01/BASELINE_RU.md') -Destination $dist
+Copy-Item -LiteralPath (Join-Path $root "docs/$guide") -Destination $dist
 
 $required = @(
     "WolfSP$suffix.exe"
@@ -46,10 +56,10 @@ $required = @(
     'licenses/streamline/3rd-party-licenses.md'
     'licenses/streamline/license.txt'
     $launcher
-    'run-p01-windows.ps1'
+    $runner
     'collect-test-windows.ps1'
     'main/dxr_lab_common.cfg'
-    'BASELINE_RU.md'
+    (Split-Path -Leaf $guide)
 )
 $required += @($profiles | ForEach-Object { "main/$_" })
 if ($debug) {
@@ -63,7 +73,7 @@ $allowed = $required + @('BUILD-MANIFEST.json', 'SHA256SUMS.txt')
 $missing = @($required | Where-Object { $_ -notin $actual })
 $extra = @($actual | Where-Object { $_ -notin $allowed })
 if ($missing.Count -or $extra.Count) {
-    throw "Unexpected P01 $Configuration package contents. Missing: [$($missing -join ', ')]. Extra: [$($extra -join ', ')]."
+    throw "Unexpected $Stage $Configuration package contents. Missing: [$($missing -join ', ')]. Extra: [$($extra -join ', ')]."
 }
 
 Push-Location $root
@@ -87,6 +97,9 @@ try {
         'src/renderer/tr_init.cpp',
         'src/renderer/tr_local.h'
     )
+    if ($Stage -eq 'P02') {
+        $sourceFiles += @('src/opengl/gl_d3d12fence.h', 'src/opengl/gl_d3d12wgl.cpp')
+    }
     $sources = [ordered]@{}
     foreach ($source in ($sourceFiles | Sort-Object -Unique)) {
         if (Test-Path -LiteralPath $source -PathType Leaf) {
@@ -98,7 +111,8 @@ finally { Pop-Location }
 
 $manifest = [ordered]@{
     schema = 1
-    base = '32278d71a69de5b4f232b1edc545d2634a3a4e5d'
+    stage = $Stage
+    base = if ($Stage -eq 'P02') { '4a778383c8faeb51b1f0959e4629fc5499dc136d' } else { '32278d71a69de5b4f232b1edc545d2634a3a4e5d' }
     commit = $sourceCommit
     configuration = $Configuration
     architecture = 'x64'
@@ -115,5 +129,5 @@ Get-ChildItem -LiteralPath $dist -File -Recurse |
         '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant(), $_.FullName.Substring($prefix).Replace('\', '/')
     } | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ASCII
 
-Write-Host "Verified P01 $Configuration package contents."
+Write-Host "Verified $Stage $Configuration package contents."
 Get-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') | Write-Host

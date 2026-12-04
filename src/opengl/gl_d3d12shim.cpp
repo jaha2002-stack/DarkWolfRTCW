@@ -46,7 +46,7 @@ using Microsoft::WRL::ComPtr;
 
 #include "opengl.h"
 #include "gl_d3d12arb.h"
-#include "gl_d3d12profile.h"
+#include "gl_d3d12fence.h"
 
 
 #ifndef GL_COMPRESSED_RGB_S3TC_DXT1_EXT
@@ -144,6 +144,8 @@ static void QD3D12_BindTargetsForCurrentPhase(QD3D12Window& w);
 static void QD3D12_ResolveSceneToOutputAndEnterNativePhase(QD3D12Window& w);
 static void QD3D12_RegisterWindowDC(QD3D12Window* w);
 static void QD3D12_UnregisterWindowDC(HDC dc);
+static void QD3D12_ReleaseWindowContextHandles(QD3D12Window* window);
+static void QD3D12_ClearDeviceContextHandles();
 static HGLRC QD3D12_CreateGLContextHandle(HDC dc, QD3D12Window* window);
 
 extern bool D3D12_SwapBufferMultWindows;
@@ -172,7 +174,7 @@ static FILE* QD3D12_P01OpenTelemetry()
 	if (_wfopen_s(&file, path, L"wb") != 0)
 		return nullptr;
 
-	fputs("wall_ms,replay,metric,value\n", file);
+	fputs("wall_ms,replay,metric,value,frame_id\n", file);
 	return file;
 }
 
@@ -194,10 +196,23 @@ void QD3D12_P01SetReplay(bool replay)
 	g_p01Replay.store(replay, std::memory_order_relaxed);
 }
 
-void QD3D12_P01Sample(const char* metric, double value)
+void QD3D12_P01SampleAt(const char* metric, double value, QD3D12ProfileStamp stamp)
 {
 	if (FILE* file = QD3D12_P01Telemetry())
-		fprintf(file, "%llu,%u,%s,%.6f\n", GetTickCount64(), unsigned(g_p01Replay.load(std::memory_order_relaxed)), metric, value);
+	{
+		static const bool soak = QD3D12_EnvFlag("DARKWOLF_P02_SOAK");
+		// Bound log volume during a long hardware run. Timedemo streams stay full.
+		if (soak && stamp.frame > 3000 && stamp.frame % 32 != 0 &&
+			strcmp(metric, "local_vram_bytes") != 0 && strcmp(metric, "local_vram_budget_bytes") != 0)
+			return;
+		fprintf(file, "%llu,%u,%s,%.6f,%llu\n", GetTickCount64(), unsigned(stamp.replay), metric, value, stamp.frame);
+	}
+}
+
+void QD3D12_P01Sample(const char* metric, double value)
+{
+	if (QD3D12_P01Enabled())
+		QD3D12_P01SampleAt(metric, value, QD3D12_CurrentProfileStamp());
 }
 
 void QD3D12_P01Fallback(const char* reason)
@@ -214,7 +229,7 @@ void QD3D12_P01Fallback(const char* reason)
 	}
 }
 
-static void QD3D12_ReportFatalDiagnostic(const char* message);
+void QD3D12_ReportFatalDiagnostic(const char* message);
 
 static void QD3D12_Log(const char* fmt, ...)
 {
@@ -349,9 +364,11 @@ struct RetiredResource
 {
 	UINT64 fenceValue = 0;
 	ComPtr<ID3D12Resource> resource;
+	UINT srvIndex = UINT_MAX;
 };
 
 static std::vector<RetiredResource> g_retiredResources;
+static std::vector<UINT> g_freeTextureSrvIndices;
 
 struct FrameResources
 {
@@ -393,6 +410,7 @@ struct TextureResource
 	D3D12_CPU_DESCRIPTOR_HANDLE srvCpu{};
 	D3D12_GPU_DESCRIPTOR_HANDLE srvGpu{};
 	UINT srvIndex = UINT_MAX;
+	UINT srvComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 	bool gpuValid = false;
 	D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COPY_DEST;
 };
@@ -743,10 +761,12 @@ struct QD3D12Window
 	D3D12_VIEWPORT viewport{};
 	D3D12_RECT scissor{};
 
+	TextureResource lightingTexture;
 	UploadRing upload;
 	FrameResources frames[QD3D12_FrameCount];
 	QD3D12TimestampQueries<QD3D12_FrameCount * 2> profile;
 	bool profileInitialized = false;
+	UINT64 profileFrame = 0;
 	LONGLONG previousPresentTick = 0;
 	bool previousPresentReplay = false;
 };
@@ -759,6 +779,7 @@ void FreeD3D12Window(struct QD3D12Window* wnd) {
 	if (wnd)
 	{
 		QD3D12_DestroyUploadRingForWindow(*wnd);
+		QD3D12_ReleaseWindowContextHandles(wnd);
 		QD3D12_UnregisterWindowDC(wnd->hdc);
 		if (wnd->ownsHdc && wnd->hwnd && wnd->hdc)
 			ReleaseDC(wnd->hwnd, wnd->hdc);
@@ -1071,7 +1092,7 @@ struct GLState
 
 static GLState g_gl;
 
-static void QD3D12_ReportFatalDiagnostic(const char* message)
+void QD3D12_ReportFatalDiagnostic(const char* message)
 {
 	if (!QD3D12_P00DiagnosticsEnabled() && !QD3D12_P01Enabled())
 		return;
@@ -1119,6 +1140,18 @@ static void QD3D12_ReportFatalDiagnostic(const char* message)
 }
 static std::unordered_map<HWND, QD3D12Window> g_windows;
 QD3D12Window* g_currentWindow = nullptr;
+static UINT64 g_p02ProfileFrame = 0;
+
+QD3D12ProfileStamp QD3D12_CurrentProfileStamp()
+{
+	return { g_currentWindow ? g_currentWindow->profileFrame : 0,
+		g_p01Replay.load(std::memory_order_relaxed) };
+}
+
+static bool QD3D12_DeviceRemoved()
+{
+	return g_gl.device && FAILED(g_gl.device->GetDeviceRemovedReason());
+}
 
 void QD3D12_SetCurrentWindow(struct QD3D12Window* window) {
 	if (window != g_currentWindow &&
@@ -1130,13 +1163,8 @@ void QD3D12_SetCurrentWindow(struct QD3D12Window* window) {
 	}
 
 	g_currentWindow = window;
-	if (window && window->hdc)
-		g_qd3d12CurrentDC = window->hdc;
+	g_qd3d12CurrentDC = window ? window->hdc : nullptr;
 }
-
-static GLuint g_lightingTextureId = 0;
-static TextureResource* g_lightingTexture = nullptr;
-static D3D12_RESOURCE_STATES  g_lightingTextureState = D3D12_RESOURCE_STATE_COMMON;
 
 static inline const GLVertex* QD3D12_GetBatchVertices(const QueuedBatch& batch)
 {
@@ -1306,32 +1334,14 @@ static const void* QD3D12_ResolveElementPointer(const void* ptr, GLenum indexTyp
 	return ptr;
 }
 
-static void QD3D12_RetireResource(ComPtr<ID3D12Resource>& res)
+static void QD3D12_RetireTexture(ComPtr<ID3D12Resource>& res, UINT srvIndex)
 {
 	if (!res)
 		return;
 
-	RetiredResource rr{};
-	rr.resource = res;
-
-	// If no frame has been submitted yet, force it to live until next GPU idle.
-	UINT64 fenceValue = 0;
-
-	if (g_gl.frameOpen && g_gl.frameOwner)
-	{
-		fenceValue = g_gl.frameOwner->frames[g_gl.frameOwner->frameIndex].fenceValue;
-		if (fenceValue == 0)
-			fenceValue = g_gl.nextFenceValue;
-	}
-	else
-	{
-		fenceValue = g_gl.nextFenceValue;
-	}
-
-	rr.fenceValue = fenceValue;
-	g_retiredResources.push_back(std::move(rr));
-
-	res.Reset();
+	// The frame slot may still store the previous submission's fence. Assign
+	// this resource a fence only after work that can reference it is submitted.
+	g_retiredResources.push_back({ 0, std::move(res), srvIndex });
 }
 
 static UINT64 QD3D12_CurrentSubmissionFenceValue()
@@ -1342,13 +1352,16 @@ static UINT64 QD3D12_CurrentSubmissionFenceValue()
 void QD3D12_CollectRetiredResources()
 {
 	const UINT64 completed = g_gl.fence ? g_gl.fence->GetCompletedValue() : 0;
+	if (completed == UINT64_MAX)
+		return;
 
 	size_t write = 0;
 	for (size_t read = 0; read < g_retiredResources.size(); ++read)
 	{
-		if (g_retiredResources[read].fenceValue <= completed)
+		if (g_retiredResources[read].fenceValue && g_retiredResources[read].fenceValue <= completed)
 		{
-			// let ComPtr drop here
+			if (g_retiredResources[read].srvIndex != UINT_MAX)
+				g_freeTextureSrvIndices.push_back(g_retiredResources[read].srvIndex);
 		}
 		else
 		{
@@ -2698,26 +2711,55 @@ static D3D12_PRIMITIVE_TOPOLOGY_TYPE GetTopologyTypeFromTopology(D3D12_PRIMITIVE
 // SECTION 6: upload helpers
 // ============================================================
 
+[[noreturn]] static void QD3D12_StopOnQueueFailure(HRESULT hr, const char* stage)
+{
+	const HRESULT removed = g_gl.device ? g_gl.device->GetDeviceRemovedReason() : hr;
+	char message[256] = {};
+	snprintf(message, sizeof(message), "P02 D3D12 queue failure: stage=%s hr=0x%08X removedReason=0x%08X",
+		stage, unsigned(hr), unsigned(removed));
+	Com_Printf("%s\n", message);
+	QD3D12_ReportFatalDiagnostic(message);
+	ExitProcess(unsigned(hr));
+}
+
+static UINT64 QD3D12_SignalQueue()
+{
+	const UINT64 value = g_gl.nextFenceValue;
+	const HRESULT hr = g_gl.queue->Signal(g_gl.fence.Get(), value);
+	if (FAILED(hr))
+		QD3D12_StopOnQueueFailure(hr, "Signal");
+	++g_gl.nextFenceValue;
+
+	if (!g_gl.frameOpen && g_gl.queuedBatches.empty())
+	{
+		for (RetiredResource& item : g_retiredResources)
+		{
+			if (!item.fenceValue)
+				item.fenceValue = value;
+		}
+	}
+	return value;
+}
+
+static void QD3D12_WaitRendererFence(UINT64 value, const char* stage, const char* metric)
+{
+	const HRESULT hr = QD3D12_WaitForFence(g_gl.fence.Get(), g_gl.fenceEvent, value, 30000, metric);
+	if (FAILED(hr))
+		QD3D12_StopOnQueueFailure(hr, stage);
+}
+
 static void QD3D12_WaitForGPU()
 {
-	const UINT64 signalValue = g_gl.nextFenceValue++;
-	QD3D12_CHECK(g_gl.queue->Signal(g_gl.fence.Get(), signalValue));
+	if (!g_gl.queue || !g_gl.fence)
+		return;
 
-	if (g_gl.fence->GetCompletedValue() < signalValue)
-	{
-		QD3D12_CHECK(g_gl.fence->SetEventOnCompletion(signalValue, g_gl.fenceEvent));
-		WaitForSingleObject(g_gl.fenceEvent, INFINITE);
-	}
+	QD3D12_WaitRendererFence(QD3D12_SignalQueue(), "queue idle", "cpu_queue_idle_wait_ms");
 }
 
 static void QD3D12_WaitForFrame(UINT frameIndex)
 {
 	FrameResources& fr = g_currentWindow->frames[frameIndex];
-	if (fr.fenceValue != 0 && g_gl.fence->GetCompletedValue() < fr.fenceValue)
-	{
-		QD3D12_CHECK(g_gl.fence->SetEventOnCompletion(fr.fenceValue, g_gl.fenceEvent));
-		WaitForSingleObject(g_gl.fenceEvent, INFINITE);
-	}
+	QD3D12_WaitRendererFence(fr.fenceValue, "frame allocator and upload", "cpu_frame_slot_wait_ms");
 }
 
 static void QD3D12_ResetUploadRing()
@@ -3022,12 +3064,11 @@ static bool QD3D12_WantsDLSSRayReconstruction()
 		g_qd3d12Sl.deviceBound;
 }
 
-static bool QD3D12_UseLightingTextureAsUpscaleInput(const QD3D12Window&)
+static bool QD3D12_UseLightingTextureAsUpscaleInput(const QD3D12Window& w)
 {
 	return QD3D12_WantsDLSSRayReconstruction() &&
 		g_gl.raytracedLightingReadyThisFrame &&
-		g_lightingTexture &&
-		g_lightingTexture->texture;
+		w.lightingTexture.texture;
 }
 
 static sl::Result QD3D12_SetStreamlineCommonConstants(sl::FrameToken& frameToken)
@@ -3218,15 +3259,10 @@ static void QD3D12_ExecuteMainCommandListAndWait(QD3D12Window& w)
 	ID3D12CommandList* lists[] = { g_gl.cmdList.Get() };
 	g_gl.queue->ExecuteCommandLists(1, lists);
 
-	const UINT64 signalValue = g_gl.nextFenceValue++;
-	QD3D12_CHECK(g_gl.queue->Signal(g_gl.fence.Get(), signalValue));
+	const UINT64 signalValue = QD3D12_SignalQueue();
 	w.frames[w.frameIndex].fenceValue = signalValue;
 
-	if (g_gl.fence->GetCompletedValue() < signalValue)
-	{
-		QD3D12_CHECK(g_gl.fence->SetEventOnCompletion(signalValue, g_gl.fenceEvent));
-		WaitForSingleObject(g_gl.fenceEvent, INFINITE);
-	}
+	QD3D12_WaitRendererFence(signalValue, "main list", "cpu_main_list_wait_ms");
 
 	QD3D12_CHECK(w.frames[w.frameIndex].cmdAlloc->Reset());
 	QD3D12_CHECK(g_gl.cmdList->Reset(w.frames[w.frameIndex].cmdAlloc.Get(), nullptr));
@@ -3261,10 +3297,10 @@ static void QD3D12_RunUpscalerOrBlit(QD3D12Window& w)
 	ID3D12Resource* upscaleInputResource = w.sceneColorBuffers[w.frameIndex].Get();
 	D3D12_GPU_DESCRIPTOR_HANDLE upscaleInputSrv = w.sceneColorSrvGpu[w.frameIndex];
 
-	if (useLightingUpscaleInput && g_lightingTexture && g_lightingTexture->texture)
+	if (useLightingUpscaleInput)
 	{
-		upscaleInputResource = g_lightingTexture->texture.Get();
-		upscaleInputSrv = g_lightingTexture->srvGpu;
+		upscaleInputResource = w.lightingTexture.texture.Get();
+		upscaleInputSrv = w.lightingTexture.srvGpu;
 	}
 
 	D3D12_VIEWPORT outputViewport{};
@@ -4594,35 +4630,44 @@ bool QD3D12_InitForQuakeWindow(struct QD3D12Window* window, HWND hwnd, int width
 
 	g_gl.motionHistoryReset = true;
 	QD3D12_Log("QD3D12 initialized: output=%ux%u render=%ux%u", window->width, window->height, window->renderWidth, window->renderHeight);
+	if (!fastPath)
+		Com_Printf("P02_LIFETIME renderer_init output=%ux%u render=%ux%u\n",
+			window->width, window->height, window->renderWidth, window->renderHeight);
 	return true;
 }
 
 void QD3D12_ShutdownForQuake()
 {
-	if (g_gl.frameOpen || !g_gl.queuedBatches.empty())
-		QD3D12_SubmitOpenFrameNoPresentAndWait();
+	if (!QD3D12_DeviceRemoved())
+	{
+		if (g_gl.frameOpen || !g_gl.queuedBatches.empty())
+			QD3D12_SubmitOpenFrameNoPresentAndWait();
+		QD3D12_WaitForGPU();
+	}
+	glRaytracingShutdown();
 
 #if defined(QD3D12_ENABLE_FFX)
 	QD3D12_DestroyFfxUpscaleContext();
 #endif
-
-	QD3D12_ShutdownFrameVertexArena();
-	QD3D12_WaitForGPU();
-
 #if defined(QD3D12_ENABLE_STREAMLINE)
 	if (g_qd3d12Sl.initialized)
-	{
 		slShutdown();
-	}
+	g_qd3d12Sl = QD3D12StreamlineState{};
 #endif
 
+	QD3D12_ShutdownFrameVertexArena();
 	if (g_gl.fenceEvent)
 		CloseHandle(g_gl.fenceEvent);
 
 	QD3D12ARB_Shutdown();
 	g_arbPsoCache.clear();
-
+	g_psoCache.clear();
+	g_retiredResources.clear();
+	g_freeTextureSrvIndices.clear();
+	QD3D12_ClearDeviceContextHandles();
+	g_currentWindow = nullptr;
 	g_gl = GLState{};
+	Com_Printf("P02_LIFETIME renderer_shutdown complete\n");
 }
 
 // ============================================================
@@ -4650,6 +4695,8 @@ void QD3D12_BeginFrame()
 	}
 
 	w.frameIndex = w.swapChain ? w.swapChain->GetCurrentBackBufferIndex() : 0;
+	if (!w.isPbuffer && QD3D12_P01Enabled())
+		w.profileFrame = ++g_p02ProfileFrame;
 	QD3D12_WaitForFrame(w.frameIndex);
 	QD3D12_ResetUploadRing();
 
@@ -4689,6 +4736,8 @@ void QD3D12_BeginFrame()
 
 void QD3D12_EndFrame()
 {
+	if (!g_currentWindow)
+		return;
 	QD3D12Window& w = *g_currentWindow;
 
 	if (g_gl.frameOpen && g_gl.frameOwner != &w)
@@ -4727,6 +4776,7 @@ void QD3D12_EndFrame()
 
 	g_gl.frameOpen = false;
 	g_gl.frameOwner = nullptr;
+	w.frames[w.frameIndex].fenceValue = QD3D12_SignalQueue();
 	if (!w.isPbuffer)
 		QD3D12_CommitMotionHistoryForFrame();
 
@@ -4813,17 +4863,12 @@ void QD3D12_Present()
 			QD3D12_P01ReportWindow(w);
 		}
 	}
-
-	FrameResources& fr = w.frames[w.frameIndex];
-	const UINT64 signalValue = g_gl.nextFenceValue++;
-	QD3D12_CHECK(g_gl.queue->Signal(g_gl.fence.Get(), signalValue));
-	fr.fenceValue = signalValue;
 }
 
 
 static void QD3D12_SubmitOpenFrameNoPresentAndWait()
 {
-	if (!g_gl.device || !g_gl.queue || !g_gl.cmdList)
+	if (!g_gl.device || !g_gl.queue || !g_gl.cmdList || QD3D12_DeviceRemoved())
 		return;
 
 	QD3D12Window* owner = g_gl.frameOwner ? g_gl.frameOwner : g_currentWindow;
@@ -4837,16 +4882,8 @@ static void QD3D12_SubmitOpenFrameNoPresentAndWait()
 	{
 		QD3D12_EndFrame();
 
-		FrameResources& fr = owner->frames[owner->frameIndex];
-		const UINT64 signalValue = g_gl.nextFenceValue++;
-		QD3D12_CHECK(g_gl.queue->Signal(g_gl.fence.Get(), signalValue));
-		fr.fenceValue = signalValue;
-
-		if (g_gl.fence->GetCompletedValue() < signalValue)
-		{
-			QD3D12_CHECK(g_gl.fence->SetEventOnCompletion(signalValue, g_gl.fenceEvent));
-			WaitForSingleObject(g_gl.fenceEvent, INFINITE);
-		}
+		QD3D12_WaitRendererFence(owner->frames[owner->frameIndex].fenceValue,
+			"window unbind", "cpu_queue_idle_wait_ms");
 
 		QD3D12_CollectRetiredResources();
 		QD3D12_ResetFrameVertexArena();
@@ -4876,145 +4913,92 @@ static void EnsureTextureResource(TextureResource& tex)
 	if (tex.width <= 0 || tex.height <= 0 || dxgiFormat == DXGI_FORMAT_UNKNOWN)
 		return;
 
-	auto EnsureSrvDescriptor = [&]()
-		{
-			if (!tex.texture)
-				return;
-
-			if (tex.srvIndex == UINT_MAX)
-			{
-				tex.srvIndex = g_gl.nextSrvIndex++;
-				tex.srvCpu = QD3D12_SrvCpu(tex.srvIndex);
-				tex.srvGpu = QD3D12_SrvGpu(tex.srvIndex);
-			}
-
-			D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
-			sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-			sd.Format = dxgiFormat;
-			sd.Shader4ComponentMapping = QD3D12_TextureShaderComponentMapping(tex);
-			sd.Texture2D.MipLevels = 1;
-			g_gl.device->CreateShaderResourceView(tex.texture.Get(), &sd, tex.srvCpu);
-		};
-
-	bool needsRecreate = false;
-
-	if (!tex.texture)
+	const UINT mapping = QD3D12_TextureShaderComponentMapping(tex);
+	bool recreate = !tex.texture;
+	if (tex.texture)
 	{
-		needsRecreate = true;
+		const D3D12_RESOURCE_DESC desc = tex.texture->GetDesc();
+		recreate = desc.Width != UINT64(tex.width) || desc.Height != UINT(tex.height) || desc.Format != dxgiFormat;
+		if (!recreate && tex.srvIndex != UINT_MAX && tex.srvComponentMapping == mapping)
+			return;
+
+		// A recorded draw can still refer to the old shader-visible descriptor.
+		ComPtr<ID3D12Resource> previous = tex.texture;
+		QD3D12_RetireTexture(previous, tex.srvIndex);
+		tex.srvIndex = UINT_MAX;
+	}
+
+	if (recreate)
+	{
+		tex.texture.Reset();
+		D3D12_RESOURCE_DESC rd{};
+		rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		rd.Width = (UINT)tex.width;
+		rd.Height = (UINT)tex.height;
+		rd.DepthOrArraySize = 1;
+		rd.MipLevels = 1;
+		rd.Format = dxgiFormat;
+		rd.SampleDesc.Count = 1;
+		rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+
+		D3D12_HEAP_PROPERTIES hp{};
+		hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+		QD3D12_CHECK(g_gl.device->CreateCommittedResource(
+			&hp,
+			D3D12_HEAP_FLAG_NONE,
+			&rd,
+			D3D12_RESOURCE_STATE_COPY_DEST,
+			nullptr,
+			IID_PPV_ARGS(&tex.texture)));
+
+		tex.state = D3D12_RESOURCE_STATE_COPY_DEST;
+		tex.gpuValid = false;
+	}
+
+	if (g_freeTextureSrvIndices.empty())
+	{
+		if (g_gl.nextSrvIndex >= QD3D12_MaxTextures)
+			QD3D12_StopOnQueueFailure(E_OUTOFMEMORY, "texture SRV heap capacity");
+		tex.srvIndex = g_gl.nextSrvIndex++;
 	}
 	else
 	{
-		D3D12_RESOURCE_DESC desc = tex.texture->GetDesc();
-		if ((int)desc.Width != tex.width ||
-			(int)desc.Height != tex.height ||
-			desc.Format != dxgiFormat)
-		{
-			QD3D12_RetireResource(tex.texture);
-			tex.gpuValid = false;
-			tex.state = D3D12_RESOURCE_STATE_COPY_DEST;
-			needsRecreate = true;
-		}
+		tex.srvIndex = g_freeTextureSrvIndices.back();
+		g_freeTextureSrvIndices.pop_back();
 	}
+	tex.srvCpu = QD3D12_SrvCpu(tex.srvIndex);
+	tex.srvGpu = QD3D12_SrvGpu(tex.srvIndex);
+	tex.srvComponentMapping = mapping;
 
-	if (!needsRecreate)
-	{
-		// Re-write the SRV descriptor so same-resource changes like RGB DXT1
-		// alpha-forcing are reflected without having to recreate the texture.
-		EnsureSrvDescriptor();
-		return;
-	}
-
-	D3D12_RESOURCE_DESC rd{};
-	rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-	rd.Width = (UINT)tex.width;
-	rd.Height = (UINT)tex.height;
-	rd.DepthOrArraySize = 1;
-	rd.MipLevels = 1;
-	rd.Format = dxgiFormat;
-	rd.SampleDesc.Count = 1;
-	rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-
-	D3D12_HEAP_PROPERTIES hp{};
-	hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-
-	QD3D12_CHECK(g_gl.device->CreateCommittedResource(
-		&hp,
-		D3D12_HEAP_FLAG_NONE,
-		&rd,
-		D3D12_RESOURCE_STATE_COPY_DEST,
-		nullptr,
-		IID_PPV_ARGS(&tex.texture)));
-
-	tex.state = D3D12_RESOURCE_STATE_COPY_DEST;
-	EnsureSrvDescriptor();
-	tex.gpuValid = false;
+	D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+	view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+	view.Format = dxgiFormat;
+	view.Shader4ComponentMapping = mapping;
+	view.Texture2D.MipLevels = 1;
+	g_gl.device->CreateShaderResourceView(tex.texture.Get(), &view, tex.srvCpu);
 }
 
-static TextureResource* QD3D12_EnsureLightingTexture(int width, int height)
+static TextureResource& QD3D12_EnsureLightingTexture(QD3D12Window& w)
 {
+	TextureResource& tex = w.lightingTexture;
+	if (tex.texture)
+		return tex;
+
+	const int width = w.renderWidth;
+	const int height = w.renderHeight;
 	const DXGI_FORMAT desiredFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	tex.width = width;
+	tex.height = height;
+	tex.dxgiFormat = desiredFormat;
 
-	if (g_lightingTextureId == 0)
+	// Resize destroys the old surface after the shared queue has drained.
+	if (tex.srvIndex == UINT_MAX)
 	{
-		g_lightingTextureId = g_gl.nextTextureId++;
-
-		TextureResource tex{};
-		tex.glId = g_lightingTextureId;
-		tex.width = (int)width;
-		tex.height = (int)height;
-		tex.format = GL_RGBA;
-		tex.compressed = false;
-		tex.compressedInternalFormat = 0;
-		tex.compressedBlockBytes = 0;
-		tex.compressedImageSize = 0;
-		tex.forceOpaqueAlpha = false;
-		tex.dxgiFormat = desiredFormat;
-		tex.minFilter = GL_LINEAR;
-		tex.magFilter = GL_LINEAR;
-		tex.wrapS = GL_CLAMP;
-		tex.wrapT = GL_CLAMP;
-
 		tex.srvIndex = g_gl.nextSrvIndex++;
 		tex.srvCpu = QD3D12_SrvCpu(tex.srvIndex);
 		tex.srvGpu = QD3D12_SrvGpu(tex.srvIndex);
-
-		auto it = g_gl.textures.emplace(g_lightingTextureId, std::move(tex)).first;
-		g_lightingTexture = &it->second;
 	}
-
-	if (!g_lightingTexture)
-	{
-		auto it = g_gl.textures.find(g_lightingTextureId);
-		if (it == g_gl.textures.end())
-			return nullptr;
-		g_lightingTexture = &it->second;
-	}
-
-	g_lightingTexture->dxgiFormat = desiredFormat;
-
-	const bool needsCreate =
-		!g_lightingTexture->texture ||
-		g_lightingTexture->width != (int)width ||
-		g_lightingTexture->height != (int)height ||
-		g_lightingTexture->texture->GetDesc().Format != desiredFormat ||
-		((g_lightingTexture->texture->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0);
-
-	if (!needsCreate)
-		return g_lightingTexture;
-
-	if (g_lightingTexture->texture)
-	{
-		QD3D12_RetireResource(g_lightingTexture->texture);
-	}
-
-	g_lightingTexture->width = (int)width;
-	g_lightingTexture->height = (int)height;
-	g_lightingTexture->compressed = false;
-	g_lightingTexture->compressedInternalFormat = 0;
-	g_lightingTexture->compressedBlockBytes = 0;
-	g_lightingTexture->compressedImageSize = 0;
-	g_lightingTexture->forceOpaqueAlpha = false;
-	g_lightingTexture->sysmem.clear();
 
 	D3D12_RESOURCE_DESC rd{};
 	rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -5038,7 +5022,7 @@ static TextureResource* QD3D12_EnsureLightingTexture(int width, int height)
 		&rd,
 		D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
 		nullptr,
-		IID_PPV_ARGS(&g_lightingTexture->texture)));
+		IID_PPV_ARGS(&tex.texture)));
 
 	D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
 	srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -5047,15 +5031,14 @@ static TextureResource* QD3D12_EnsureLightingTexture(int width, int height)
 	srv.Texture2D.MipLevels = 1;
 
 	g_gl.device->CreateShaderResourceView(
-		g_lightingTexture->texture.Get(),
+		tex.texture.Get(),
 		&srv,
-		g_lightingTexture->srvCpu);
+		tex.srvCpu);
 
-	g_lightingTexture->gpuValid = true;
-	g_lightingTexture->state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-	g_lightingTextureState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	tex.gpuValid = true;
+	tex.state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
-	return g_lightingTexture;
+	return tex;
 }
 
 static void ConvertToRGBA8(const TextureResource& tex, std::vector<uint8_t>& outRGBA)
@@ -5748,13 +5731,8 @@ static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, G
 	ID3D12CommandList* lists[] = { g_gl.cmdList.Get() };
 	g_gl.queue->ExecuteCommandLists(1, lists);
 
-	const UINT64 signalValue = g_gl.nextFenceValue++;
-	QD3D12_CHECK(g_gl.queue->Signal(g_gl.fence.Get(), signalValue));
-	if (g_gl.fence->GetCompletedValue() < signalValue)
-	{
-		QD3D12_CHECK(g_gl.fence->SetEventOnCompletion(signalValue, g_gl.fenceEvent));
-		WaitForSingleObject(g_gl.fenceEvent, INFINITE);
-	}
+	const UINT64 signalValue = QD3D12_SignalQueue();
+	QD3D12_WaitRendererFence(signalValue, "readback", "cpu_readback_wait_ms");
 
 	outRGBA.resize((size_t)copyWidth * (size_t)copyHeight * 4);
 	void* mapped = nullptr;
@@ -6691,14 +6669,9 @@ void APIENTRY glFinish(void)
 	ID3D12CommandList* lists[] = { g_gl.cmdList.Get() };
 	g_gl.queue->ExecuteCommandLists(1, lists);
 
-	const UINT64 signalValue = g_gl.nextFenceValue++;
-	QD3D12_CHECK(g_gl.queue->Signal(g_gl.fence.Get(), signalValue));
+	const UINT64 signalValue = QD3D12_SignalQueue();
 
-	if (g_gl.fence->GetCompletedValue() < signalValue)
-	{
-		QD3D12_CHECK(g_gl.fence->SetEventOnCompletion(signalValue, g_gl.fenceEvent));
-		WaitForSingleObject(g_gl.fenceEvent, INFINITE);
-	}
+	QD3D12_WaitRendererFence(signalValue, "glFinish", "cpu_queue_idle_wait_ms");
 
 	FrameResources& fr = g_currentWindow->frames[g_currentWindow->frameIndex];
 	fr.fenceValue = signalValue;
@@ -6868,7 +6841,7 @@ void APIENTRY glDeleteTextures(GLsizei n, const GLuint* textures)
 		auto it = g_gl.textures.find(deadId);
 		if (it != g_gl.textures.end())
 		{
-			QD3D12_RetireResource(it->second.texture);
+			QD3D12_RetireTexture(it->second.texture, it->second.srvIndex);
 			it->second.gpuValid = false;
 			g_gl.textures.erase(it);
 		}
@@ -7953,6 +7926,8 @@ void QD3D12_DrawArrays(GLenum mode, const GLVertex* verts, size_t count)
 
 void QD3D12_ReleaseWindowSizeResources(QD3D12Window& w)
 {
+	w.lightingTexture.texture.Reset();
+	w.lightingTexture.gpuValid = false;
 	for (UINT i = 0; i < QD3D12_FrameCount; ++i)
 	{
 		w.sceneColorBuffers[i].Reset();
@@ -8006,6 +7981,7 @@ void QD3D12_Resize()
 #endif
 
 	QD3D12_ReleaseWindowSizeResources(*g_currentWindow);
+	glRaytracingLightingInvalidateOutput();
 
 	QD3D12_CHECK(g_currentWindow->swapChain->ResizeBuffers(
 		QD3D12_FrameCount,
@@ -8017,6 +7993,7 @@ void QD3D12_Resize()
 
 	g_currentWindow->width = width;
 	g_currentWindow->height = height;
+	Com_Printf("P02_LIFETIME resize output=%ux%u\n", width, height);
 	QD3D12_SelectRenderResolution(*g_currentWindow, width, height);
 	g_currentWindow->frameIndex = g_currentWindow->swapChain->GetCurrentBackBufferIndex();
 
@@ -8057,6 +8034,7 @@ static void QD3D12_ReconfigureCurrentWindowForUpscalerChange()
 #endif
 
 	QD3D12_ReleaseWindowSizeResources(*g_currentWindow);
+	glRaytracingLightingInvalidateOutput();
 
 	QD3D12_CHECK(g_currentWindow->swapChain->ResizeBuffers(
 		QD3D12_FrameCount,
@@ -8739,6 +8717,38 @@ static void QD3D12_UnregisterWindowDC(HDC dc)
 		g_qd3d12DcToWindow.erase(dc);
 }
 
+static void QD3D12_ReleaseWindowContextHandles(QD3D12Window* window)
+{
+	for (auto it = g_qd3d12Contexts.begin(); it != g_qd3d12Contexts.end();)
+	{
+		if (it->second->window != window)
+		{
+			++it;
+			continue;
+		}
+		if (it->first == g_qd3d12CurrentRC)
+			g_qd3d12CurrentRC = nullptr;
+		delete it->second;
+		it = g_qd3d12Contexts.erase(it);
+	}
+}
+
+static void QD3D12_ClearDeviceContextHandles()
+{
+	for (const auto& entry : g_qd3d12Pbuffers)
+	{
+		QD3D12_DestroyUploadRingForWindow(entry.second->window);
+		delete entry.second;
+	}
+	g_qd3d12Pbuffers.clear();
+	for (const auto& entry : g_qd3d12Contexts)
+		delete entry.second;
+	g_qd3d12Contexts.clear();
+	g_qd3d12DcToWindow.clear();
+	g_qd3d12CurrentRC = nullptr;
+	g_qd3d12CurrentDC = nullptr;
+}
+
 static QD3D12Window* QD3D12_FindWindowForDC(HDC dc)
 {
 	if (!dc)
@@ -8947,15 +8957,10 @@ static bool QD3D12_CopyPbufferToBoundTexture(QD3D12Pbuffer& pb)
 	ID3D12CommandList* lists[] = { g_gl.cmdList.Get() };
 	g_gl.queue->ExecuteCommandLists(1, lists);
 
-	const UINT64 signalValue = g_gl.nextFenceValue++;
-	QD3D12_CHECK(g_gl.queue->Signal(g_gl.fence.Get(), signalValue));
+	const UINT64 signalValue = QD3D12_SignalQueue();
 	w.frames[w.frameIndex].fenceValue = signalValue;
 
-	if (g_gl.fence->GetCompletedValue() < signalValue)
-	{
-		QD3D12_CHECK(g_gl.fence->SetEventOnCompletion(signalValue, g_gl.fenceEvent));
-		WaitForSingleObject(g_gl.fenceEvent, INFINITE);
-	}
+	QD3D12_WaitRendererFence(signalValue, "pbuffer copy", "cpu_queue_idle_wait_ms");
 
 	tex.gpuValid = true;
 	pb.boundTexture = textureName;
@@ -9579,6 +9584,8 @@ UINT QD3D12_GetFrameIndex(void)
 
 void QD3D12_WaitForGPU_External(void)
 {
+	if (QD3D12_DeviceRemoved())
+		return;
 	if (g_gl.frameOpen || !g_gl.queuedBatches.empty())
 		QD3D12_SubmitOpenFrameNoPresentAndWait();
 
@@ -9724,10 +9731,8 @@ static void QD3D12_ResolveSceneToOutputAndEnterNativePhase(QD3D12Window& w)
 	{
 		QD3D12_TransitionResource(cl, w.normalBuffers[w.frameIndex].Get(), w.normalBufferState[w.frameIndex], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
-		if (g_lightingTexture && g_lightingTexture->texture)
-		{
-			QD3D12_TransitionResource(cl, g_lightingTexture->texture.Get(), g_lightingTextureState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-		}
+		QD3D12_TransitionResource(cl, w.lightingTexture.texture.Get(), w.lightingTexture.state,
+			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 	}
 
 	QD3D12_TransitionResource(cl, w.backBuffers[w.frameIndex].Get(), w.backBufferState[w.frameIndex], D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -9766,8 +9771,8 @@ void glLightScene(void)
 
 	QD3D12_EnsureFrameOpen();
 
-	TextureResource* lightingTex = QD3D12_EnsureLightingTexture(width, height);
-	if (!lightingTex || !lightingTex->texture)
+	TextureResource& lightingTex = QD3D12_EnsureLightingTexture(*g_currentWindow);
+	if (!lightingTex.texture)
 	{
 		QD3D12_P01Fallback("lighting_texture_missing");
 		return;
@@ -9821,16 +9826,19 @@ void glLightScene(void)
 	// The external DXR module records and executes its own command list. Because
 	// of that, the scene input transitions must be submitted on the main command
 	// list before we call into glRaytracingLightingExecute.
-	if (g_lightingTextureState != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
+	if (lightingTex.state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
 	{
 		QD3D12_TransitionResource(
 			cl,
-			lightingTex->texture.Get(),
-			g_lightingTextureState,
+			lightingTex.texture.Get(),
+			lightingTex.state,
 			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 	}
 
-	QD3D12_ExecuteMainCommandListAndWait(*g_currentWindow);
+	{
+		QD3D12CpuTimer timer("cpu_raster_before_dxr_ms");
+		QD3D12_ExecuteMainCommandListAndWait(*g_currentWindow);
+	}
 	cl = g_gl.cmdList.Get();
 
 	glRaytracingLightingPassDesc_t pass = {};
@@ -9846,8 +9854,8 @@ void glLightScene(void)
 	pass.depthTexture = sceneDepth;
 	pass.depthFormat = QD3D12_DepthSrvFormat;
 
-	pass.outputTexture = lightingTex->texture.Get();
-	pass.outputFormat = lightingTex->dxgiFormat;
+	pass.outputTexture = lightingTex.texture.Get();
+	pass.outputFormat = lightingTex.dxgiFormat;
 
 	pass.topLevelAS = tlas;
 	pass.width = (uint32_t)width;
@@ -9883,16 +9891,16 @@ void glLightScene(void)
 	}
 
 	// glRaytracingLightingExecute leaves the output texture in SRV state.
-	g_lightingTextureState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	lightingTex.state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
 	const UINT compositeQuery = g_currentWindow->frameIndex + QD3D12_FrameCount;
 	g_currentWindow->profile.Begin(cl, compositeQuery);
-	QD3D12_RunRayAIDenoiseIfEnabled(cl, *g_currentWindow, lightingTex->texture.Get());
+	QD3D12_RunRayAIDenoiseIfEnabled(cl, *g_currentWindow, lightingTex.texture.Get());
 
 	QD3D12_TransitionResource(
 		cl,
-		lightingTex->texture.Get(),
-		g_lightingTextureState,
+		lightingTex.texture.Get(),
+		lightingTex.state,
 		D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
 	g_gl.raytracedLightingReadyThisFrame = true;
@@ -9924,7 +9932,7 @@ void glLightScene(void)
 		QD3D12_PostFullscreenPass(
 			cl,
 			g_gl.postCopyPSO.Get(),
-			g_lightingTexture->srvGpu,
+			lightingTex.srvGpu,
 			CurrentRTV(),
 			viewport,
 			scissor);
@@ -10565,7 +10573,7 @@ static void QD3D12_UpdateQueryResult(GLOcclusionQuery& q)
 	if (q.submittedFence == 0)
 		return;
 
-	if (g_gl.fence->GetCompletedValue() < q.submittedFence)
+	if (QD3D12_FenceStatus(g_gl.fence.Get(), q.submittedFence) != S_OK)
 		return;
 
 	q.result = g_gl.occlusionReadbackCpu[q.heapIndex];

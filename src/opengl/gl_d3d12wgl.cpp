@@ -10,7 +10,7 @@ void APIENTRY glActiveTextureARB(GLenum texture);
 void APIENTRY glMultiTexCoord2fARB(GLenum texture, GLfloat s, GLfloat t);
 void QD3D12_Resize();
 
-void QD3D12_Present();
+void QD3D12_WaitForGPU_External();
 void QD3D12_EndFrame();
 void QD3D12_CollectRetiredResources();
 
@@ -29,6 +29,7 @@ struct QD3D12FakeContext
 
 static QD3D12FakeContext* g_currentContext = nullptr;
 static HDC                g_currentDC = nullptr;
+static unsigned           g_initializedContextCount = 0;
 
 struct QD3D12Window* AllocD3D12Window();
 void FreeD3D12Window(struct QD3D12Window* wnd);
@@ -63,60 +64,47 @@ QD3D12_HGLRC WINAPI qd3d12_wglCreateContext(HDC hdc)
 
 BOOL WINAPI qd3d12_wglMakeCurrent(HDC hdc, QD3D12_HGLRC hglrc)
 {
-    static bool basicInitDone = false;
-
-    if (!hdc || !hglrc)
+    if (!hdc && !hglrc)
     {
+        QD3D12_SetCurrentWindow(nullptr);
         g_currentDC = nullptr;
         g_currentContext = nullptr;
-        QD3D12_SetCurrentWindow(NULL);
         return TRUE;
     }
+    if (!hdc || !hglrc)
+        return FALSE;
 
     QD3D12FakeContext* ctx = (QD3D12FakeContext*)hglrc;
-    ctx->dc = hdc;
-
-    
-    int w = 640, h = 480;
-    QD3D12_GetClientSize(ctx->hwnd, w, h);
 
     if (!ctx->initialized)
     {
-		if (!QD3D12_InitForQuakeWindow(ctx->window, ctx->hwnd, w, h, basicInitDone))
-			return FALSE;
-    }
-    
-
-	if (!basicInitDone)
-	{
-        if(!glRaytracingInit())
+        int width, height;
+        QD3D12_GetClientSize(ctx->hwnd, width, height);
+        const bool reuseDevice = g_initializedContextCount != 0;
+        QD3D12_SetCurrentWindow(nullptr);
+        if (!QD3D12_InitForQuakeWindow(ctx->window, ctx->hwnd, width, height, reuseDevice) ||
+            (!reuseDevice && (!glRaytracingInit() || !glRaytracingLightingInit())))
+        {
+            if (!reuseDevice)
+                QD3D12_ShutdownForQuake();
+            QD3D12_SetCurrentWindow(g_currentContext ? g_currentContext->window : nullptr);
             return FALSE;
-
-        if (!glRaytracingLightingInit())
-            return FALSE;
-
-        basicInitDone = true;
-       
-        QD3D12_BeginFrame();
+        }
+        ++g_initializedContextCount;
+        ctx->initialized = true;
+    }
+    else if (ctx == g_currentContext)
+    {
+        QD3D12_EndFrame();
     }
 
-	if (ctx->initialized) {
-//		glFinish();
-		QD3D12_EndFrame();
-	}
-
+    ctx->dc = hdc;
     g_currentDC = hdc;
     g_currentContext = ctx;
-    
     QD3D12_SetCurrentWindow(ctx->window);
     QD3D12_Resize();
-
-	if (ctx->initialized) {
-		QD3D12_BeginFrame();
-		QD3D12_CollectRetiredResources();
-	}
-
-	ctx->initialized = true;
+    QD3D12_BeginFrame();
+    QD3D12_CollectRetiredResources();
     return TRUE;
 }
 
@@ -138,12 +126,14 @@ BOOL WINAPI qd3d12_wglDeleteContext(QD3D12_HGLRC hglrc)
     QD3D12FakeContext* ctx = (QD3D12FakeContext*)hglrc;
 
     if (ctx == g_currentContext)
-    {
-        if (ctx->initialized)
-            QD3D12_ShutdownForQuake();
+        qd3d12_wglMakeCurrent(nullptr, nullptr);
 
-        g_currentContext = nullptr;
-        g_currentDC = nullptr;
+    if (ctx->initialized)
+    {
+        if (--g_initializedContextCount == 0)
+            QD3D12_ShutdownForQuake();
+        else
+            QD3D12_WaitForGPU_External();
     }
 
     FreeD3D12Window(ctx->window);
