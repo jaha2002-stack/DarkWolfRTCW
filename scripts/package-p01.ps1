@@ -74,6 +74,8 @@ $manifest = [ordered]@{
 }
 $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $dist 'BUILD-MANIFEST.json') -Encoding UTF8
 $prefix = $dist.Length + 1
+$packagedLaunchers = @(Get-ChildItem -LiteralPath $dist -Filter '*.bat' -File)
+if ($packagedLaunchers.Count -ne 2) { throw 'Expected only the baseline and diagnostics launchers.' }
 Get-ChildItem -LiteralPath $dist -File -Recurse | Sort-Object FullName | ForEach-Object {
     '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant(), $_.FullName.Substring($prefix).Replace('\', '/')
 } | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ASCII
