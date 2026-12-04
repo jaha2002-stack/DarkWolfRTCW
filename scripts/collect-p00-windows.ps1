@@ -24,6 +24,7 @@ param(
     [switch]$CaptureDemo,
     [switch]$Telemetry,
     [switch]$GpuValidation,
+    [switch]$Dred,
 
     [ValidateRange(0, 3600)]
     [int]$TimeoutSeconds = 0
@@ -149,8 +150,10 @@ $telemetryPath = Join-Path $evidence 'timings.csv'
 if ($Telemetry) {
     $launch.EnvironmentVariables['DARKWOLF_P01_TELEMETRY'] = $telemetryPath
 }
-if ($GpuValidation) {
+if ($Dred -or $GpuValidation) {
     $launch.EnvironmentVariables['DARKWOLF_P00_DRED'] = '1'
+}
+if ($GpuValidation) {
     $launch.EnvironmentVariables['DARKWOLF_P01_GPU_VALIDATION'] = '1'
 }
 if (!$Telemetry -and !$CaptureDemo) {
@@ -191,7 +194,7 @@ finally {
         }
     }
 
-    if ($DemoPath -and $null -ne $exitCode -and $exitCode -ne 0) {
+    if (($DemoPath -or $Dred) -and $null -ne $exitCode -and $exitCode -ne 0) {
         # Keep the exception code, module and offset when Windows reports a crash.
         $faults = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000; StartTime = $started.ToLocalTime() } -ErrorAction SilentlyContinue
         foreach ($fault in $faults) {

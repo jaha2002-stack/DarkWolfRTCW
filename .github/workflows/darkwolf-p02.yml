@@ -1,0 +1,58 @@
+name: DarkWolf P02 Windows
+
+on:
+  push:
+    branches: [research/p02-dxr-lifetime]
+    paths-ignore: ['docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Release, Debug]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: Verify canonical Lab sources
+        shell: pwsh
+        run: ./scripts/verify-dxr-cleanvisual-rt-effects-lab.ps1
+      - name: Fetch and verify DXC 1.8.2505.1
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'dxc.zip'
+          Invoke-WebRequest https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/dxc_2025_07_14.zip -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne '9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4') {
+            throw 'Unexpected SHA-256 for the Windows DXC archive.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'p01-dxc')
+      - name: Compile shader and verify accepted HLSL
+        shell: pwsh
+        run: |
+          $manifest = Join-Path $env:RUNNER_TEMP 'p01-shader.json'
+          pwsh -NoProfile -File ./scripts/validate-dxr-cleanvisual-rt-effects-lab-hlsl.ps1 -CompilerPath (Join-Path $env:RUNNER_TEMP 'p01-dxc/bin/x64/dxc.exe') -ManifestPath $manifest
+          if ($LASTEXITCODE -ne 0) { throw 'DXR HLSL validation failed.' }
+          $shader = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+          if ($shader.hlslSha256 -notin @(
+            '2b98e45b536bf43b94c924f15e90ce2695f0e972f5f3947a2fec0e661f5e4eba',
+            'e4673ceaccc7ec820956c183c6b39543371f7875038d7562d1905709cffbd890'
+          )) {
+            throw "Unexpected change to the P00 shader: $($shader.hlslSha256)"
+          }
+      - name: Build x64 runtime
+        shell: pwsh
+        run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
+      - name: Package and hash stability tools
+        shell: pwsh
+        run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
+      - name: Upload test package
+        uses: actions/upload-artifact@v4
+        with:
+          name: DarkWolf-P02-Windows-x64-${{ matrix.configuration }}
+          path: dist/**
+          if-no-files-found: error

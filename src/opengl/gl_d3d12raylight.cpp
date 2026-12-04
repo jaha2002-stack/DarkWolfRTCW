@@ -22,7 +22,7 @@ extern void __cdecl Com_Printf(const char* fmt, ...);
 #include <stdio.h>
 #include <stdarg.h>
 #include <assert.h>
-#include "gl_d3d12profile.h"
+#include "gl_d3d12fence.h"
 
 #pragma comment(lib, "dxcompiler.lib")
 #pragma comment(lib, "d3dcompiler.lib")
@@ -30,6 +30,7 @@ extern void __cdecl Com_Printf(const char* fmt, ...);
 using Microsoft::WRL::ComPtr;
 
 bool QD3D12_P00DiagnosticsEnabled();
+void QD3D12_ReportFatalDiagnostic(const char* message);
 
 // ============================================================
 // Logging / checks
@@ -286,25 +287,24 @@ static int glRaytracingCanLogError(void)
 	return 0;
 }
 
+static void glRaytracingStopQueueWork(HRESULT hr, const char* work)
+{
+	if (InterlockedCompareExchange(&g_glRaytracingDeviceLost, 1, 0) != 0)
+		return;
+
+	g_glRaytracingDeviceLostHr = hr;
+	g_glRaytracingDeviceRemovedReason = g_glRaytracingCmd.device
+		? g_glRaytracingCmd.device->GetDeviceRemovedReason() : hr;
+	Com_Printf("P02 DXR queue failure: stage=%s hr=0x%08X removedReason=0x%08X\n",
+		work, unsigned(hr), unsigned(g_glRaytracingDeviceRemovedReason));
+	QD3D12_ReportFatalDiagnostic(work);
+}
+
 static int glRaytracingHandleFailure(HRESULT hr, const char* what, const char* file, int line)
 {
 	if (glRaytracingIsDeviceRemovedLike(hr))
 	{
-		if (InterlockedCompareExchange(&g_glRaytracingDeviceLost, 1, 0) == 0)
-		{
-			g_glRaytracingDeviceLostHr = hr;
-			g_glRaytracingDeviceRemovedReason = hr;
-			if (g_glRaytracingCmd.device)
-				g_glRaytracingDeviceRemovedReason = g_glRaytracingCmd.device->GetDeviceRemovedReason();
-
-			Com_Printf(
-				"^1DXR DEVICE LOST:^7 %s failed 0x%08X at %s:%d, removedReason=0x%08X. Clean-visual DXR is disabled until vid_restart.\n",
-				what ? what : "D3D12 call",
-				(unsigned)hr,
-				file ? file : "?",
-				line,
-				(unsigned)g_glRaytracingDeviceRemovedReason);
-		}
+		glRaytracingStopQueueWork(hr, what);
 		return 0;
 	}
 
@@ -322,7 +322,7 @@ static int glRaytracingHandleFailure(HRESULT hr, const char* what, const char* f
 
 static int glRaytracingShouldAbortWork(void)
 {
-	return g_glRaytracingCleanVisualSafety.safeMode && g_glRaytracingDeviceLost;
+	return g_glRaytracingDeviceLost != 0;
 }
 
 void glRaytracingSetCleanVisualSafetyOptions(int safeMode, int errorLimit, int fenceWaitMs)
@@ -344,65 +344,34 @@ int glRaytracingHasDeviceLost(void)
 	return g_glRaytracingDeviceLost ? 1 : 0;
 }
 
-static void glRaytracingWaitFenceValue(UINT64 value, const char* work)
+static bool glRaytracingWaitFenceValue(UINT64 value, const char* work, const char* metric = "cpu_dxr_fence_wait_ms")
 {
 	if (glRaytracingShouldAbortWork())
-		return;
+		return false;
 
-	if (!value || !g_glRaytracingCmd.fence || !g_glRaytracingCmd.fenceEvent)
-		return;
-
-	if (g_glRaytracingCmd.fence->GetCompletedValue() >= value)
-		return;
-
-	HRESULT hr = g_glRaytracingCmd.fence->SetEventOnCompletion(value, g_glRaytracingCmd.fenceEvent);
+	const DWORD waitMs = g_glRaytracingCleanVisualSafety.safeMode
+		? DWORD(g_glRaytracingCleanVisualSafety.fenceWaitMs) : 30000;
+	const HRESULT hr = QD3D12_WaitForFence(g_glRaytracingCmd.fence.Get(),
+		g_glRaytracingCmd.fenceEvent, value, waitMs, metric);
 	if (FAILED(hr))
 	{
-		glRaytracingHandleFailure(hr, "SetEventOnCompletion", __FILE__, __LINE__);
-		return;
+		glRaytracingStopQueueWork(hr, work);
+		return false;
 	}
-
-	const DWORD waitMs = g_glRaytracingCleanVisualSafety.safeMode ? (DWORD)g_glRaytracingCleanVisualSafety.fenceWaitMs : INFINITE;
-	DWORD waitResult;
-	{
-		QD3D12CpuTimer wait("cpu_dxr_fence_wait_ms");
-		waitResult = WaitForSingleObject(g_glRaytracingCmd.fenceEvent, waitMs);
-	}
-	if (waitResult == WAIT_TIMEOUT)
-	{
-		if (QD3D12_P00DiagnosticsEnabled())
-		{
-			Com_Printf("P00 DXR timeout: stage=%s waitMs=%lu requested=%llu completed=%llu lighting=%llu blas=%llu tlas=%llu\n",
-				work, (unsigned long)waitMs, (unsigned long long)value,
-				(unsigned long long)g_glRaytracingCmd.fence->GetCompletedValue(),
-				(unsigned long long)g_glRaytracingCmd.cmdLastFenceValue,
-				(unsigned long long)g_glRaytracingCmd.blasLastFenceValue,
-				(unsigned long long)g_glRaytracingCmd.tlasLastFenceValue);
-		}
-		glRaytracingHandleFailure(DXGI_ERROR_DEVICE_HUNG, "Fence wait timeout", __FILE__, __LINE__);
-		return;
-	}
-	if (waitResult != WAIT_OBJECT_0)
-	{
-		glRaytracingHandleFailure(E_FAIL, "Fence wait failed", __FILE__, __LINE__);
-		return;
-	}
+	return true;
 }
 
 static UINT64 glRaytracingSignalQueue(void)
 {
-	if (!g_glRaytracingCmd.queue || !g_glRaytracingCmd.fence)
+	const UINT64 value = g_glRaytracingCmd.nextFenceValue + 1;
+	const HRESULT hr = g_glRaytracingCmd.queue->Signal(g_glRaytracingCmd.fence.Get(), value);
+	if (FAILED(hr))
+	{
+		glRaytracingStopQueueWork(hr, "Signal");
 		return 0;
-
-	const UINT64 value = ++g_glRaytracingCmd.nextFenceValue;
-	g_glRaytracingCmd.queue->Signal(g_glRaytracingCmd.fence.Get(), value);
+	}
+	g_glRaytracingCmd.nextFenceValue = value;
 	return value;
-}
-
-static void glRaytracingWaitIdle(void)
-{
-	UINT64 value = glRaytracingSignalQueue();
-	glRaytracingWaitFenceValue(value, "queue idle");
 }
 
 static int glRaytracingInitCmdContext(void)
@@ -500,11 +469,6 @@ static int glRaytracingInitCmdContext(void)
 
 static void glRaytracingShutdownCmdContext(void)
 {
-	if (!g_glRaytracingCmd.initialized)
-		return;
-
-	glRaytracingWaitIdle();
-
 	if (g_glRaytracingCmd.fenceEvent)
 	{
 		CloseHandle(g_glRaytracingCmd.fenceEvent);
@@ -516,11 +480,7 @@ static void glRaytracingShutdownCmdContext(void)
 
 static int glRaytracingBeginCmd(void)
 {
-	if (glRaytracingShouldAbortWork())
-		return 0;
-
-	glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "lighting list");
-	if (glRaytracingShouldAbortWork())
+	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "lighting list"))
 		return 0;
 	g_glRaytracingCmd.profile.Collect(P01_DISPATCH, "gpu_dispatch_ms",
 		g_glRaytracingCmd.fence.Get(), g_glRaytracingCmd.cmdLastFenceValue);
@@ -540,20 +500,13 @@ static int glRaytracingEndCmd(void)
 	g_glRaytracingCmd.queue->ExecuteCommandLists(1, lists);
 
 	g_glRaytracingCmd.cmdLastFenceValue = glRaytracingSignalQueue();
-
-	return 1;
+	return g_glRaytracingCmd.cmdLastFenceValue != 0;
 }
 
 static int glRaytracingBeginBlasCmd(void)
 {
-	if (glRaytracingShouldAbortWork())
+	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS list"))
 		return 0;
-
-	glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS list");
-	if (glRaytracingShouldAbortWork())
-		return 0;
-	g_glRaytracingCmd.profile.Collect(P01_BLAS, "gpu_blas_ms",
-		g_glRaytracingCmd.fence.Get(), g_glRaytracingCmd.blasLastFenceValue);
 
 	GLR_CHECK(g_glRaytracingCmd.blasCmdAlloc->Reset());
 	GLR_CHECK(g_glRaytracingCmd.blasCmdList->Reset(g_glRaytracingCmd.blasCmdAlloc.Get(), nullptr));
@@ -563,6 +516,7 @@ static int glRaytracingBeginBlasCmd(void)
 
 static UINT64 glRaytracingEndBlasCmd(void)
 {
+	g_glRaytracingCmd.profile.End(g_glRaytracingCmd.blasCmdList.Get(), P01_BLAS);
 	GLR_CHECK(g_glRaytracingCmd.blasCmdList->Close());
 
 	ID3D12CommandList* lists[] = { g_glRaytracingCmd.blasCmdList.Get() };
@@ -574,14 +528,8 @@ static UINT64 glRaytracingEndBlasCmd(void)
 
 static int glRaytracingBeginTlasCmd(void)
 {
-	if (glRaytracingShouldAbortWork())
+	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.tlasLastFenceValue, "TLAS list"))
 		return 0;
-
-	glRaytracingWaitFenceValue(g_glRaytracingCmd.tlasLastFenceValue, "TLAS list");
-	if (glRaytracingShouldAbortWork())
-		return 0;
-	g_glRaytracingCmd.profile.Collect(P01_TLAS, "gpu_tlas_ms",
-		g_glRaytracingCmd.fence.Get(), g_glRaytracingCmd.tlasLastFenceValue);
 
 	GLR_CHECK(g_glRaytracingCmd.tlasCmdAlloc->Reset());
 	GLR_CHECK(g_glRaytracingCmd.tlasCmdList->Reset(g_glRaytracingCmd.tlasCmdAlloc.Get(), nullptr));
@@ -591,6 +539,7 @@ static int glRaytracingBeginTlasCmd(void)
 
 static UINT64 glRaytracingEndTlasCmd(void)
 {
+	g_glRaytracingCmd.profile.End(g_glRaytracingCmd.tlasCmdList.Get(), P01_TLAS);
 	GLR_CHECK(g_glRaytracingCmd.tlasCmdList->Close());
 
 	ID3D12CommandList* lists[] = { g_glRaytracingCmd.tlasCmdList.Get() };
@@ -1202,7 +1151,9 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 	if (!blasFenceValue)
 		return 0;
 
-	glRaytracingWaitFenceValue(blasFenceValue, "BLAS submission");
+	if (!glRaytracingWaitFenceValue(blasFenceValue, "BLAS submission", "cpu_blas_fence_wait_ms"))
+		return 0;
+	g_glRaytracingCmd.profile.Collect(P01_BLAS, "gpu_blas_ms", g_glRaytracingCmd.fence.Get(), blasFenceValue);
 
 	for (size_t i = 0; i < builds.size(); ++i)
 	{
@@ -1410,7 +1361,8 @@ static int glRaytracingBuildSceneInternal(void)
 	glRaytracingBuffer_t* dstTLAS = glRaytracingGetBuildTLASBuffer();
 	const glRaytracingBuffer_t* srcTLAS = glRaytracingGetCurrentTLASBufferConst();
 
-	glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS list");
+	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS list"))
+		return 0;
 
 	if (!glRaytracingBeginTlasCmd())
 		return 0;
@@ -1438,10 +1390,9 @@ static int glRaytracingBuildSceneInternal(void)
 	if (!tlasFenceValue)
 		return 0;
 
-	glRaytracingWaitFenceValue(tlasFenceValue, "TLAS submission");
-	const UINT64 completedFence = g_glRaytracingCmd.fence->GetCompletedValue();
-	if (completedFence == UINT64_MAX || completedFence < tlasFenceValue)
+	if (!glRaytracingWaitFenceValue(tlasFenceValue, "TLAS submission", "cpu_tlas_fence_wait_ms"))
 		return 0;
+	g_glRaytracingCmd.profile.Collect(P01_TLAS, "gpu_tlas_ms", g_glRaytracingCmd.fence.Get(), tlasFenceValue);
 
 	g_glRaytracingScene.currentTLASIndex = glRaytracingGetInactiveTLASIndex();
 	g_glRaytracingScene.activeInstanceCount = activeCount;
@@ -1480,16 +1431,33 @@ int glRaytracingInit(void)
 
 void glRaytracingShutdown(void)
 {
-	if (!g_glRaytracingScene.initialized)
-		return;
+	// Device teardown follows the shared-queue drain in the compatibility shim.
+	glRaytracingLightingShutdown();
+	glRaytracingShutdownCmdContext();
 
+	// Release through Clear so persistently mapped instance buffers are unmapped.
+	// The command context is now empty, so this does not wait on the old fence.
+	InterlockedExchange(&g_glRaytracingDeviceLost, 0);
 	glRaytracingClear();
 	g_glRaytracingScene = glRaytracingSceneState_t();
-	glRaytracingShutdownCmdContext();
+	g_glRaytracingDeviceLostHr = S_OK;
+	g_glRaytracingDeviceRemovedReason = S_OK;
+	g_glRaytracingErrorCount = 0;
 }
 
 void glRaytracingClear(void)
 {
+	// All AS and lighting submissions are ordered by this one fence.
+	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.nextFenceValue, "map unload"))
+		return;
+
+	g_glRaytracingCleanVisualBuildFrame = 0;
+	g_glRaytracingCleanVisualDispatchFrame = 0;
+	g_glRaytracingCleanVisualHasOutput = 0;
+	g_glRaytracingCleanVisualLastOutput = nullptr;
+	glRaytracingLightingResetHistory();
+
+	g_glRaytracingScene.replacedBlas.clear();
 	g_glRaytracingScene.meshes.clear();
 	g_glRaytracingScene.instances.clear();
 	g_glRaytracingScene.activeInstanceIndices.clear();
@@ -1519,7 +1487,7 @@ void glRaytracingClear(void)
 
 glRaytracingMeshHandle_t glRaytracingCreateMesh(const glRaytracingMeshDesc_t* desc)
 {
-	if (!g_glRaytracingScene.initialized || !desc)
+	if (glRaytracingShouldAbortWork() || !g_glRaytracingScene.initialized || !desc)
 		return 0;
 
 	if (!desc->vertices || !desc->indices || desc->vertexCount == 0 || desc->indexCount == 0)
@@ -1545,7 +1513,7 @@ glRaytracingMeshHandle_t glRaytracingCreateMesh(const glRaytracingMeshDesc_t* de
 
 int glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytracingMeshDesc_t* desc)
 {
-	if (!g_glRaytracingScene.initialized || !desc)
+	if (glRaytracingShouldAbortWork() || !g_glRaytracingScene.initialized || !desc)
 		return 0;
 
 	glRaytracingMeshRecord_t* mesh = glRaytracingFindMesh(meshHandle);
@@ -1716,9 +1684,13 @@ int glRaytracingBuildScene(void)
 			return 1;
 	}
 
-	if (!glRaytracingBuildAllMeshes())
-		return 0;
+	{
+		QD3D12CpuTimer timer("cpu_blas_path_ms");
+		if (!glRaytracingBuildAllMeshes())
+			return 0;
+	}
 
+	QD3D12CpuTimer timer("cpu_tlas_path_ms");
 	return glRaytracingBuildSceneInternal();
 }
 
@@ -3174,6 +3146,9 @@ static int glRaytracingLightingEnsureLabTextures(const glRaytracingLightingPassD
 		return 1;
 	}
 
+	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "resolve texture replacement"))
+		return 0;
+
 	g_glRaytracingLighting.labRawTexture.Reset();
 	g_glRaytracingLighting.labHistoryTexture.Reset();
 	g_glRaytracingLighting.labWidth = pass->width;
@@ -3317,9 +3292,6 @@ bool glRaytracingLightingInit(void)
 
 void glRaytracingLightingShutdown(void)
 {
-	if (!g_glRaytracingLighting.initialized)
-		return;
-
 	g_glRaytracingLighting = glRaytracingLightingState_t();
 }
 
@@ -3808,8 +3780,9 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 	// The DXR and compatibility renderer command lists use the same D3D12
 	// queue. Queue submission order provides the GPU dependency; an immediate
 	// CPU fence wait only serializes every frame and destroys performance.
-	if (!g_glRaytracingCleanVisualPerformance.asyncSubmit)
-		glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "lighting list");
+	if (!g_glRaytracingCleanVisualPerformance.asyncSubmit &&
+		!glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "lighting list"))
+		return false;
 
 	g_glRaytracingCleanVisualHasOutput = 1;
 	return true;
