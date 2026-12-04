@@ -684,6 +684,8 @@ struct BatchKey
 	bool depthTest = true;
 	bool depthWrite = true;
 	GLenum depthFunc = GL_LEQUAL;
+	INT depthBias = 0;
+	float slopeScaledDepthBias = 0.0f;
 
 	Mat4 mvp;
 	Mat4 prevMvp;
@@ -772,6 +774,8 @@ static bool BatchKeyEquals(const BatchKey& a, const BatchKey& b)
 		a.depthTest == b.depthTest &&
 		a.depthWrite == b.depthWrite &&
 		a.depthFunc == b.depthFunc &&
+		a.depthBias == b.depthBias &&
+		a.slopeScaledDepthBias == b.slopeScaledDepthBias &&
 		a.geometryFlag == b.geometryFlag &&
 		a.roughness == b.roughness &&
 		a.materialType == b.materialType &&
@@ -1063,6 +1067,7 @@ struct GLState
 	GLdouble clipPlane0[4] = { 0.0, 0.0, 0.0, 0.0 };
 	bool clipPlane0Enabled = false;
 
+	bool polygonOffsetFill = false;
 	GLfloat polygonOffsetFactor = 0.0f;
 	GLfloat polygonOffsetUnits = 0.0f;
 
@@ -2358,6 +2363,12 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
 	key.depthTest = g_gl.depthTest;
 	key.depthWrite = g_gl.depthWrite;
 	key.depthFunc = g_gl.depthFunc;
+	if (g_gl.polygonOffsetFill)
+	{
+		const double units = std::round(double(g_gl.polygonOffsetUnits));
+		key.depthBias = INT(std::clamp(units, double(INT_MIN), double(INT_MAX)));
+		key.slopeScaledDepthBias = g_gl.polygonOffsetFactor;
+	}
 	key.mvp = CurrentMVP();
 	key.motionObjectId = g_gl.currentMotionObjectId;
 	key.prevMvp = QD3D12_GetPreviousMVPForObject(key.motionObjectId, key.mvp);
@@ -2737,6 +2748,8 @@ static void ApplyRasterDepthStencilState(D3D12_GRAPHICS_PIPELINE_STATE_DESC& d, 
 {
 	d.RasterizerState.CullMode = key.cullFaceEnabled ? MapCull(key.cullMode) : D3D12_CULL_MODE_NONE;
 	d.RasterizerState.FrontCounterClockwise = (key.frontFace == GL_CCW) ? TRUE : FALSE;
+	d.RasterizerState.DepthBias = key.depthBias;
+	d.RasterizerState.SlopeScaledDepthBias = key.slopeScaledDepthBias;
 
 	d.DepthStencilState.DepthEnable = key.depthTest ? TRUE : FALSE;
 	d.DepthStencilState.DepthWriteMask = key.depthWrite ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
@@ -4339,6 +4352,10 @@ static uint64_t MakePSOKey(
 	mix(key.depthTest ? 1ull : 0ull);
 	mix(key.depthWrite ? 1ull : 0ull);
 	mix(uint32_t(key.depthFunc));
+	mix(uint32_t(key.depthBias));
+	uint32_t slopeBits = 0;
+	memcpy(&slopeBits, &key.slopeScaledDepthBias, sizeof(slopeBits));
+	mix(slopeBits);
 	mix(uint32_t(topoType));
 	mix(nativeColorOnly ? 1ull : 0ull);
 	mix(uint32_t(key.colorWriteMask));
@@ -4490,6 +4507,10 @@ static uint64_t MakeARBPSOKey(
 	mix(key.depthTest ? 1ull : 0ull);
 	mix(key.depthWrite ? 1ull : 0ull);
 	mix(uint32_t(key.depthFunc));
+	mix(uint32_t(key.depthBias));
+	uint32_t slopeBits = 0;
+	memcpy(&slopeBits, &key.slopeScaledDepthBias, sizeof(slopeBits));
+	mix(slopeBits);
 	mix(uint32_t(topoType));
 	mix(nativeColorOnly ? 1ull : 0ull);
 	mix(uint32_t(key.colorWriteMask));
@@ -6655,6 +6676,7 @@ void APIENTRY glEnable(GLenum cap)
 	case GL_BLEND: g_gl.blend = true; break;
 	case GL_ALPHA_TEST: g_gl.alphaTest = true; break;
 	case GL_DEPTH_TEST: g_gl.depthTest = true; break;
+	case GL_POLYGON_OFFSET_FILL: g_gl.polygonOffsetFill = true; break;
 	case GL_CULL_FACE: g_gl.cullFace = true; break;
 	case GL_SCISSOR_TEST: g_gl.scissorTest = true; break;
 	case GL_STENCIL_TEST: g_gl.stencilTest = true; break;
@@ -6689,6 +6711,7 @@ void APIENTRY glDisable(GLenum cap)
 	case GL_BLEND: g_gl.blend = false; break;
 	case GL_ALPHA_TEST: g_gl.alphaTest = false; break;
 	case GL_DEPTH_TEST: g_gl.depthTest = false; break;
+	case GL_POLYGON_OFFSET_FILL: g_gl.polygonOffsetFill = false; break;
 	case GL_CULL_FACE: g_gl.cullFace = false; break;
 	case GL_SCISSOR_TEST: g_gl.scissorTest = false; break;
 	case GL_STENCIL_TEST: g_gl.stencilTest = false; break;
@@ -8200,8 +8223,9 @@ void APIENTRY glClipPlane(GLenum plane, const GLdouble* equation) {
 }
 
 void APIENTRY glPolygonOffset(GLfloat factor, GLfloat units) {
-	g_gl.polygonOffsetFactor = factor;
-	g_gl.polygonOffsetUnits = units;
+	// Normalize signed zero for the PSO cache and reject non-finite state.
+	g_gl.polygonOffsetFactor = std::isfinite(factor) && factor != 0.0f ? factor : 0.0f;
+	g_gl.polygonOffsetUnits = std::isfinite(units) ? units : 0.0f;
 }
 
 void APIENTRY glTexCoord2fv(const GLfloat* v) {
@@ -11204,6 +11228,7 @@ GLboolean APIENTRY glIsEnabled(GLenum cap)
 	case GL_BLEND: return g_gl.blend ? GL_TRUE : GL_FALSE;
 	case GL_ALPHA_TEST: return g_gl.alphaTest ? GL_TRUE : GL_FALSE;
 	case GL_DEPTH_TEST: return g_gl.depthTest ? GL_TRUE : GL_FALSE;
+	case GL_POLYGON_OFFSET_FILL: return g_gl.polygonOffsetFill ? GL_TRUE : GL_FALSE;
 	case GL_CULL_FACE: return g_gl.cullFace ? GL_TRUE : GL_FALSE;
 	case GL_SCISSOR_TEST: return g_gl.scissorTest ? GL_TRUE : GL_FALSE;
 	case GL_STENCIL_TEST: return g_gl.stencilTest ? GL_TRUE : GL_FALSE;
