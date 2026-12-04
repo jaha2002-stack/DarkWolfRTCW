@@ -133,7 +133,11 @@ try {
         }
     }
 
-    foreach ($pattern in @('OpenAL32.dll','dxcompiler.dll','dxil.dll','D3D12Core.dll','d3d12SDKLayers.dll')) {
+    $runtimeLibraries = @('OpenAL32.dll', 'dxcompiler.dll', 'dxil.dll')
+    if (!$P01) {
+        $runtimeLibraries += @('D3D12Core.dll', 'd3d12SDKLayers.dll')
+    }
+    foreach ($pattern in $runtimeLibraries) {
         Get-ChildItem -Path $RepoRoot -Filter $pattern -File -ErrorAction SilentlyContinue | ForEach-Object {
             Copy-Item -LiteralPath $_.FullName -Destination $dist -Force
             Write-Host "Copied $($_.Name)"
@@ -168,8 +172,9 @@ try {
             Where-Object { $_.Name -match '^(WolfSP|cgamex64|qagamex64|uix64)(_d)?\.(exe|dll)$' } |
             Where-Object { $_.BaseName.EndsWith('_d') -ne ($Configuration -eq 'Debug') } |
             Remove-Item -Force
-        $symbols = Join-Path $RepoRoot "src/$Configuration/WolfSP.pdb"
-        Copy-IfExists $symbols $dist
+        if ($Configuration -eq 'Debug') {
+            Copy-Item -LiteralPath (Join-Path $RepoRoot 'src/Debug/WolfSP.pdb') -Destination $dist
+        }
         return
     }
 
