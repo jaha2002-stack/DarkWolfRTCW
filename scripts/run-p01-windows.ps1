@@ -94,13 +94,27 @@ catch {
     Write-Warning $errorText
 }
 finally {
-    Get-ChildItem -LiteralPath $session -Filter '*.zip' -File -Recurse |
-        Copy-Item -Destination $bundle
+    $runArchives = @(Get-ChildItem -LiteralPath $session -Filter '*.zip' -File -Recurse |
+        Where-Object { $_.DirectoryName -ne $bundle })
+    $runArchives | Copy-Item -Destination $bundle
+    $comparison = $null
+    if ($summary.Count -eq 6) {
+        $rasterMedians = @($summary | Where-Object { $_.mode -eq 'Raster' } |
+            ForEach-Object { $_.metrics.frame_ms.median } | Sort-Object)
+        $dxrMedians = @($summary | Where-Object { $_.mode -eq 'DXR' } |
+            ForEach-Object { $_.metrics.frame_ms.median } | Sort-Object)
+        $comparison = [ordered]@{
+            rasterMedianFrameMs = $rasterMedians[1]
+            dxrMedianFrameMs = $dxrMedians[1]
+            dxrMinusRasterMs = $dxrMedians[1] - $rasterMedians[1]
+        }
+    }
     [ordered]@{
         status = if ($errorText) { 'incomplete' } else { 'complete' }
         diagnostics = $Diagnostics.IsPresent
         error = $errorText
         runs = $summary
+        comparison = $comparison
     } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $bundle 'summary.json') -Encoding utf8
     $archive = "$session.zip"
     Compress-Archive -Path (Join-Path $bundle '*') -DestinationPath $archive

@@ -363,7 +363,11 @@ static void glRaytracingWaitFenceValue(UINT64 value, const char* work)
 	}
 
 	const DWORD waitMs = g_glRaytracingCleanVisualSafety.safeMode ? (DWORD)g_glRaytracingCleanVisualSafety.fenceWaitMs : INFINITE;
-	DWORD waitResult = WaitForSingleObject(g_glRaytracingCmd.fenceEvent, waitMs);
+	DWORD waitResult;
+	{
+		QD3D12CpuTimer wait("cpu_dxr_fence_wait_ms");
+		waitResult = WaitForSingleObject(g_glRaytracingCmd.fenceEvent, waitMs);
+	}
 	if (waitResult == WAIT_TIMEOUT)
 	{
 		if (QD3D12_P00DiagnosticsEnabled())
@@ -2675,6 +2679,7 @@ static std::string glRaytracingBuildLightingHlslSource()
 
 static ComPtr<IDxcBlob> glRaytracingLightingCompileLibrary(const char* src, size_t srcSize)
 {
+	QD3D12CpuTimer timer("cpu_shader_compile_ms");
 	ComPtr<IDxcUtils> utils;
 	ComPtr<IDxcCompiler3> compiler;
 	ComPtr<IDxcIncludeHandler> includeHandler;

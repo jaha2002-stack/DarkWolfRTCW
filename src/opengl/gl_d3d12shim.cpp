@@ -744,7 +744,7 @@ struct QD3D12Window
 
 	UploadRing upload;
 	FrameResources frames[QD3D12_FrameCount];
-	QD3D12TimestampQueries<QD3D12_FrameCount> profile;
+	QD3D12TimestampQueries<QD3D12_FrameCount * 2> profile;
 	bool profileInitialized = false;
 	LONGLONG previousPresentTick = 0;
 	bool previousPresentReplay = false;
@@ -3533,8 +3533,8 @@ static void QD3D12_CreateDevice()
 	qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
 	QD3D12_CHECK(g_gl.device->CreateCommandQueue(&qd, IID_PPV_ARGS(&g_gl.queue)));
 
-	if (debugLayer)
-		g_gl.device.As(&g_gl.validationMessages);
+	if (debugLayer && SUCCEEDED(g_gl.device.As(&g_gl.validationMessages)))
+		g_gl.validationMessages->SetMessageCountLimit(256);
 
 	if (diagnostics)
 	{
@@ -4669,6 +4669,7 @@ void QD3D12_BeginFrame()
 			w.profileInitialized = true;
 		}
 		w.profile.Collect(w.frameIndex, "gpu_frame_queue_ms", g_gl.fence.Get(), fr.fenceValue);
+		w.profile.Collect(w.frameIndex + QD3D12_FrameCount, "gpu_composite_ms", g_gl.fence.Get(), fr.fenceValue);
 		w.profile.Begin(g_gl.cmdList.Get(), w.frameIndex);
 	}
 
@@ -9882,6 +9883,8 @@ void glLightScene(void)
 	// glRaytracingLightingExecute leaves the output texture in SRV state.
 	g_lightingTextureState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
+	const UINT compositeQuery = g_currentWindow->frameIndex + QD3D12_FrameCount;
+	g_currentWindow->profile.Begin(cl, compositeQuery);
 	QD3D12_RunRayAIDenoiseIfEnabled(cl, *g_currentWindow, lightingTex->texture.Get());
 
 	QD3D12_TransitionResource(
@@ -9932,6 +9935,7 @@ void glLightScene(void)
 	}
 
 	QD3D12_ResolveSceneToOutputAndEnterNativePhase(*g_currentWindow);
+	g_currentWindow->profile.End(cl, compositeQuery);
 }
 
 ID3D12Resource* QD3D12_GetCurrentBackBuffer()

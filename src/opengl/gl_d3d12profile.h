@@ -7,6 +7,36 @@
 bool QD3D12_P01Enabled();
 void QD3D12_P01Sample(const char* metric, double value);
 
+class QD3D12CpuTimer
+{
+public:
+	explicit QD3D12CpuTimer(const char* name) : metric(name)
+	{
+		if (QD3D12_P01Enabled())
+			QueryPerformanceCounter(&start);
+	}
+
+	~QD3D12CpuTimer()
+	{
+		if (!start.QuadPart)
+			return;
+		static const LONGLONG frequency = []()
+		{
+			LARGE_INTEGER result = {};
+			QueryPerformanceFrequency(&result);
+			return result.QuadPart;
+		}();
+
+		LARGE_INTEGER end = {};
+		QueryPerformanceCounter(&end);
+		QD3D12_P01Sample(metric, 1000.0 * (end.QuadPart - start.QuadPart) / frequency);
+	}
+
+private:
+	const char* metric;
+	LARGE_INTEGER start = {};
+};
+
 template<UINT PassCount>
 class QD3D12TimestampQueries
 {
