@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
-    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
+    [string]$CompilerPath,
+    [string]$ManifestPath
 )
 
 Set-StrictMode -Version Latest
@@ -52,7 +54,7 @@ $hlslPath = Join-Path $tempRoot 'darkwolf_dxr_effects_lab.hlsl'
 $dxilPath = Join-Path $tempRoot 'darkwolf_dxr_effects_lab.dxil'
 [IO.File]::WriteAllText($hlslPath, $hlsl, [Text.UTF8Encoding]::new($false))
 
-$dxc = Get-Command dxc.exe -ErrorAction SilentlyContinue
+$dxc = if ($CompilerPath) { Get-Command $CompilerPath -ErrorAction Stop } else { Get-Command dxc.exe -ErrorAction SilentlyContinue }
 if (!$dxc) {
     $sdkRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
     if (Test-Path -LiteralPath $sdkRoot) {
@@ -77,6 +79,17 @@ if ($code -ne 0) {
 }
 if (!(Test-Path -LiteralPath $dxilPath)) {
     throw 'DXC returned success but did not create the expected DXIL output.'
+}
+
+if ($ManifestPath) {
+    [ordered]@{
+        target = 'lib_6_3'
+        flags = @('-Zi', '-Qembed_debug', '-O3', '-all_resources_bound')
+        compilerVersion = ((& $dxcPath --version) | Out-String).Trim()
+        compilerSha256 = (Get-FileHash -LiteralPath $dxcPath).Hash.ToLowerInvariant()
+        hlslSha256 = (Get-FileHash -LiteralPath $hlslPath).Hash.ToLowerInvariant()
+        dxilSha256 = (Get-FileHash -LiteralPath $dxilPath).Hash.ToLowerInvariant()
+    } | ConvertTo-Json | Set-Content -LiteralPath $ManifestPath -Encoding UTF8
 }
 
 Write-Host "Embedded DXR Effects Lab HLSL validation passed. DXIL size: $((Get-Item $dxilPath).Length) bytes."
