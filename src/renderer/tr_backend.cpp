@@ -1114,11 +1114,6 @@ static qboolean RB_DXRShouldRenderLighting(void)
 		return qfalse;
 	}
 
-	if (backEnd.refdef.rdflags & RDF_SKYBOXPORTAL)
-	{
-		return qfalse;
-	}
-
 	if (!glRaytracingLightingIsInitialized())
 	{
 		QD3D12_P01Fallback("lighting_not_initialized");
@@ -1249,12 +1244,18 @@ static void RB_RunRaytracedLightingPass(void)
 {
 	static int s_lastDXRDebugPrintTime = 0;
 
-	if (backEnd.raytraceRendered || !RB_DXRShouldRenderLighting())
+	if (backEnd.raytraceRendered || (backEnd.refdef.rdflags & RDF_SKYBOXPORTAL))
 	{
 		return;
 	}
 
 	backEnd.raytraceRendered = qtrue;
+	if (!RB_DXRShouldRenderLighting())
+	{
+		// Keep persistent map lights. Frame lights expire even when no rays are traced.
+		glRaytracingLightingClearLights(false);
+		return;
+	}
 
 	glRaytracingSetCleanVisualSafetyOptions(
 		r_dxrSafeMode ? r_dxrSafeMode->integer : 1,

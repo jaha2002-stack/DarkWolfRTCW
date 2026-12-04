@@ -404,6 +404,9 @@ static const UINT QD3D12_MaxTextures = 4096;
 static const UINT QD3D12_UploadBufferSize = 128 * 1024 * 1024;
 
 static const DXGI_FORMAT QD3D12_SceneColorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+// World-space positions on RTCW maps can reach thousands of units. Half floats
+// lose more than the ray's origin bias and can put it inside the receiving wall.
+static const DXGI_FORMAT QD3D12_PositionFormat = DXGI_FORMAT_R32G32B32A32_FLOAT;
 static const DXGI_FORMAT QD3D12_VelocityFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 static const DXGI_FORMAT QD3D12_DepthFormat = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
 static const DXGI_FORMAT QD3D12_DepthResourceFormat = DXGI_FORMAT_R32G8X24_TYPELESS;
@@ -3799,7 +3802,7 @@ static void QD3D12_CreateRTVsForWindow(QD3D12Window& w)
 		CreateRenderTexture(w.normalBuffers[i], w.normalBufferState[i], DXGI_FORMAT_R16G16B16A16_FLOAT, normalClear, true, w.renderWidth, w.renderHeight);
 
 	for (UINT i = 0; i < QD3D12_FrameCount; ++i)
-		CreateRenderTexture(w.positionBuffers[i], w.positionBufferState[i], DXGI_FORMAT_R16G16B16A16_FLOAT, positionClear, true, w.renderWidth, w.renderHeight);
+		CreateRenderTexture(w.positionBuffers[i], w.positionBufferState[i], QD3D12_PositionFormat, positionClear, true, w.renderWidth, w.renderHeight);
 
 	for (UINT i = 0; i < QD3D12_FrameCount; ++i)
 		CreateRenderTexture(w.velocityBuffers[i], w.velocityBufferState[i], QD3D12_VelocityFormat, velocityClear, true, w.renderWidth, w.renderHeight);
@@ -3847,7 +3850,7 @@ static void QD3D12_CreateRTVsForWindow(QD3D12Window& w)
 		CreateTextureSrv(w.normalBuffers[i].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, w.normalSrvIndex[i], w.normalSrvCpu[i], w.normalSrvGpu[i]);
 
 	for (UINT i = 0; i < QD3D12_FrameCount; ++i)
-		CreateTextureSrv(w.positionBuffers[i].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, w.positionSrvIndex[i], w.positionSrvCpu[i], w.positionSrvGpu[i]);
+		CreateTextureSrv(w.positionBuffers[i].Get(), QD3D12_PositionFormat, w.positionSrvIndex[i], w.positionSrvCpu[i], w.positionSrvGpu[i]);
 
 	for (UINT i = 0; i < QD3D12_FrameCount; ++i)
 		CreateTextureSrv(w.velocityBuffers[i].Get(), QD3D12_VelocityFormat, w.velocitySrvIndex[i], w.velocitySrvCpu[i], w.velocitySrvGpu[i]);
@@ -4197,7 +4200,7 @@ static D3D12_GRAPHICS_PIPELINE_STATE_DESC BuildPSODesc(
 	if (!nativeColorOnly)
 	{
 		d.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-		d.RTVFormats[2] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		d.RTVFormats[2] = QD3D12_PositionFormat;
 		d.RTVFormats[3] = QD3D12_VelocityFormat;
 	}
 
@@ -4423,7 +4426,7 @@ static D3D12_GRAPHICS_PIPELINE_STATE_DESC BuildARBPSODesc(
 	if (!nativeColorOnly)
 	{
 		d.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-		d.RTVFormats[2] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		d.RTVFormats[2] = QD3D12_PositionFormat;
 		d.RTVFormats[3] = QD3D12_VelocityFormat;
 	}
 
@@ -9957,7 +9960,7 @@ void glLightScene(void)
 	pass.normalFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
 	pass.positionTexture = scenePosition;
-	pass.positionFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	pass.positionFormat = QD3D12_PositionFormat;
 
 	pass.depthTexture = sceneDepth;
 	pass.depthFormat = QD3D12_DepthSrvFormat;
