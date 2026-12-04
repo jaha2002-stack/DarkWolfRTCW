@@ -11,6 +11,7 @@
 #include <string>
 #include <unordered_map>
 #include <array>
+#include <atomic>
 #include <algorithm>
 #include <assert.h>
 #include <stdio.h>
@@ -186,17 +187,17 @@ bool QD3D12_P01Enabled()
 	return QD3D12_P01Telemetry() != nullptr;
 }
 
-static bool g_p01Replay = false;
+static std::atomic<bool> g_p01Replay{ false };
 
 void QD3D12_P01SetReplay(bool replay)
 {
-	g_p01Replay = replay;
+	g_p01Replay.store(replay, std::memory_order_relaxed);
 }
 
 void QD3D12_P01Sample(const char* metric, double value)
 {
 	if (FILE* file = QD3D12_P01Telemetry())
-		fprintf(file, "%llu,%u,%s,%.6f\n", GetTickCount64(), unsigned(g_p01Replay), metric, value);
+		fprintf(file, "%llu,%u,%s,%.6f\n", GetTickCount64(), unsigned(g_p01Replay.load(std::memory_order_relaxed)), metric, value);
 }
 
 void QD3D12_P01Fallback(const char* reason)
@@ -4804,10 +4805,11 @@ void QD3D12_Present()
 			}();
 			const double scale = 1000.0 / frequency;
 			QD3D12_P01Sample("present_cpu_ms", (after.QuadPart - before.QuadPart) * scale);
-			if (w.previousPresentTick && w.previousPresentReplay == g_p01Replay)
+			const bool replay = g_p01Replay.load(std::memory_order_relaxed);
+			if (w.previousPresentTick && w.previousPresentReplay == replay)
 				QD3D12_P01Sample("frame_ms", (after.QuadPart - w.previousPresentTick) * scale);
 			w.previousPresentTick = after.QuadPart;
-			w.previousPresentReplay = g_p01Replay;
+			w.previousPresentReplay = replay;
 			QD3D12_P01ReportWindow(w);
 		}
 	}
