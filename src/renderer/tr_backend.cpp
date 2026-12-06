@@ -1089,6 +1089,19 @@ void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 
 }
 
+static void RB_UpdateDrawSurfDXR(const drawSurf_t& draw, const orientationr_t& entityMatrix, int startVertex, int startIndex)
+{
+	if (!draw.dxrMesh)
+		return;
+
+	// The raster pose also depends on interpolation, torso pose and LOD.
+	const surfaceType_t type = draw.surface->surfaceType;
+	const bool animated = type == SF_MD3 || type == SF_MDC || type == SF_MDS || type == SF_MDR;
+	RB_UpdateDXRMesh(draw.dxrMesh, backEnd.currentEntity->e.frame, draw.dxrSurfaceId,
+		startVertex, tess.numVertexes, startIndex, tess.numIndexes, animated);
+	RB_UpdateDXRInstance(draw.dxrMesh, draw.dxrSurfaceId, 0, entityMatrix.modelMatrix);
+}
+
 /*
 ==================
 RB_UpdateDrawSurfFlags
@@ -1143,6 +1156,17 @@ static void RB_AddDXRFallbackLightIfNeeded(void)
 	const float intensity = (r_dxrFallbackLightIntensity && r_dxrFallbackLightIntensity->value > 0.0f)
 		? r_dxrFallbackLightIntensity->value
 		: 6.0f;
+
+	if (r_dxrFallbackLight->integer == 2)
+	{
+		glRaytracingLight_t fill = {};
+		fill.type = GL_RAYTRACING_LIGHT_TYPE_AMBIENT_FILL;
+		fill.color = {1.00f, 0.96f, 0.90f};
+		fill.intensity = intensity * 0.20f;
+		fill.skipLegacyShadow = 1.0f;
+		glRaytracingLightingSetCameraFill(fill);
+		return;
+	}
 
 	const auto& origin = backEnd.refdef.dxrFillOrigin;
 	glRaytracingLight_t light = glRaytracingLightingMakePointLight(
@@ -1465,24 +1489,18 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	backEnd.pc.c_surfaces += numDrawSurfs;
 
 	orientationr_t entityMatrix;
-	trDXRMesh_t* dxrMesh = NULL;
 	for ( i = 0, drawSurf = drawSurfs ; i < numDrawSurfs ; i++, drawSurf++ ) {
 		if (drawSurf->dxrShadowOnly)
 			continue;
 
 		if ( drawSurf->sort == oldSort ) {
-			dxrMesh = drawSurf->dxrMesh;
 			// fast path, same as previous sort
 			oldNumVerts = tess.numVertexes;
 			oldNumIndex = tess.numIndexes;
 
 			rb_surfaceTable[ drawSurf->surface->surfaceType ]( drawSurf->surface );
 		
-			if (dxrMesh)
-			{
-				RB_UpdateDXRMesh(dxrMesh, backEnd.currentEntity->e.frame, drawSurf->dxrSurfaceId, oldNumVerts, tess.numVertexes, oldNumIndex, tess.numIndexes);
-				RB_UpdateDXRInstance(dxrMesh, drawSurf->dxrSurfaceId, 0, entityMatrix.modelMatrix);
-			}
+			RB_UpdateDrawSurfDXR(*drawSurf, entityMatrix, oldNumVerts, oldNumIndex);
 /*
 			// RF, convert the newly created vertexes into dust particles, and overwrite
 			if (backEnd.currentEntity->e.reFlags & REFLAG_ZOMBIEFX) {
@@ -1577,8 +1595,6 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 				R_TransformDlights( backEnd.refdef.num_dlights, backEnd.refdef.dlights, &backEnd.or );
 			}
 
-			dxrMesh = drawSurf->dxrMesh;
-
 			glLoadMatrixf( backEnd.or.modelMatrix );
 			glLoadModelMatrixf(entityMatrix.modelMatrix);
 
@@ -1605,12 +1621,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		// add the triangles for this surface
 		rb_surfaceTable[ drawSurf->surface->surfaceType]( drawSurf->surface );
 
-		dxrMesh = drawSurf->dxrMesh;
-		if (dxrMesh)
-		{
-			RB_UpdateDXRMesh(dxrMesh, backEnd.currentEntity->e.frame, drawSurf->dxrSurfaceId, oldNumVerts, tess.numVertexes, oldNumIndex, tess.numIndexes);
-			RB_UpdateDXRInstance(dxrMesh, drawSurf->dxrSurfaceId, 0, entityMatrix.modelMatrix);
-		}
+		RB_UpdateDrawSurfDXR(*drawSurf, entityMatrix, oldNumVerts, oldNumIndex);
 
 		// RF, convert the newly created vertexes into dust particles, and overwrite
 		if ( backEnd.currentEntity->e.reFlags & REFLAG_ZOMBIEFX ) {

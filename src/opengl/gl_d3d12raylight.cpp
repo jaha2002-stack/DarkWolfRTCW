@@ -1070,6 +1070,7 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 
 	std::vector<glRaytracingMeshBuildInfo_t> builds;
 	builds.resize(dirtyMeshes.size());
+	size_t refitCount = 0;
 
 	for (size_t i = 0; i < dirtyMeshes.size(); ++i)
 	{
@@ -1103,10 +1104,6 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 				D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE)
 			: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
 
-		const bool canUpdateInPlace = (mesh->blasBuilt != 0) && (mesh->descCpu.allowUpdate != 0);
-		if (canUpdateInPlace)
-			info.inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
-
 		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuild = {};
 		g_glRaytracingCmd.device->GetRaytracingAccelerationStructurePrebuildInfo(&info.inputs, &prebuild);
 		if (prebuild.ResultDataMaxSizeInBytes == 0)
@@ -1115,13 +1112,21 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 			return 0;
 		}
 
+		const int oldIndex = mesh->currentBlasIndex & 1;
+		const bool canRefit = mesh->blasBuilt && mesh->descCpu.allowUpdate &&
+			mesh->blasResult[oldIndex].resource && mesh->blasResultSize >= prebuild.ResultDataMaxSizeInBytes;
+		if (canRefit)
+		{
+			info.inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+			++refitCount;
+		}
+
 		if (!glRaytracingEnsureMeshScratch(mesh,
 			(std::max)(prebuild.ScratchDataSizeInBytes, prebuild.UpdateScratchDataSizeInBytes)))
 			return 0;
 		if (!glRaytracingEnsureMeshResultBuffers(mesh, prebuild.ResultDataMaxSizeInBytes))
 			return 0;
 
-		const int oldIndex = mesh->currentBlasIndex & 1;
 		info.newBlasIndex = (mesh->descCpu.allowUpdate && mesh->blasBuilt) ? (oldIndex ^ 1) : oldIndex;
 
 		info.buildDesc.Inputs = info.inputs;
@@ -1129,12 +1134,13 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 		info.buildDesc.DestAccelerationStructureData = mesh->blasResult[info.newBlasIndex].gpuVA;
 		info.buildDesc.SourceAccelerationStructureData = 0;
 
-		if (canUpdateInPlace)
+		if (canRefit)
 			info.buildDesc.SourceAccelerationStructureData = mesh->blasResult[oldIndex].gpuVA;
 
 		info.barrierResource = mesh->blasResult[info.newBlasIndex].resource.Get();
 	}
 
+	QD3D12_P01Sample("blas_refit_meshes", double(refitCount));
 	prepare.Finish();
 	QD3D12CpuTimer submit("cpu_blas_submit_ms");
 	if (!glRaytracingBeginBlasCmd())
@@ -1522,11 +1528,12 @@ int glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytraci
 	if (!desc->vertices || !desc->indices || desc->vertexCount == 0 || desc->indexCount == 0)
 		return 0;
 
-	if (comparePose && mesh->descCpu.allowUpdate == desc->allowUpdate &&
+	const bool sameTopology = comparePose && mesh->descCpu.allowUpdate == desc->allowUpdate &&
 		mesh->descCpu.opaque == desc->opaque &&
 		mesh->verticesCpu.size() == desc->vertexCount && mesh->indicesCpu.size() == desc->indexCount &&
-		memcmp(mesh->verticesCpu.data(), desc->vertices, mesh->verticesCpu.size() * sizeof(glRaytracingVertex_t)) == 0 &&
-		memcmp(mesh->indicesCpu.data(), desc->indices, mesh->indicesCpu.size() * sizeof(uint32_t)) == 0)
+		memcmp(mesh->indicesCpu.data(), desc->indices, mesh->indicesCpu.size() * sizeof(uint32_t)) == 0;
+	if (sameTopology &&
+		memcmp(mesh->verticesCpu.data(), desc->vertices, mesh->verticesCpu.size() * sizeof(glRaytracingVertex_t)) == 0)
 		return 1;
 
 	mesh->descCpu = *desc;
@@ -1536,10 +1543,15 @@ int glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytraci
 	mesh->descCpu.indices = nullptr;
 
 	mesh->needsUpload = true;
+	mesh->dirty = 1;
+	// Keep the current BLAS alive and refit into its alternate slot. The
+	// normal build path refreshes the TLAS after the ordered BLAS submission.
+	if (sameTopology && mesh->blasBuilt && desc->allowUpdate)
+		return 1;
+
 	glRaytracingRetainReplacedBlas(mesh->blasResult[0]);
 	glRaytracingRetainReplacedBlas(mesh->blasResult[1]);
 	mesh->blasBuilt = 0;
-	mesh->dirty = 1;
 	mesh->currentBlasIndex = 0;
 
 	for (size_t i = 0; i < g_glRaytracingScene.instances.size(); ++i)
@@ -1999,18 +2011,9 @@ RWTexture2D<float4>     gOutputTex       : register(u0);
 
 static const uint GL_RAYTRACING_LIGHT_TYPE_POINT = 0;
 static const uint GL_RAYTRACING_LIGHT_TYPE_RECT  = 1;
+static const uint GL_RAYTRACING_LIGHT_TYPE_AMBIENT_FILL = 2;
 static const uint GEOMETRY_FLAG_SKELETAL = 1;
 static const uint GEOMETRY_FLAG_UNLIT    = 2;
-
-float3 LoadScenePosition(uint2 pixel)
-{
-    return gPositionTex.Load(int3(pixel, 0)).xyz;
-}
-
-float4 LoadSceneNormal(uint2 pixel)
-{
-    return gNormalTex.Load(int3(pixel, 0));
-}
 
 [shader("miss")]
 void ShadowMiss(inout ShadowPayload payload)
@@ -2519,11 +2522,11 @@ void RayGen()
     }
 
     float3 baseAlbedo = albedoSample.rgb;
-    float3 worldPos = LoadScenePosition(pixel);
-    float4 normalSample = LoadSceneNormal(pixel);
-    float3 N = normalize(normalSample.xyz);
+    float4 positionSample = gPositionTex.Load(int3(pixel, 0));
+    float3 worldPos = positionSample.xyz;
+    float3 N = normalize(gNormalTex.Load(int3(pixel, 0)).xyz);
     float3 V = normalize(gCameraPos.xyz - worldPos);
-    float geoFlag = normalSample.w;
+    float geoFlag = positionSample.w;
 
     float cavity = ComputeCavity(pixel, worldPos, N);
     float microShadow = lerp(0.90, 1.0, cavity);
@@ -2531,6 +2534,7 @@ void RayGen()
     float ao = ComputeAmbientOcclusion(worldPos, N, pixel);
     float skyVisibility = ComputeSkyVisibility(worldPos, N, pixel);
     float3 lightingAccum = gAmbientColor.rgb * gAmbientColor.a;
+    float3 ambientFill = 0.0;
     float3 specularAccum = 0.0;
     float debugShadow = 1.0;
     uint pointLightBlockers = 0u;
@@ -2568,14 +2572,23 @@ void RayGen()
         for (uint i = 0; i < lightLimit; ++i)
         {
             Light light = gLights[i];
-            float radius = max(light.radius * max(gDynamicLightRadiusScale, 0.01), 0.01);
             float intensity = light.intensity * max(gDynamicLightIntensityScale, 0.0);
+            if (light.type == GL_RAYTRACING_LIGHT_TYPE_AMBIENT_FILL)
+            {
+                ambientFill += light.color * intensity;
+                continue;
+            }
+
+            float radius = max(light.radius * max(gDynamicLightRadiusScale, 0.01), 0.01);
+            float3 toCenter = light.position - worldPos;
+            float distanceSq = dot(toCenter, toCenter);
+            if (distanceSq >= radius * radius)
+                continue;
+            float dist = sqrt(distanceSq);
 
             if (light.type == GL_RAYTRACING_LIGHT_TYPE_POINT)
             {
-                float3 toLight = light.position - worldPos;
-                float dist = length(toLight);
-                float3 L = toLight / max(dist, 1e-5);
+                float3 L = toCenter / max(dist, 1e-5);
                 float atten = saturate((radius - dist) / radius);
                 atten *= atten;
                 float ndl = saturate((dot(N, L) + 0.35) / 1.35);
@@ -2584,7 +2597,7 @@ void RayGen()
                 // Other lights still trace the player's world-model shadow.
                 uint mask = (i == gCameraFillIndex) ? 0x7Fu : 0xFFu;
                 if (ndl > 0.0001 && atten > 0.0)
-                    shadow = PointLightShadow(worldPos, N, light, toLight, dist, pixel, mask, pointLightBlockers);
+                    shadow = PointLightShadow(worldPos, N, light, toCenter, dist, pixel, mask, pointLightBlockers);
                 debugShadow = min(debugShadow, shadow);
                 float pointWeight = intensity * atten * ndl;
                 lightingAccum += light.color * (pointWeight * shadow);
@@ -2598,9 +2611,7 @@ void RayGen()
             }
             else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
             {
-                float3 toCenter = light.position - worldPos;
-                float centerDist = length(toCenter);
-                float atten = saturate((radius - centerDist) / radius);
+                float atten = saturate((radius - dist) / radius);
                 atten = atten * atten * atten * atten;
                 float shadow = (atten > 0.0) ? RectLightShadow(worldPos, N, light, pixel) : 1.0;
                 debugShadow = min(debugShadow, shadow);
@@ -2640,7 +2651,12 @@ void RayGen()
     }
 
 )DXRHLSL",
-R"DXRHLSL(    lightingAccum *= ao;
+R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a, 0.0), luminance);
+    float mapVisibility = 1.0 - saturate(mapShadowLoss / max(mapLightEnergy + ambientEnergy, 0.001));
+    // Fill brightens the existing shading and uses the map's RT visibility.
+    // A camera-relative emitter must not produce its own moving shadows here.
+    lightingAccum += ambientFill * mapVisibility;
+    lightingAccum *= ao;
     specularAccum *= lerp(1.0, ao, 0.5);
     if (geoFlag == GEOMETRY_FLAG_SKELETAL)
     {
@@ -2662,12 +2678,8 @@ R"DXRHLSL(    lightingAccum *= ao;
         // Preserve the original blend ratio and the already-shadowed RT term.
         // Apply only the local map-light occlusion to the baked contribution.
         float3 legacyColor = baseAlbedo;
-        if (gDebugEffect != 7 && mapShadowLoss > 0.0)
-        {
-            float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a, 0.0), luminance);
-            float visibility = 1.0 - saturate(mapShadowLoss / max(mapLightEnergy + ambientEnergy, 0.001));
-            legacyColor *= visibility;
-        }
+        if (gDebugEffect != 7)
+            legacyColor *= mapVisibility;
         finalColor = lerp(rtLitColor, legacyColor, saturate(gLegacyBlend));
         finalColor *= max(gExposure, 0.001);
 

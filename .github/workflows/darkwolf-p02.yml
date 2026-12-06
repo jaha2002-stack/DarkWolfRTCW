@@ -40,7 +40,8 @@ jobs:
           $shader = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
           if ($shader.hlslSha256 -notin @(
             'fbacb5b35e9c31af463c847f1317dc27df040e4a25730e7572d0f6d3c5d96ae7',
-            'c5aa37f3c65dfd6b3a3d6dae5570aeb6e1a6aedf0240e72c49d7965ad9049a39'
+            'c5aa37f3c65dfd6b3a3d6dae5570aeb6e1a6aedf0240e72c49d7965ad9049a39',
+            '1ae7e9a21cf692ebf57de3d10e8d71a36f470dd14a37389725266565de54e29e'
           )) {
             throw "Unexpected change to the P02 lighting shader: $($shader.hlslSha256)"
           }

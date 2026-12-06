@@ -451,6 +451,7 @@ static void R_SetDXRFillOrigin(trRefdef_t& scene)
 {
 	VectorCopy(scene.vieworg, scene.dxrFillOrigin);
 	if (!r_dxr || !r_dxr->integer || !r_dxrFallbackLight || !r_dxrFallbackLight->integer ||
+		r_dxrFallbackLight->integer == 2 ||
 		(scene.rdflags & (RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL)) || CM_NumInlineModels() < 1)
 		return;
 
