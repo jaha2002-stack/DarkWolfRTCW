@@ -1798,7 +1798,7 @@ struct glRaytracingLightingConstants_t
 	glRaytracingEffectsOptions_t effects;
 	uint32_t historyValid;
 	uint32_t passMode;
-	uint32_t padConstants0;
+	uint32_t cameraFillIndex;
 	uint32_t padConstants1;
 };
 
@@ -1983,7 +1983,7 @@ cbuffer LightingCB : register(b0)
 
     uint     gHistoryValid;
     uint     gPassMode;
-    uint     gPadConstants0;
+    uint     gCameraFillIndex;
     uint     gPadConstants1;
 };
 
@@ -2041,7 +2041,7 @@ uint GetShadowRayFlags()
     return flags;
 }
 
-uint TraceShadowHit(float3 origin, float3 dir, float maxT, bool closestHit)
+uint TraceShadowHit(float3 origin, float3 dir, float maxT, bool closestHit, uint mask)
 {
     if (maxT <= 0.001)
         return 0u;
@@ -2058,13 +2058,13 @@ uint TraceShadowHit(float3 origin, float3 dir, float maxT, bool closestHit)
     uint flags = GetShadowRayFlags();
     if (closestHit)
         flags &= ~RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH;
-    TraceRay(gSceneBVH, flags, 0xFF, 0, 1, 0, ray, payload);
+    TraceRay(gSceneBVH, flags, mask, 0, 1, 0, ray, payload);
     return payload.hit;
 }
 
 float TraceVisibility(float3 origin, float3 dir, float maxT)
 {
-    return (TraceShadowHit(origin, dir, maxT, false) != 0u) ? 0.0 : 1.0;
+    return (TraceShadowHit(origin, dir, maxT, false, 0xFFu) != 0u) ? 0.0 : 1.0;
 }
 
 float Hash12(float2 p)
@@ -2132,7 +2132,7 @@ float FinalShadowVisibility(float visibility)
     return lerp(1.0, visibility, saturate(gShadowStrength));
 }
 
-float PointLightShadow(float3 worldPos, float3 N, Light light, float3 toLight, float dist, uint2 pixel, inout uint blockers)
+float PointLightShadow(float3 worldPos, float3 N, Light light, float3 toLight, float dist, uint2 pixel, uint mask, inout uint blockers)
 {
     if (gShadowsEnabled == 0 || gDynamicLightShadows == 0)
         return 1.0;
@@ -2159,7 +2159,7 @@ R"DXRHLSL(        float2 disk = (sampleCount == 1) ? float2(0.0, 0.0) : Concentr
         float ndl = saturate(dot(N, sampleDir));
         float bias = lerp(gShadowBias * 3.0, gShadowBias * 0.65, ndl);
         float3 origin = worldPos + N * bias + sampleDir * (gShadowBias * 0.35);
-        uint hit = TraceShadowHit(origin, sampleDir, max(sampleDist - gShadowBias, 0.001), gDebugEffect == 6);
+        uint hit = TraceShadowHit(origin, sampleDir, max(sampleDist - gShadowBias, 0.001), gDebugEffect == 6, mask);
         blockers |= hit;
         visibility += (hit == 0u) ? 1.0 : 0.0;
     }
@@ -2168,7 +2168,7 @@ R"DXRHLSL(        float2 disk = (sampleCount == 1) ? float2(0.0, 0.0) : Concentr
     if (gContactShadows != 0 && gContactShadowLength > 0.0)
     {
         float3 origin = worldPos + N * max(gShadowBias * 0.65, 0.002);
-        uint hit = TraceShadowHit(origin, centerDir, min(dist, gContactShadowLength), gDebugEffect == 6);
+        uint hit = TraceShadowHit(origin, centerDir, min(dist, gContactShadowLength), gDebugEffect == 6, mask);
         blockers |= hit;
         visibility = min(visibility, (hit == 0u) ? 1.0 : 0.0);
     }
@@ -2580,8 +2580,11 @@ void RayGen()
                 atten *= atten;
                 float ndl = saturate((dot(N, L) + 0.35) / 1.35);
                 float shadow = 1.0;
+                // An eye-mounted emitter can be inside the local player's head.
+                // Other lights still trace the player's world-model shadow.
+                uint mask = (i == gCameraFillIndex) ? 0x7Fu : 0xFFu;
                 if (ndl > 0.0001 && atten > 0.0)
-                    shadow = PointLightShadow(worldPos, N, light, toLight, dist, pixel, pointLightBlockers);
+                    shadow = PointLightShadow(worldPos, N, light, toLight, dist, pixel, mask, pointLightBlockers);
                 debugShadow = min(debugShadow, shadow);
                 float pointWeight = intensity * atten * ndl;
                 lightingAccum += light.color * (pointWeight * shadow);
@@ -2893,6 +2896,8 @@ static void glRaytracingLightingUploadConstants(void)
 	glRaytracingLightingConstants_t upload = g_glRaytracingLighting.constants;
 	upload.lightCount = g_glRaytracingLighting.selectedLightCount;
 	upload.effects.maxLights = upload.lightCount;
+	const uint32_t sceneLights = g_glRaytracingLighting.selectedSceneLightCount;
+	upload.cameraFillIndex = upload.lightCount > sceneLights ? sceneLights : UINT32_MAX;
 	upload.passMode = 0;
 	upload.historyValid = g_glRaytracingLighting.historyValid ? 1u : 0u;
 	glRaytracingMapCopy(
@@ -2906,6 +2911,8 @@ static void glRaytracingLightingUploadResolveConstants(void)
 	glRaytracingLightingConstants_t upload = g_glRaytracingLighting.constants;
 	upload.lightCount = g_glRaytracingLighting.selectedLightCount;
 	upload.effects.maxLights = upload.lightCount;
+	const uint32_t sceneLights = g_glRaytracingLighting.selectedSceneLightCount;
+	upload.cameraFillIndex = upload.lightCount > sceneLights ? sceneLights : UINT32_MAX;
 	upload.passMode = 1;
 	upload.historyValid = g_glRaytracingLighting.historyValid ? 1u : 0u;
 	glRaytracingMapCopy(

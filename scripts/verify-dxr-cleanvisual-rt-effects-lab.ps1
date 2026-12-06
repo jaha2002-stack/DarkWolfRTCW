@@ -42,7 +42,7 @@ $backend = [IO.File]::ReadAllText($backendPath)
 if ($backend.Contains('if (mesh->cachedFrame == currentFrame)')) {
     throw 'The old whole-mesh cache shortcut is still present; it can remove grille/door/torch-bracket shadow casters.'
 }
-if (!$backend.Contains('if (surf->cachedFrame == currentFrame)')) {
+if ($backend -notmatch 'if \((?:!comparePose && )?surf->cachedFrame == currentFrame\)') {
     throw 'The per-surface DXR cache guard is missing.'
 }
 

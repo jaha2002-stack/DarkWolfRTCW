@@ -39,8 +39,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'DXR HLSL validation failed.' }
           $shader = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
           if ($shader.hlslSha256 -notin @(
-            'c6241f7ca15f056d8e3a7f11901be4e780a145ace01e0d12f80484541ffa0134',
-            'f7e725c74be0193e0091673b72344cff4acd8675b4c189d9cdd2f770639d2ffa'
+            'fbacb5b35e9c31af463c847f1317dc27df040e4a25730e7572d0f6d3c5d96ae7',
+            'c5aa37f3c65dfd6b3a3d6dae5570aeb6e1a6aedf0240e72c49d7965ad9049a39'
           )) {
             throw "Unexpected change to the P02 lighting shader: $($shader.hlslSha256)"
           }

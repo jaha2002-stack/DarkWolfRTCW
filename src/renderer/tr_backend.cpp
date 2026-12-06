@@ -925,7 +925,8 @@ void RB_UpdateDXRInstance(trDXRMesh_t* mesh, int surfaceId, uint32_t instanceID,
 	desc.instanceID = instanceID;
 	if (R_GetModelByHandle(backEnd.currentEntity->e.hModel)->type == MOD_BRUSH)
 		desc.instanceID = GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH;
-	desc.mask = 0xFF;
+	// The fill at the eye cannot be occluded by its own avatar.
+	desc.mask = instanceID == GL_RAYTRACING_INSTANCE_PERSONAL_SHADOW ? 0x80 : 0xFF;
 
 	RB_CopyModelMatrixToDXRTransform(modelMatrix, desc.transform);
 
