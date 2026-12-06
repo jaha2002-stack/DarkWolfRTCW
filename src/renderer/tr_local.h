@@ -92,6 +92,7 @@ typedef struct {
 	float brightness;
 
 	trDXRMesh_t dxrMesh;
+	trDXRMesh_t dxrPersonalShadowMesh;
 } trRefEntity_t;
 
 typedef struct {
@@ -607,6 +608,7 @@ typedef struct drawSurf_s {
 	trDXRMesh_t* dxrMesh;
 	GeometryFlag_t geoFlag;
 	int dxrSurfaceId;
+	bool dxrShadowOnly;
 	class surfaceBase_t *surface;       // any of surface*_t
 } drawSurf_t;
 
@@ -962,6 +964,7 @@ typedef struct {
 	qboolean vertexes2D;        // shader needs to be finished
 	trRefEntity_t entity2D;     // currentEntity will point at this when doing 2D rendering
 	qboolean raytraceRendered;
+	bool dxrPersonalShadow;
 } backEndState_t;
 
 /*
@@ -1354,7 +1357,8 @@ void R_DecomposeSort( unsigned sort, int *entityNum, shader_t **shader,
 					  int *fogNum, int *dlightMap, int *atiTess );
 
 // GR - add tessellation flag
-void R_AddDrawSurf( surfaceBase_t *surface, shader_t *shader, int fogIndex, int dlightMap, int atiTess, int dxrSurfaceId = -1, trDXRMesh_t* dxrMesh = NULL, GeometryFlag_t flag = GEOMETRY_FLAG_NONE);
+bool R_DXRPersonalShadow(const trRefEntity_t* ent);
+void R_AddDrawSurf( surfaceBase_t *surface, shader_t *shader, int fogIndex, int dlightMap, int atiTess, int dxrSurfaceId = -1, trDXRMesh_t* dxrMesh = NULL, GeometryFlag_t flag = GEOMETRY_FLAG_NONE, bool dxrShadowOnly = false);
 
 
 #define CULL_IN     0       // completely unclipped

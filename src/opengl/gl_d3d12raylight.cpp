@@ -593,6 +593,7 @@ struct glRaytracingMeshRecord_t
 
 struct glRaytracingInstanceRecord_t
 {
+	uint64_t personalShadowFrame = 0;
 	uint32_t handle;
 	int      alive;
 	glRaytracingInstanceDesc_t descCpu;
@@ -636,6 +637,8 @@ struct glRaytracingSceneState_t
 
 	std::vector<int> meshHandleToIndex;
 	std::vector<int> instanceHandleToIndex;
+	std::vector<glRaytracingInstanceHandle_t> personalShadows;
+	uint64_t personalShadowFrame = 0;
 
 	uint32_t nextMeshHandle;
 	uint32_t nextInstanceHandle;
@@ -923,7 +926,8 @@ static int glRaytracingResolveInstanceDesc(
 	D3D12_RAYTRACING_INSTANCE_DESC* outDesc,
 	D3D12_GPU_VIRTUAL_ADDRESS* outBlasGpuVA)
 {
-	if (!inst || !inst->alive)
+	if (!inst || !inst->alive ||
+		(inst->descCpu.instanceID == GL_RAYTRACING_INSTANCE_PERSONAL_SHADOW && !inst->descCpu.mask))
 		return 0;
 
 	const glRaytracingMeshRecord_t* mesh = glRaytracingFindMeshConst(inst->descCpu.meshHandle);
@@ -1459,6 +1463,8 @@ void glRaytracingClear(void)
 	g_glRaytracingScene.cpuInstanceDescs.clear();
 	g_glRaytracingScene.meshHandleToIndex.clear();
 	g_glRaytracingScene.instanceHandleToIndex.clear();
+	g_glRaytracingScene.personalShadows.clear();
+	g_glRaytracingScene.personalShadowFrame = 0;
 
 	for (int i = 0; i < 2; ++i)
 	{
@@ -1504,7 +1510,7 @@ glRaytracingMeshHandle_t glRaytracingCreateMesh(const glRaytracingMeshDesc_t* de
 	return mesh.handle;
 }
 
-int glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytracingMeshDesc_t* desc)
+int glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytracingMeshDesc_t* desc, bool comparePose)
 {
 	if (glRaytracingShouldAbortWork() || !g_glRaytracingScene.initialized || !desc)
 		return 0;
@@ -1515,6 +1521,13 @@ int glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytraci
 
 	if (!desc->vertices || !desc->indices || desc->vertexCount == 0 || desc->indexCount == 0)
 		return 0;
+
+	if (comparePose && mesh->descCpu.allowUpdate == desc->allowUpdate &&
+		mesh->descCpu.opaque == desc->opaque &&
+		mesh->verticesCpu.size() == desc->vertexCount && mesh->indicesCpu.size() == desc->indexCount &&
+		memcmp(mesh->verticesCpu.data(), desc->vertices, mesh->verticesCpu.size() * sizeof(glRaytracingVertex_t)) == 0 &&
+		memcmp(mesh->indicesCpu.data(), desc->indices, mesh->indicesCpu.size() * sizeof(uint32_t)) == 0)
+		return 1;
 
 	mesh->descCpu = *desc;
 	mesh->verticesCpu.assign(desc->vertices, desc->vertices + desc->vertexCount);
@@ -1584,6 +1597,11 @@ glRaytracingInstanceHandle_t glRaytracingCreateInstance(const glRaytracingInstan
 	inst.descCpu = *desc;
 	inst.dirty = 1;
 
+	if (desc->instanceID == GL_RAYTRACING_INSTANCE_PERSONAL_SHADOW)
+	{
+		inst.personalShadowFrame = g_glRaytracingScene.personalShadowFrame;
+		g_glRaytracingScene.personalShadows.push_back(inst.handle);
+	}
 	g_glRaytracingScene.instances.push_back(inst);
 	const size_t newIndex = g_glRaytracingScene.instances.size() - 1;
 	glRaytracingEnsureInstanceHandleTable(inst.handle);
@@ -1605,11 +1623,19 @@ int glRaytracingUpdateInstance(glRaytracingInstanceHandle_t instanceHandle, cons
 		return 0;
 
 	const uint32_t oldMeshHandle = inst->descCpu.meshHandle;
+	const bool maskChanged = inst->descCpu.mask != desc->mask;
+	if (desc->instanceID == GL_RAYTRACING_INSTANCE_PERSONAL_SHADOW)
+	{
+		inst->personalShadowFrame = g_glRaytracingScene.personalShadowFrame;
+		if (!maskChanged && oldMeshHandle == desc->meshHandle &&
+			memcmp(inst->descCpu.transform, desc->transform, sizeof(desc->transform)) == 0)
+			return 1;
+	}
 
 	inst->descCpu = *desc;
 	inst->dirty = 1;
 
-	if (oldMeshHandle != desc->meshHandle)
+	if (oldMeshHandle != desc->meshHandle || maskChanged)
 	{
 		glRaytracingInvalidateInstanceCache(inst);
 		g_glRaytracingScene.tlasNeedsRebuild = 1;
@@ -1634,6 +1660,44 @@ void glRaytracingDeleteInstance(glRaytracingInstanceHandle_t instanceHandle)
 		g_glRaytracingScene.instanceHandleToIndex[instanceHandle] = -1;
 	g_glRaytracingScene.tlasNeedsRebuild = 1;
 	g_glRaytracingScene.tlasNeedsUpdate = 0;
+}
+
+void glRaytracingBeginPersonalShadows(void)
+{
+	++g_glRaytracingScene.personalShadowFrame;
+}
+
+void glRaytracingEndPersonalShadows(void)
+{
+	auto& scene = g_glRaytracingScene;
+	size_t write = 0;
+	unsigned active = 0;
+	for (const auto handle : scene.personalShadows)
+	{
+		auto* instance = glRaytracingFindInstance(handle);
+		if (!instance)
+			continue;
+		scene.personalShadows[write++] = handle;
+		if (instance->personalShadowFrame == scene.personalShadowFrame)
+		{
+			++active;
+		}
+		else if (instance->descCpu.mask)
+		{
+			// Keep cached geometry, but drop this instance from the next TLAS.
+			instance->descCpu.mask = 0;
+			glRaytracingInvalidateInstanceCache(instance);
+			scene.tlasNeedsRebuild = 1;
+		}
+	}
+	scene.personalShadows.resize(write);
+
+	static ULONGLONG nextReport = 0;
+	if (QD3D12_P01Enabled() && GetTickCount64() >= nextReport)
+	{
+		nextReport = GetTickCount64() + 1000;
+		Com_Printf("P02_PERSONAL_SHADOW active=%u\n", active);
+	}
 }
 
 int glRaytracingBuildMesh(glRaytracingMeshHandle_t meshHandle)

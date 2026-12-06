@@ -326,6 +326,7 @@ void R_AddMD3Surfaces( trRefEntity_t *ent ) {
 
 	// don't add third_person objects if not in a portal
 	personalModel = ( ent->e.renderfx & RF_THIRD_PERSON ) && !tr.viewParms.isPortal;
+	const bool dxrShadowOnly = personalModel && R_DXRPersonalShadow(ent);
 
 	if ( ent->e.renderfx & RF_WRAP_FRAMES ) {
 		ent->e.frame %= tr.currentModel->md3[0]->numFrames;
@@ -352,7 +353,7 @@ void R_AddMD3Surfaces( trRefEntity_t *ent ) {
 	//
 	// compute LOD
 	//
-	lod = R_ComputeLOD( ent );
+	lod = dxrShadowOnly ? 0 : R_ComputeLOD( ent );
 
 	header = tr.currentModel->md3[lod];
 
@@ -361,7 +362,7 @@ void R_AddMD3Surfaces( trRefEntity_t *ent ) {
 	// is outside the view frustum.
 	//
 	cull = R_CullModel( header, ent );
-	if ( cull == CULL_OUT ) {
+	if (cull == CULL_OUT && !dxrShadowOnly) {
 		return;
 	}
 
@@ -457,6 +458,8 @@ void R_AddMD3Surfaces( trRefEntity_t *ent ) {
 		if ( !personalModel ) {
 // GR - tessellate according to model capabilities
 			R_AddDrawSurf( (surfaceBase_t*)surface, shader, fogNum, qfalse, tr.currentModel->ATI_tess, i, &ent->dxrMesh);
+		} else if (dxrShadowOnly && shader->sort == SS_OPAQUE) {
+			R_AddDrawSurf( (surfaceBase_t*)surface, shader, fogNum, qfalse, tr.currentModel->ATI_tess, i, &ent->dxrPersonalShadowMesh, GEOMETRY_FLAG_NONE, true);
 		}
 
 		surface = ( md3Surface_t * )( (byte *)surface + surface->ofsEnd );

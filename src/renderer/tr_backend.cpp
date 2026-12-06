@@ -992,7 +992,7 @@ RB_UpdateDXRMesh
 ==================
 */
 
-void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int startVertex, int endVertex, int startIndex, int endIndex)
+void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int startVertex, int endVertex, int startIndex, int endIndex, bool comparePose = false)
 {
 	if (!mesh)
 	{
@@ -1035,7 +1035,7 @@ void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 	// Deduplicate per surface, not per brush model. The previous whole-mesh
 	// shortcut dropped every surface after the first one and removed thin
 	// shadow casters such as iron doors, grilles and torch brackets.
-	if (surf->cachedFrame == currentFrame)
+	if (!comparePose && surf->cachedFrame == currentFrame)
 	{
 		return;
 	}
@@ -1079,7 +1079,7 @@ void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 	}
 	else
 	{
-		if (!glRaytracingUpdateMesh(surf->dxrMeshHandle, &desc))
+		if (!glRaytracingUpdateMesh(surf->dxrMeshHandle, &desc, comparePose))
 		{
 			glRaytracingDeleteMesh(surf->dxrMeshHandle);
 			surf->dxrMeshHandle = glRaytracingCreateMesh(&desc);
@@ -1143,13 +1143,10 @@ static void RB_AddDXRFallbackLightIfNeeded(void)
 		? r_dxrFallbackLightIntensity->value
 		: 6.0f;
 
-	vec3_t lightOrg;
-	VectorCopy(backEnd.refdef.vieworg, lightOrg);
-	VectorMA(lightOrg, 128.0f, backEnd.refdef.viewaxis[0], lightOrg);
-	VectorMA(lightOrg, 72.0f, backEnd.refdef.viewaxis[2], lightOrg);
-
+	// Keep the fill at the eye so yaw and pitch alone cannot move it through geometry.
+	const auto& eye = backEnd.refdef.vieworg;
 	glRaytracingLight_t light = glRaytracingLightingMakePointLight(
-		lightOrg[0], lightOrg[1], lightOrg[2],
+		eye[0], eye[1], eye[2],
 		radius,
 		1.00f, 0.96f, 0.90f,
 		intensity);
@@ -1364,6 +1361,43 @@ static void RB_RunRaytracedLightingPass(void)
 	glRaytracingLightingClearLights(false);
 }
 
+static void RB_UpdatePersonalShadows(const drawSurf_t* drawSurfs, int count)
+{
+	if (!r_dxr || !r_dxr->integer ||
+		(backEnd.refdef.rdflags & (RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL)))
+		return;
+
+	trRefEntity_t* previousEntity = backEnd.currentEntity;
+	glRaytracingBeginPersonalShadows();
+	backEnd.dxrPersonalShadow = true;
+	for (int i = 0; i < count; ++i)
+	{
+		const drawSurf_t& draw = drawSurfs[i];
+		if (!draw.dxrShadowOnly || !draw.dxrMesh)
+			continue;
+
+		shader_t* shader;
+		int entityNum, fogNum, dlighted, atiTess;
+		R_DecomposeSort(draw.sort, &entityNum, &shader, &fogNum, &dlighted, &atiTess);
+		backEnd.currentEntity = &backEnd.refdef.entities[entityNum];
+		orientationr_t worldTransform;
+		R_RotateForEntity(backEnd.currentEntity, nullptr, &worldTransform);
+		RB_BeginSurface(shader, fogNum);
+		rb_surfaceTable[draw.surface->surfaceType](draw.surface);
+		if (tess.numVertexes && tess.numIndexes)
+		{
+			RB_UpdateDXRMesh(draw.dxrMesh, backEnd.currentEntity->e.frame, draw.dxrSurfaceId,
+				0, tess.numVertexes, 0, tess.numIndexes, true);
+			RB_UpdateDXRInstance(draw.dxrMesh, draw.dxrSurfaceId,
+				GL_RAYTRACING_INSTANCE_PERSONAL_SHADOW, worldTransform.modelMatrix);
+		}
+		tess.numVertexes = tess.numIndexes = 0;
+	}
+	backEnd.dxrPersonalShadow = false;
+	glRaytracingEndPersonalShadows();
+	backEnd.currentEntity = previousEntity;
+}
+
 /*
 ==================
 RB_RenderDrawSurfList
@@ -1414,6 +1448,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 	// clear the z buffer, set the modelview, etc
 	RB_BeginDrawingView();
+	RB_UpdatePersonalShadows(drawSurfs, numDrawSurfs);
 
 	// draw everything
 	oldEntityNum = -1;
@@ -1432,7 +1467,11 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	orientationr_t entityMatrix;
 	trDXRMesh_t* dxrMesh = NULL;
 	for ( i = 0, drawSurf = drawSurfs ; i < numDrawSurfs ; i++, drawSurf++ ) {
+		if (drawSurf->dxrShadowOnly)
+			continue;
+
 		if ( drawSurf->sort == oldSort ) {
+			dxrMesh = drawSurf->dxrMesh;
 			// fast path, same as previous sort
 			oldNumVerts = tess.numVertexes;
 			oldNumIndex = tess.numIndexes;

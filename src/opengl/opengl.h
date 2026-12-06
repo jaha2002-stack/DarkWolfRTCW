@@ -1612,7 +1612,8 @@ typedef struct glRaytracingMeshDesc_s
 enum
 {
     GL_RAYTRACING_INSTANCE_BAKED_SUBMODEL = 2,
-    GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH = 4
+    GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH = 4,
+    GL_RAYTRACING_INSTANCE_PERSONAL_SHADOW = 8
 };
 
 typedef struct glRaytracingInstanceDesc_s
@@ -1759,9 +1760,11 @@ typedef struct glRaytracingLightingPassDesc_s
 int                        glRaytracingInit(void);
 void                       glRaytracingShutdown(void);
 void                       glRaytracingClear(void);
+void                       glRaytracingBeginPersonalShadows(void);
+void                       glRaytracingEndPersonalShadows(void);
 
 glRaytracingMeshHandle_t   glRaytracingCreateMesh(const glRaytracingMeshDesc_t* desc);
-int                        glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytracingMeshDesc_t* desc);
+int                        glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytracingMeshDesc_t* desc, bool comparePose = false);
 void                       glRaytracingDeleteMesh(glRaytracingMeshHandle_t meshHandle);
 
 glRaytracingInstanceHandle_t glRaytracingCreateInstance(const glRaytracingInstanceDesc_t* desc);
