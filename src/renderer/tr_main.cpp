@@ -1584,6 +1584,27 @@ bool R_DXRPersonalShadow(const trRefEntity_t* ent)
 		!(ent->e.renderfx & (RF_NOSHADOW | RF_FIRST_PERSON | RF_DEPTHHACK));
 }
 
+bool R_DXRIsAdditiveEffect(const shader_t* shader)
+{
+	if (shader->remappedShader)
+		shader = shader->remappedShader;
+	if (!shader->numUnfoggedPasses)
+		return false;
+
+	for (int i = 0; i < shader->numUnfoggedPasses; ++i)
+	{
+		const shaderStage_t* stage = shader->stages[i];
+		if (!stage)
+			return false;
+		const unsigned state = stage->stateBits;
+		const unsigned srcBlend = state & GLS_SRCBLEND_BITS;
+		if ((state & GLS_DEPTHMASK_TRUE) || (state & GLS_DSTBLEND_BITS) != GLS_DSTBLEND_ONE ||
+			(srcBlend != GLS_SRCBLEND_ONE && srcBlend != GLS_SRCBLEND_SRC_ALPHA))
+			return false;
+	}
+	return true;
+}
+
 /*
 =================
 R_AddDrawSurf
@@ -1610,6 +1631,9 @@ void R_AddDrawSurf(surfaceBase_t *surface, shader_t *shader, int fogIndex, int d
 			((renderfx & RF_THIRD_PERSON) && !dxrShadowOnly))
 			dxrMesh = nullptr;
 	}
+	// Pure additive stages contribute light and have no solid silhouette.
+	if (dxrMesh && R_DXRIsAdditiveEffect(shader))
+		dxrMesh = nullptr;
 	tr.refdef.drawSurfs[index].dxrMesh = dxrMesh;
 	tr.refdef.drawSurfs[index].dxrShadowOnly = dxrShadowOnly;
 	tr.refdef.drawSurfs[index].geoFlag = flag;

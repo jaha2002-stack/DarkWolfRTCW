@@ -2431,6 +2431,7 @@ static glRaytracingMeshHandle_t R_CreateRaytracingMeshFromGrid(const srfGridMesh
 static void R_CreateRaytracingWorldMeshes(void) {
 	int i;
 	int count = 0;
+	int additiveEffects = 0;
 
 	if (!s_worldData.surfaces || s_worldData.numsurfaces <= 0) {
 		return;
@@ -2469,6 +2470,11 @@ static void R_CreateRaytracingWorldMeshes(void) {
 		}
 
 		if (surf->shader && (surf->shader->contentFlags & CONTENTS_FOG)) {
+			continue;
+		}
+
+		if (surf->shader && R_DXRIsAdditiveEffect(surf->shader)) {
+			++additiveEffects;
 			continue;
 		}
 
@@ -2511,7 +2517,8 @@ static void R_CreateRaytracingWorldMeshes(void) {
 
 	s_numBspRtMeshes = count;
 
-	ri.Printf(PRINT_ALL, "...created %d ray tracing meshes from BSP world\n", s_numBspRtMeshes);
+	ri.Printf(PRINT_ALL, "...created %d ray tracing meshes from BSP world, skipped %d additive effects\n",
+		s_numBspRtMeshes, additiveEffects);
 }
 
 /*

@@ -481,6 +481,7 @@ typedef struct {
 	int x, y, width, height;
 	float fov_x, fov_y;
 	vec3_t vieworg;
+	vec3_t dxrFillOrigin;
 	vec3_t viewaxis[3];             // transformation matrix
 
 	int time;                       // time in milliseconds for shader effects and other time dependent rendering issues
@@ -1358,6 +1359,7 @@ void R_DecomposeSort( unsigned sort, int *entityNum, shader_t **shader,
 
 // GR - add tessellation flag
 bool R_DXRPersonalShadow(const trRefEntity_t* ent);
+bool R_DXRIsAdditiveEffect(const shader_t* shader);
 void R_AddDrawSurf( surfaceBase_t *surface, shader_t *shader, int fogIndex, int dlightMap, int atiTess, int dxrSurfaceId = -1, trDXRMesh_t* dxrMesh = NULL, GeometryFlag_t flag = GEOMETRY_FLAG_NONE, bool dxrShadowOnly = false);
 
 

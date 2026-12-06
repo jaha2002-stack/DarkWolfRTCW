@@ -1144,10 +1144,9 @@ static void RB_AddDXRFallbackLightIfNeeded(void)
 		? r_dxrFallbackLightIntensity->value
 		: 6.0f;
 
-	// Keep the fill at the eye so yaw and pitch alone cannot move it through geometry.
-	const auto& eye = backEnd.refdef.vieworg;
+	const auto& origin = backEnd.refdef.dxrFillOrigin;
 	glRaytracingLight_t light = glRaytracingLightingMakePointLight(
-		eye[0], eye[1], eye[2],
+		origin[0], origin[1], origin[2],
 		radius,
 		1.00f, 0.96f, 0.90f,
 		intensity);
