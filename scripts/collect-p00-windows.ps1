@@ -29,7 +29,10 @@ param(
     [switch]$HangDiagnostics,
 
     [ValidateRange(0, 3600)]
-    [int]$TimeoutSeconds = 0
+    [int]$TimeoutSeconds = 0,
+
+    [ValidateRange(0, 300)]
+    [int]$StopAfterSeconds = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,6 +40,9 @@ Set-StrictMode -Version Latest
 
 if ($env:OS -ne 'Windows_NT') {
     throw 'The P00 runtime collector requires Windows.'
+}
+if ($StopAfterSeconds -and $TimeoutSeconds) {
+    throw 'Choose either a planned stop or a failure timeout.'
 }
 
 $root = (Resolve-Path -LiteralPath $GameRoot).Path
@@ -170,16 +176,21 @@ if (!$Telemetry -and !$CaptureDemo) {
 
 $started = [DateTime]::UtcNow
 $timedOut = $false
+$plannedStop = $false
 $exitCode = $null
 $processId = $null
 try {
     $game = [Diagnostics.Process]::Start($launch)
     try {
         $processId = $game.Id
-        if ($TimeoutSeconds -and !$game.WaitForExit(1000 * $TimeoutSeconds)) {
-            $timedOut = $true
-            [void]$game.CloseMainWindow()
+        $limit = if ($StopAfterSeconds) { $StopAfterSeconds } else { $TimeoutSeconds }
+        if ($limit -and !$game.WaitForExit(1000 * $limit)) {
+            $game.Refresh()
+            $closeSent = $game.CloseMainWindow()
+            $plannedStop = [bool]($StopAfterSeconds -and $closeSent)
+            $timedOut = !$plannedStop
             if (!$game.WaitForExit(10000)) {
+                $timedOut = $true
                 $game.Kill()
             }
         }
@@ -265,6 +276,7 @@ finally {
         exitCode = $exitCode
         engineLogs = $copied
         timedOut = $timedOut
+        plannedStop = $plannedStop
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'run.json') -Encoding utf8
 
     $zip = "$run.zip"
