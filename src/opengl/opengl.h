@@ -1540,6 +1540,7 @@ enum GeometryFlag_t
 };
 
 void APIENTRY glGeometryFlagf(GLfloat flag);
+void APIENTRY glTextureAnisotropyui(GLuint level);
 
 void glUpdateBottomAccelStructure(bool opaque, uint32_t& meshHandle);
 void glUpdateTopLevelAceelStructure(uint32_t mesh, float* transform, uint32_t& topLevelHandle);

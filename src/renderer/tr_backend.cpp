@@ -2254,6 +2254,8 @@ void RB_ExecuteRenderCommands( const void *data ) {
 	}
 
 	backEnd.raytraceRendered = qfalse;
+	glTextureAnisotropyui(r_dxrTextureAnisotropy && r_dxrTextureAnisotropy->integer > 0 ?
+		(GLuint)r_dxrTextureAnisotropy->integer : 0u);
 
 	while ( 1 ) {
 		switch ( *(const int *)data ) {
