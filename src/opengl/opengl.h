@@ -1535,7 +1535,8 @@ enum GeometryFlag_t
 {
 	GEOMETRY_FLAG_NONE = 0,
 	GEOMETRY_FLAG_SKELETAL,
-	GEOMETRY_FLAG_UNLIT
+	GEOMETRY_FLAG_UNLIT,
+	GEOMETRY_FLAG_METAL
 };
 
 void APIENTRY glGeometryFlagf(GLfloat flag);
@@ -1804,6 +1805,7 @@ void                       glRaytracingLightingEnableHalfLambert(int enable);
 void                       glRaytracingLightingSetShadowBias(float bias);
 void                       glRaytracingLightingSetExposure(float exposure);
 void                       glRaytracingLightingSetLegacyBlend(float legacyBlend);
+void                       glRaytracingLightingSetSceneLightGain(float gain);
 void                       glRaytracingLightingSetDebugMode(uint32_t mode);
 
 bool                       glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, bool diagnostic = false);
@@ -1832,6 +1834,7 @@ struct glP02LightCaptureMode_t
     const char* name;
     glRaytracingLight_t fill;
     bool localLightSelection;
+    float sceneLightGain = 1.0f;
 };
 
 struct glP02LightCapture_t

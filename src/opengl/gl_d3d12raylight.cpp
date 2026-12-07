@@ -1812,7 +1812,7 @@ struct glRaytracingLightingConstants_t
 	uint32_t historyValid;
 	uint32_t passMode;
 	uint32_t cameraFillIndex;
-	uint32_t padConstants1;
+	float sceneLightGain;
 };
 
 static_assert(sizeof(glRaytracingEffectsOptions_t) == 256, "DXR Lab effects constants must stay cbuffer-compatible");
@@ -1999,7 +1999,7 @@ cbuffer LightingCB : register(b0)
     uint     gHistoryValid;
     uint     gPassMode;
     uint     gCameraFillIndex;
-    uint     gPadConstants1;
+    float    gSceneLightGain;
 };
 
 StructuredBuffer<Light> gLights : register(t0);
@@ -2017,6 +2017,7 @@ static const uint GL_RAYTRACING_LIGHT_TYPE_RECT  = 1;
 static const uint GL_RAYTRACING_LIGHT_TYPE_AMBIENT_FILL = 2;
 static const uint GEOMETRY_FLAG_SKELETAL = 1;
 static const uint GEOMETRY_FLAG_UNLIT    = 2;
+static const uint GEOMETRY_FLAG_METAL    = 3;
 
 [shader("miss")]
 void ShadowMiss(inout ShadowPayload payload)
@@ -2368,7 +2369,7 @@ float ComputeCavity(uint2 pixel, float3 worldPos, float3 N)
     return 1.0 - cavity * 0.10;
 }
 
-float3 ComputeSpecular(float3 N, float3 V, float3 L, float3 lightColor, float intensity, float attenuation, float shadow, float3 baseAlbedo)
+float3 ComputeSpecular(float3 N, float3 V, float3 L, float3 lightColor, float intensity, float attenuation, float shadow, float3 baseAlbedo, bool metalSurface)
 {
     if (gEnableSpecular == 0 || gSpecularEnabled == 0 || gSpecularStrength <= 0.0)
         return 0.0;
@@ -2384,6 +2385,8 @@ float3 ComputeSpecular(float3 N, float3 V, float3 L, float3 lightColor, float in
     float3 dielectricF0 = 0.04;
     float metalHint = saturate((max(max(baseAlbedo.r, baseAlbedo.g), baseAlbedo.b) - 0.75) * 1.5);
     float3 F0 = lerp(dielectricF0, baseAlbedo, metalHint);
+    if (metalSurface)
+        F0 = max(F0, 0.16);
     float3 fresnel = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
     float energyNorm = (power + 8.0) * 0.125;
     return lightColor * (intensity * attenuation * shadow * NdotL) * fresnel * specPow * energyNorm * gSpecularStrength;
@@ -2530,6 +2533,7 @@ void RayGen()
     float3 N = normalize(gNormalTex.Load(int3(pixel, 0)).xyz);
     float3 V = normalize(gCameraPos.xyz - worldPos);
     float geoFlag = positionSample.w;
+    bool metalSurface = geoFlag == GEOMETRY_FLAG_METAL;
 
     float cavity = ComputeCavity(pixel, worldPos, N);
     float microShadow = lerp(0.90, 1.0, cavity);
@@ -2566,7 +2570,7 @@ void RayGen()
             float shadow = SunShadow(worldPos, N, pixel);
             debugShadow = min(debugShadow, shadow);
             lightingAccum += gSunColor.rgb * (gSunIntensity * ndl * shadow);
-            specularAccum += ComputeSpecular(N, V, L, gSunColor.rgb, gSunIntensity, 1.0, shadow, baseAlbedo);
+            specularAccum += ComputeSpecular(N, V, L, gSunColor.rgb, gSunIntensity, 1.0, shadow, baseAlbedo, metalSurface);
         }
     }
 
@@ -2584,6 +2588,8 @@ void RayGen()
                 continue;
             }
 
+            // Keep visibility and diagnostic energy in the original units.
+            float sceneGain = light.skipLegacyShadow == 0.0 ? gSceneLightGain : 1.0;
             float radius = max(light.radius * max(gDynamicLightRadiusScale, 0.01), 0.01);
             float3 toCenter = light.position - worldPos;
             float distanceSq = dot(toCenter, toCenter);
@@ -2605,7 +2611,7 @@ void RayGen()
                     shadow = PointLightShadow(worldPos, N, light, toCenter, dist, pixel, mask, pointLightBlockers);
                 debugShadow = min(debugShadow, shadow);
                 float pointWeight = intensity * atten * ndl;
-                lightingAccum += light.color * (pointWeight * shadow);
+                lightingAccum += light.color * (pointWeight * shadow * sceneGain);
                 if (light.skipLegacyShadow == 0.0)
                 {
                     float energy = dot(max(light.color * pointWeight, 0.0), luminance);
@@ -2617,7 +2623,7 @@ void RayGen()
                     pointFillEnergy = dot(max(light.color * pointWeight, 0.0), luminance);
                     pointFillVisibility = shadow;
                 }
-                specularAccum += ComputeSpecular(N, V, L, light.color, intensity, atten, shadow, baseAlbedo);
+                specularAccum += ComputeSpecular(N, V, L, light.color, intensity * sceneGain, atten, shadow, baseAlbedo, metalSurface);
             }
 )DXRHLSL",
 R"DXRHLSL(            else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
@@ -2643,20 +2649,20 @@ R"DXRHLSL(            else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
                     float ndl = saturate(dot(N, L));
                     float face = (light.twoSided != 0) ? abs(dot(light.normal, -L)) : saturate(dot(light.normal, -L));
                     rectDiffuseAccum += light.color * (intensity * ndl * face);
-                    rectSpecAccum += ComputeSpecular(N, V, L, light.color, intensity * face, 1.0, 1.0, baseAlbedo);
+                    rectSpecAccum += ComputeSpecular(N, V, L, light.color, intensity * face, 1.0, 1.0, baseAlbedo, metalSurface);
                 }
                 rectDiffuseAccum /= (float)lightSamples;
                 rectSpecAccum /= (float)lightSamples;
                 float3 rectDiffuse = rectDiffuseAccum * atten;
                 float3 shadowedDiffuse = clamp(rectDiffuse * shadow, 0.0, 4.0);
-                lightingAccum += shadowedDiffuse;
+                lightingAccum += shadowedDiffuse * sceneGain;
                 if (light.skipLegacyShadow == 0.0)
                 {
                     float3 unshadowedDiffuse = clamp(rectDiffuse, 0.0, 4.0);
                     mapLightEnergy += dot(unshadowedDiffuse, luminance);
                     mapShadowLoss += dot(max(unshadowedDiffuse - shadowedDiffuse, 0.0), luminance);
                 }
-                specularAccum += rectSpecAccum * atten * shadow;
+                specularAccum += rectSpecAccum * atten * shadow * sceneGain;
             }
         }
     }
@@ -3445,6 +3451,7 @@ bool glRaytracingLightingInit(void)
 	g_glRaytracingLighting.constants.shadowBias = 0.05f;
 	g_glRaytracingLighting.constants.exposure = 1.15f;
 	g_glRaytracingLighting.constants.legacyBlend = 0.65f;
+	g_glRaytracingLighting.constants.sceneLightGain = 1.0f;
 	g_glRaytracingLighting.constants.debugMode = 0u;
 	g_glRaytracingLighting.constants.effects = glRaytracingLightingDefaultEffectsOptions();
 	g_glRaytracingLighting.historyValid = 0;
@@ -3683,6 +3690,11 @@ void glRaytracingLightingSetExposure(float exposure)
 void glRaytracingLightingSetLegacyBlend(float legacyBlend)
 {
 	g_glRaytracingLighting.constants.legacyBlend = legacyBlend;
+}
+
+void glRaytracingLightingSetSceneLightGain(float gain)
+{
+	g_glRaytracingLighting.constants.sceneLightGain = glRaytracingClamp(gain, 1.0f, 4.0f);
 }
 
 void glRaytracingLightingSetDebugMode(uint32_t mode)
@@ -3987,11 +3999,14 @@ bool glRaytracingLightingExecuteCapture(const glRaytracingLightingPassDesc_t& pa
 	const bool previousSelection = lighting.localLightSelection;
 	const uint32_t previousEffect = lighting.constants.effects.debugEffect;
 	const uint32_t previousMode = lighting.constants.debugMode;
+	const float previousGain = lighting.constants.sceneLightGain;
 	glRaytracingLightingSetCameraFill(mode.fill);
 	glRaytracingLightingSetLocalLightSelection(mode.localLightSelection);
+	glRaytracingLightingSetSceneLightGain(mode.sceneLightGain);
 	lighting.constants.effects.debugEffect = diagnostics ? 8u : 0u;
 	lighting.constants.debugMode = 0;
 	const bool executed = glRaytracingLightingExecute(&pass, true);
+	lighting.constants.sceneLightGain = previousGain;
 	lighting.constants.debugMode = previousMode;
 	lighting.constants.effects.debugEffect = previousEffect;
 	lighting.cameraFill = previousFill;
@@ -4000,6 +4015,8 @@ bool glRaytracingLightingExecuteCapture(const glRaytracingLightingPassDesc_t& pa
 
 	if (executed && diagnostics)
 	{
+		Com_Printf("P02_CAPTURE_GAIN frame=%llu mode=%s gain=%.2f\n", frame, mode.name,
+			glRaytracingClamp(mode.sceneLightGain, 1.0f, 4.0f));
 		const auto logLight = [=](const glRaytracingLight_t& light, unsigned index, bool selected, bool camera) {
 			Com_Printf("P02_CAPTURE_LIGHT frame=%llu mode=%s index=%u selected=%u fill=%u type=%u origin=%.4f,%.4f,%.4f radius=%.4f intensity=%.4f color=%.4f,%.4f,%.4f\n",
 				frame, mode.name, index, unsigned(selected), unsigned(camera), light.type,

@@ -1673,6 +1673,14 @@ static void R_LoadSubmodels( lump_t *l ) {
 		for ( j = 0; j < MAX_DXR_SURFACES; ++j ) {
 			out->dxrMesh.dxrSurfaces[j].cachedFrame = -1;
 		}
+		if (i != 0 && out->numSurfaces > MAX_DXR_SURFACES) {
+			const int extraCount = out->numSurfaces - MAX_DXR_SURFACES;
+			out->dxrMesh.extraBrushSurfaces = static_cast<trDXRSurface_t*>(
+				ri.Hunk_Alloc(extraCount * sizeof(trDXRSurface_t), h_low));
+			out->dxrMesh.extraBrushSurfaceCount = extraCount;
+			for (j = 0; j < extraCount; ++j)
+				out->dxrMesh.extraBrushSurfaces[j] = trDXRSurface_t{};
+		}
 	}
 }
 

@@ -100,7 +100,7 @@ try {
     if ($Stage -eq 'P02') {
         $sourceFiles += @('src/opengl/gl_d3d12fence.h', 'src/opengl/gl_d3d12hang.h', 'src/opengl/gl_d3d12wgl.cpp', 'src/win32/win_main.cpp',
             'src/renderer/tr_animation.cpp', 'src/renderer/tr_animation_mdr.cpp',
-            'src/renderer/tr_cmesh.cpp', 'src/renderer/tr_main.cpp', 'src/renderer/tr_mesh.cpp', 'src/renderer/tr_scene.cpp')
+            'src/renderer/tr_cmesh.cpp', 'src/renderer/tr_main.cpp', 'src/renderer/tr_mesh.cpp', 'src/renderer/tr_scene.cpp', 'src/renderer/tr_shade.cpp')
     }
     $sources = [ordered]@{}
     foreach ($source in ($sourceFiles | Sort-Object -Unique)) {

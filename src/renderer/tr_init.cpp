@@ -133,6 +133,8 @@ cvar_t  *r_dxrGIStrength;
 cvar_t  *r_dxrGISamples;
 cvar_t  *r_dxrGIMaxDistance;
 cvar_t  *r_dxrSpecular;
+cvar_t  *r_dxrMetalSpecular;
+cvar_t  *r_dxrSceneLightGain;
 cvar_t  *r_dxrSpecularStrength;
 cvar_t  *r_dxrSpecularPower;
 cvar_t  *r_dxrDenoiser;
@@ -1148,6 +1150,8 @@ void R_Register( void ) {
 	r_dxrGISamples = ri.Cvar_Get( "r_dxrGISamples", "1", CVAR_ARCHIVE );
 	r_dxrGIMaxDistance = ri.Cvar_Get( "r_dxrGIMaxDistance", "256", CVAR_ARCHIVE );
 	r_dxrSpecular = ri.Cvar_Get( "r_dxrSpecular", "1", CVAR_ARCHIVE );
+	r_dxrMetalSpecular = ri.Cvar_Get( "r_dxrMetalSpecular", "0", 0 );
+	r_dxrSceneLightGain = ri.Cvar_Get( "r_dxrSceneLightGain", "1", 0 );
 	r_dxrSpecularStrength = ri.Cvar_Get( "r_dxrSpecularStrength", "1.0", CVAR_ARCHIVE );
 	r_dxrSpecularPower = ri.Cvar_Get( "r_dxrSpecularPower", "48", CVAR_ARCHIVE );
 	r_dxrDenoiser = ri.Cvar_Get( "r_dxrDenoiser", "0", CVAR_ARCHIVE );

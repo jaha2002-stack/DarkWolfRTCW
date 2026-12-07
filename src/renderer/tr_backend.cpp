@@ -904,19 +904,8 @@ static void RB_CopyModelMatrixToDXRTransform(const float* modelMatrix, float out
 
 void RB_UpdateDXRInstance(trDXRMesh_t* mesh, int surfaceId, uint32_t instanceID, const float* modelMatrix)
 {
-	if (!mesh)
-	{
-		return;
-	}
-
-	if (surfaceId < 0 || surfaceId >= MAX_DXR_SURFACES)
-	{
-		return;
-	}
-
-	trDXRSurface_t* surf = &mesh->dxrSurfaces[surfaceId];
-
-	if (!surf->dxrMeshHandle)
+	trDXRSurface_t* surf = mesh ? mesh->Surface(surfaceId) : nullptr;
+	if (!surf || !surf->dxrMeshHandle)
 	{
 		return;
 	}
@@ -996,12 +985,8 @@ RB_UpdateDXRMesh
 
 void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int startVertex, int endVertex, int startIndex, int endIndex, bool comparePose = false)
 {
-	if (!mesh)
-	{
-		return;
-	}
-
-	if (surfaceId < 0 || surfaceId >= MAX_DXR_SURFACES)
+	trDXRSurface_t* surf = mesh ? mesh->Surface(surfaceId) : nullptr;
+	if (!surf)
 	{
 		return;
 	}
@@ -1031,8 +1016,6 @@ void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 
 	const int vertexCount = endVertex - startVertex;
 	const int indexCount = endIndex - startIndex;
-
-	trDXRSurface_t* surf = &mesh->dxrSurfaces[surfaceId];
 
 	// Deduplicate per surface, not per brush model. The previous whole-mesh
 	// shortcut dropped every surface after the first one and removed thin
@@ -1090,7 +1073,8 @@ void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 
 }
 
-static void RB_UpdateDrawSurfDXR(const drawSurf_t& draw, const orientationr_t& entityMatrix, int startVertex, int startIndex)
+static void RB_UpdateDrawSurfDXR(const drawSurf_t& draw, const orientationr_t& entityMatrix,
+	int startVertex, int startIndex, unsigned startBatch)
 {
 	if (!draw.dxrMesh)
 		return;
@@ -1098,6 +1082,9 @@ static void RB_UpdateDrawSurfDXR(const drawSurf_t& draw, const orientationr_t& e
 	// The raster pose also depends on interpolation, torso pose and LOD.
 	const surfaceType_t type = draw.surface->surfaceType;
 	const bool animated = type == SF_MD3 || type == SF_MDC || type == SF_MDS || type == SF_MDR;
+	// Single-batch surfaces start at zero if their overflow check flushed the batch.
+	if (tess.batchSerial != startBatch && (animated || type == SF_FACE || type == SF_TRIANGLES))
+		startVertex = startIndex = 0;
 	RB_UpdateDXRMesh(draw.dxrMesh, backEnd.currentEntity->e.frame, draw.dxrSurfaceId,
 		startVertex, tess.numVertexes, startIndex, tess.numIndexes, animated);
 	RB_UpdateDXRInstance(draw.dxrMesh, draw.dxrSurfaceId, 0, entityMatrix.modelMatrix);
@@ -1110,13 +1097,13 @@ RB_UpdateDrawSurfFlags
 */
 void RB_UpdateDrawSurfFlags(drawSurf_t* surf, shader_t *shader)
 {
-	// The base flag is the geometry flag. 
-	glGeometryFlagf(surf->geoFlag);
-
-	// Now check to see if we will override it.
-	if (shader->stages[0] != NULL && shader->stages[0]->bundle != NULL && shader->stages[0]->bundle[0].light > 0) {
-		glGeometryFlagf(GEOMETRY_FLAG_UNLIT);
-	}
+	GeometryFlag_t flag = surf->geoFlag;
+	if (shader->stages[0] && shader->stages[0]->bundle[0].light > 0)
+		flag = GEOMETRY_FLAG_UNLIT;
+	else if (flag == GEOMETRY_FLAG_NONE && r_dxrMetalSpecular && r_dxrMetalSpecular->integer &&
+		(shader->surfaceFlags & SURF_METAL))
+		flag = GEOMETRY_FLAG_METAL;
+	glGeometryFlagf(flag);
 }
 
 void QD3D12_P01Fallback(const char* reason);
@@ -1332,6 +1319,8 @@ static void RB_RunRaytracedLightingPass(void)
 		glRaytracingLightingSetCameraFill(RB_MakeDXRFill(r_dxrFallbackLight->integer == 2));
 	const bool localLightSelection = r_dxrLocalLightSelection && r_dxrLocalLightSelection->integer;
 	glRaytracingLightingSetLocalLightSelection(localLightSelection);
+	const float sceneLightGain = r_dxrSceneLightGain ? r_dxrSceneLightGain->value : 1.0f;
+	glRaytracingLightingSetSceneLightGain(sceneLightGain);
 
 	if (r_dxrDebug && r_dxrDebug->integer)
 	{
@@ -1389,9 +1378,11 @@ static void RB_RunRaytracedLightingPass(void)
 			scene.viewaxis[0][0], scene.viewaxis[0][1], scene.viewaxis[0][2],
 			scene.viewaxis[2][0], scene.viewaxis[2][1], scene.viewaxis[2][2], scene.fov_x, scene.fov_y);
 		const auto ambient = RB_MakeDXRFill(true);
-		const glP02LightCapture_t capture = localLightSelection
+		glP02LightCapture_t capture = localLightSelection
 			? glP02LightCapture_t{{{"prefix", ambient, false}, {"local", ambient, true}}}
 			: glP02LightCapture_t{{{"point", RB_MakeDXRFill(false), false}, {"ambient", ambient, false}}};
+		if (localLightSelection && sceneLightGain > 1.0f)
+			capture = {{{"local", ambient, true}, {"boosted", ambient, true, sceneLightGain}}};
 		glLightScene(&capture);
 	}
 	else
@@ -1513,10 +1504,11 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			// fast path, same as previous sort
 			oldNumVerts = tess.numVertexes;
 			oldNumIndex = tess.numIndexes;
+			const unsigned startBatch = tess.batchSerial;
 
 			rb_surfaceTable[ drawSurf->surface->surfaceType ]( drawSurf->surface );
 		
-			RB_UpdateDrawSurfDXR(*drawSurf, entityMatrix, oldNumVerts, oldNumIndex);
+			RB_UpdateDrawSurfDXR(*drawSurf, entityMatrix, oldNumVerts, oldNumIndex, startBatch);
 /*
 			// RF, convert the newly created vertexes into dust particles, and overwrite
 			if (backEnd.currentEntity->e.reFlags & REFLAG_ZOMBIEFX) {
@@ -1633,11 +1625,12 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		// vertex positions and normals, and convert them into dust particles
 		oldNumVerts = tess.numVertexes;
 		oldNumIndex = tess.numIndexes;
+		const unsigned startBatch = tess.batchSerial;
 
 		// add the triangles for this surface
 		rb_surfaceTable[ drawSurf->surface->surfaceType]( drawSurf->surface );
 
-		RB_UpdateDrawSurfDXR(*drawSurf, entityMatrix, oldNumVerts, oldNumIndex);
+		RB_UpdateDrawSurfDXR(*drawSurf, entityMatrix, oldNumVerts, oldNumIndex, startBatch);
 
 		// RF, convert the newly created vertexes into dust particles, and overwrite
 		if ( backEnd.currentEntity->e.reFlags & REFLAG_ZOMBIEFX ) {

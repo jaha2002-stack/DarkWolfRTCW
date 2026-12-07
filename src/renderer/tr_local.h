@@ -61,9 +61,8 @@ long myftol( float f );
 #define MAX_STATES_PER_SHADER 32
 #define MAX_STATE_NAME 32
 
-#define MAX_DXR_SURFACES 32
+#define MAX_DXR_SURFACES 32 // Inline cache. Larger brush models allocate the rest in the map hunk.
 
-// can't be increased without changing bit packing for drawsurfs
 struct trDXRSurface_t {
 	glRaytracingInstanceHandle_t dxrInstanceHandle;
 	glRaytracingMeshHandle_t dxrMeshHandle;
@@ -74,6 +73,18 @@ struct trDXRMesh_t {
 	int cachedFrame = -1;
 	int currentFrame = 0;
 	trDXRSurface_t dxrSurfaces[MAX_DXR_SURFACES];
+	trDXRSurface_t* extraBrushSurfaces = nullptr;
+	int extraBrushSurfaceCount = 0;
+
+	trDXRSurface_t* Surface(int index)
+	{
+		if (index < 0)
+			return nullptr;
+		if (index < MAX_DXR_SURFACES)
+			return &dxrSurfaces[index];
+		const int extraIndex = index - MAX_DXR_SURFACES;
+		return extraIndex < extraBrushSurfaceCount ? &extraBrushSurfaces[extraIndex] : nullptr;
+	}
 };
 
 // a trRefEntity_t has all the information passed in by
@@ -1194,6 +1205,8 @@ extern cvar_t   *r_dxrGIStrength;
 extern cvar_t   *r_dxrGISamples;
 extern cvar_t   *r_dxrGIMaxDistance;
 extern cvar_t   *r_dxrSpecular;
+extern cvar_t   *r_dxrMetalSpecular;
+extern cvar_t   *r_dxrSceneLightGain;
 extern cvar_t   *r_dxrSpecularStrength;
 extern cvar_t   *r_dxrSpecularPower;
 extern cvar_t   *r_dxrDenoiser;
@@ -1572,6 +1585,7 @@ typedef struct shaderCommands_s
 
 	int numIndexes;
 	int numVertexes;
+	unsigned batchSerial;
 
 	qboolean ATI_tess;
 
