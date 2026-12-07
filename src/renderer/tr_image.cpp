@@ -604,6 +604,133 @@ Upload32
 
 ===============
 */
+// Audited stock GE128 single-stage cutout resources (alpha.shader).
+// Explicit opt-in: do not override arbitrary nomipmaps or blended effects.
+static bool R_P02ACutoutCandidate(const char* name)
+{
+	static const char* const names[] = {
+		"textures/alpha/barb_wire.tga",
+		"textures/alpha/bars_m01.tga",
+		"textures/alpha/fence_c01.tga",
+		"textures/alpha/fence_c02.tga",
+		"textures/alpha/fence_c03.tga",
+		"textures/alpha/fence_c04.tga",
+		"textures/alpha/fence_c05.tga",
+		"textures/alpha/fence_c06.tga",
+		"textures/alpha/fence_c07.tga",
+		"textures/alpha/fence_c08.tga",
+		"textures/alpha/fence_c09.tga",
+		"textures/alpha/fence_c10.tga",
+		"textures/alpha/fence_c10_light.tga",
+		"textures/alpha/fence_c10a.tga",
+		"textures/alpha/fence_c10b.tga",
+		"textures/alpha/fence_c11.tga",
+		"textures/alpha/fence_c11b.tga",
+		"textures/alpha/fence_c12.tga",
+		"textures/alpha/fence_c12a.tga",
+		"textures/alpha/fence_c13.tga",
+		"textures/alpha/fence_c14.tga",
+		"textures/alpha/fence_c15.tga",
+		"textures/alpha/fence_m01.tga",
+		"textures/alpha/fence_m01b.tga",
+		"textures/alpha/fence_m01b_snow.tga",
+		"textures/alpha/fence_m02.tga",
+		"textures/alpha/fence_m03.tga",
+		"textures/alpha/fence_m04.tga",
+		"textures/alpha/fence_m04a.tga",
+		"textures/alpha/fence_m05.tga",
+		"textures/alpha/fence_m06.tga",
+		"textures/alpha/fence_m06b.tga",
+		"textures/alpha/mesh_c01.tga",
+		"textures/alpha/mesh_c02.tga",
+		"textures/alpha/mesh_c03.tga",
+		"textures/alpha/truss_m01.tga",
+		"textures/alpha/truss_m02.tga",
+		"textures/alpha/truss_m03.tga",
+		"textures/alpha/truss_m04.tga",
+		"textures/alpha/truss_m05.tga",
+		"textures/alpha/truss_m05_snow.tga",
+		"textures/alpha/truss_m06.tga",
+		"textures/alpha/truss_m06a.tga",
+		"textures/alpha/truss_m06r.tga",
+		"textures/alpha/truss_m07.tga",
+		"textures/assault/atruss_m06a.tga",
+		"textures/snow/s_bars_m01.tga",
+		"textures/snow/s_fence_c07.tga",
+		"textures/snow/s_fence_c08.tga",
+		"textures/tree/branch1.tga",
+		"textures/tree/branch3.tga",
+		"textures/tree/branch3a.tga",
+		"textures/tree/branch3b.tga",
+		"textures/tree/branch_pine1.tga",
+		"textures/tree/branch_pine2.tga",
+		"textures/tree/branch_pine5.tga",
+		"textures/tree/branch_pine5a.tga",
+		"textures/tree/branch_pine6.tga",
+		"textures/tree/pine_m01.tga",
+		"textures/tree/tree_m05.tga",
+		"textures/tree/tree_m06.tga",
+		"textures/tree/tree_m07_lod.tga",
+		"textures/tree/tree_m08.tga",
+		"textures/tree/tree_m08_lod.tga",
+		"textures/tree/tree_m08snow.tga",
+		"textures/tree/tree_m09.tga",
+	};
+	for (unsigned i = 0; i < sizeof(names)/sizeof(names[0]); ++i)
+		if (!Q_stricmp(name, names[i])) return true;
+	return false;
+}
+
+// POT RGBA, in-place box reduction. Weight RGB by opacity to avoid dark
+// fringes from invisible texels. Keep unscaled alpha for the next reduction.
+static void R_P02ACutoutMip(byte* data, int w, int h)
+{
+	const int ow = w > 1 ? w / 2 : 1, oh = h > 1 ? h / 2 : 1;
+	const int nx = w > 1 ? 2 : 1, ny = h > 1 ? 2 : 1;
+	for (int y = 0; y < oh; ++y)
+		for (int x = 0; x < ow; ++x)
+		{
+			unsigned a = 0, rgb[3] = {};
+			for (int j = 0; j < ny; ++j)
+				for (int i = 0; i < nx; ++i)
+				{
+					const byte* p = data + 4 * ((y * ny + j) * w + x * nx + i);
+					a += p[3];
+					for (int c = 0; c < 3; ++c) rgb[c] += p[c] * p[3];
+				}
+			byte* out = data + 4 * (y * ow + x);
+			for (int c = 0; c < 3; ++c) out[c] = a ? (byte)((rgb[c] + a/2) / a) : 0;
+			out[3] = (byte)((a + nx*ny/2) / (nx*ny));
+		}
+}
+
+// Approximate original GE128 coverage with bounded alpha scaling.
+// Operates on an upload copy, never feeds corrected alpha into later mips.
+static void R_P02ACorrectCutoutCoverage(byte* dst, const byte* src, int count, double target)
+{
+	unsigned hist[256] = {};
+	for (int i = 0; i < count; ++i) ++hist[src[4*i+3]];
+	int best = 8;
+	double bestError = 2.0;
+	for (int scale = 4; scale <= 16; ++scale)
+	{
+		unsigned covered = 0;
+		for (int a = 0; a < 256; ++a)
+			if ((a * scale + 4) / 8 >= 128) covered += hist[a];
+		double error = (double)covered / count - target;
+		if (error < 0) error = -error;
+		const int dist = scale > 8 ? scale - 8 : 8 - scale;
+		const int bestDist = best > 8 ? best - 8 : 8 - best;
+		if (error < bestError || (error == bestError && dist < bestDist)) { best = scale; bestError = error; }
+	}
+	memcpy(dst, src, count * 4);
+	for (int i = 0; i < count; ++i)
+	{
+		int a = (src[4*i+3] * best + 4) / 8;
+		dst[4*i+3] = (byte)(a > 255 ? 255 : a);
+	}
+}
+
 static void Upload32(   unsigned *data,
 						int width, int height,
 						qboolean mipmap,
@@ -612,7 +739,7 @@ static void Upload32(   unsigned *data,
 						qboolean lightMap,
 						int *format,
 						int *pUploadWidth, int *pUploadHeight,
-						qboolean noCompress ) {
+						qboolean noCompress, bool cutoutMips ) {
 	int samples;
 	int scaled_width, scaled_height;
 	unsigned    *scaledBuffer = NULL;
@@ -797,11 +924,18 @@ static void Upload32(   unsigned *data,
 
 	if ( mipmap ) {
 		int miplevel;
+		double cutoutCoverage = 0.0;
+		if (cutoutMips) {
+			int covered = 0, count = scaled_width * scaled_height;
+			for (int p = 0; p < count; ++p) if (((byte*)scaledBuffer)[4*p+3] >= 128) ++covered;
+			cutoutCoverage = (double)covered / count;
+		}
 
 		miplevel = 0;
 		while ( scaled_width > 1 || scaled_height > 1 )
 		{
-			R_MipMap( (byte *)scaledBuffer, scaled_width, scaled_height );
+			if (cutoutMips) R_P02ACutoutMip((byte*)scaledBuffer, scaled_width, scaled_height);
+			else R_MipMap( (byte *)scaledBuffer, scaled_width, scaled_height );
 			scaled_width >>= 1;
 			scaled_height >>= 1;
 			if ( scaled_width < 1 ) {
@@ -818,9 +952,15 @@ static void Upload32(   unsigned *data,
 
 			// V2.1: opt in only opaque, non-lightmap world/model texture chains.
 			// Keep legacy alpha-tested, translucent and lightmap sampling unchanged.
-			if ( r_dxrTextureMips && r_dxrTextureMips->integer && samples == 3 && !lightMap &&
+			if ( r_dxrTextureMips && r_dxrTextureMips->integer && (samples == 3 || cutoutMips) && !lightMap &&
 				 *pUploadWidth <= 4096 && *pUploadHeight <= 4096 ) {
-				glTexImage2D( GL_TEXTURE_2D, miplevel, internalFormat, scaled_width, scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaledBuffer );
+				if (cutoutMips) {
+					const int count = scaled_width * scaled_height;
+					byte* copy = (byte*)ri.Hunk_AllocateTempMemory(count * 4);
+					R_P02ACorrectCutoutCoverage(copy, (byte*)scaledBuffer, count, cutoutCoverage);
+					glTexImage2D(GL_TEXTURE_2D, miplevel, internalFormat, scaled_width, scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, copy);
+					ri.Hunk_FreeTempMemory(copy);
+				} else glTexImage2D( GL_TEXTURE_2D, miplevel, internalFormat, scaled_width, scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaledBuffer );
 			}
 		}
 	}
@@ -914,6 +1054,21 @@ image_t *R_CreateImageExt( const char *name, const byte *pic, int width, int hei
 			if ( pic[p * 4 + 3] != 255 ) { mipmap = qfalse; break; }
 		}
 	}
+	// Only audited alpha-tested assets with a real mix of covered/uncovered texels.
+	// Do not activate on resized, non-POT, lightmap, or opaque assets.
+	bool cutoutMips = false;
+	if (r_dxrCutoutMips && r_dxrCutoutMips->integer && r_dxrTextureMips && r_dxrTextureMips->integer &&
+		!isLightmap && width > 0 && height > 0 && width <= 4096 && height <= 4096 &&
+		width <= glConfig.maxTextureSize && height <= glConfig.maxTextureSize &&
+		!(width & (width-1)) && !(height & (height-1)) &&
+		!r_picmip->integer && !r_picmip2->integer && !r_lowMemTextureSize->integer &&
+		R_P02ACutoutCandidate(name)) {
+		bool covered = false, uncovered = false;
+		for (int p = 0; p < width*height && !(covered && uncovered); ++p)
+			if (pic[4*p+3] >= 128) covered = true; else uncovered = true;
+		cutoutMips = covered && uncovered;
+		if (cutoutMips) mipmap = qtrue;
+	}
 	image->mipmap = mipmap;
 	image->allowPicmip = allowPicmip;
 
@@ -945,11 +1100,12 @@ image_t *R_CreateImageExt( const char *name, const byte *pic, int width, int hei
 			  &image->internalFormat,
 			  &image->uploadWidth,
 			  &image->uploadHeight,
-			  noCompress );
+			  noCompress, cutoutMips );
 	if ( r_dxrTextureAudit && r_dxrTextureAudit->integer ) {
 		ri.Printf( PRINT_ALL, "P02A_TEXTURE_SOURCE id=%u name=%s source=%dx%d upload=%dx%d requested=%d enabled=%d lightmap=%d\n",
 			(unsigned)image->texnum, image->imgName, image->width, image->height,
 			image->uploadWidth, image->uploadHeight, (int)requestedMip, (int)image->mipmap, (int)isLightmap );
+		if (cutoutMips) ri.Printf(PRINT_ALL, "P02A_CUTOUT_MIPS id=%u name=%s size=%dx%d\n", (unsigned)image->texnum, image->imgName, image->uploadWidth, image->uploadHeight);
 		ri.Printf( PRINT_ALL, "P02A_TEXTURE_FORMAT id=%u internal=0x%x compressionMode=%d textureBits=%d maxSize=%d picmip=%d picmip2=%d lowMem=%d\n",
 			(unsigned)image->texnum, (unsigned)image->internalFormat, (int)glConfig.textureCompression,
 			r_texturebits->integer, glConfig.maxTextureSize, r_picmip->integer, r_picmip2->integer, r_lowMemTextureSize->integer );

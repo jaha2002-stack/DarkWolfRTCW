@@ -1340,6 +1340,7 @@ extern cvar_t  *r_dxrTextureUVMode;
 extern cvar_t  *r_dxrTextureLODMode;
 extern cvar_t  *r_dxrTextureAudit;
 extern cvar_t  *r_dxrRestoreRequestedMips;
+extern cvar_t  *r_dxrCutoutMips;
 
 extern cvar_t  *r_showImages;
 extern cvar_t  *r_debugSort;
