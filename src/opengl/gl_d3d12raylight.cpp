@@ -2552,6 +2552,11 @@ void RayGen()
         else if (materialClass == 6u) c = float3(0.12, 0.72, 0.25);
         else if (materialClass == 7u) c = float3(1.0, 0.55, 0.12);
         else if (materialClass == 8u) c = float3(0.10, 1.0, 1.0);
+        else if (materialClass == 9u) c = float3(0.80, 0.95, 1.0); // snow
+        else if (materialClass == 10u) c = float3(0.05, 0.36, 0.08); // foliage
+        else if (materialClass == 11u) c = float3(0.05, 0.65, 0.60); // glass
+        else if (materialClass == 12u) c = float3(0.45, 0.70, 0.85); // snowy masonry
+        else if (materialClass == 13u) c = float3(0.34, 0.18, 0.06); // bark
         gOutputTex[pixel] = float4(c, albedoSample.a);
         return;
     }
@@ -2658,15 +2663,15 @@ void RayGen()
             if (light.type == GL_RAYTRACING_LIGHT_TYPE_POINT)
             {
                 float3 L = toCenter / max(dist, 1e-5);
-                float atten = saturate((radius - dist) / radius);
+)DXRHLSL",
+R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
                 atten *= atten;
                 float ndl = saturate((dot(N, L) + 0.35) / 1.35);
                 float shadow = 1.0;
                 // An eye-mounted emitter can be inside the local player's head.
                 // Other lights still trace the player's world-model shadow.
                 uint mask = (i == gCameraFillIndex) ? 0x7Fu : 0xFFu;
-)DXRHLSL",
-R"DXRHLSL(                if (ndl > 0.0001 && atten > 0.0)
+                if (ndl > 0.0001 && atten > 0.0)
                     shadow = PointLightShadow(worldPos, N, light, toCenter, dist, pixel, mask, pointLightBlockers);
                 debugShadow = min(debugShadow, shadow);
                 float pointWeight = intensity * atten * ndl;

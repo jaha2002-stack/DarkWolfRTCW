@@ -10,7 +10,7 @@ $output = Join-Path $root 'p02-results'
 $exe = if (Test-Path -LiteralPath (Join-Path $root 'WolfSP_d.exe')) { 'WolfSP_d.exe' } else { 'WolfSP.exe' }
 $validation = $exe -eq 'WolfSP_d.exe'
 Write-Host 'Normal mode keeps AF16, detail LOD -0.25, independent lighting mode 3, universal clean UV and accepted cutout mips.'
-Write-Host 'V2.7: F1 normal (default), F2 actual packed material class colors, F3 existing albedo view. No restart. Screenshot snow, stone, metal, wood and start room in normal and class view; return logs. No classification or normal shading change.'
+Write-Host 'V2.7.1: F1 normal (default), F2 expanded packed material classes, F3 albedo. No restart. Screenshot snow, stone, trees, glass and metal. Existing known assignments and all normal shading coefficients preserved.'
 Write-Host 'If you see an artifact, press F12, toggle DXR with F4, and press F12 again from the same view. Restore DXR with F4.'
 Write-Host 'With DXR on, make a few quick turns near a torch or door.'
 Write-Host 'F8 saves, F9 reloads, F5 restarts the renderer, F10 switches full-screen mode.'
@@ -18,7 +18,7 @@ Write-Host 'F6 loads escape2, F7 returns to escape1. Repeat the map change and c
 Write-Host 'Release: play 30 to 60 minutes for T10. Quit normally to finish collecting the ZIP.'
 try {
     & (Join-Path $root 'collect-test-windows.ps1') -GameRoot $root -Executable $exe `
-        -Profile p02-stability.cfg -Label P02A-V27-MaterialAudit -OutputRoot $output -Telemetry -SoakTelemetry -HangDiagnostics -Dred -GpuValidation:$validation -TimeoutSeconds 3600
+        -Profile p02-stability.cfg -Label P02A-V271-MaterialCoverage -OutputRoot $output -Telemetry -SoakTelemetry -HangDiagnostics -Dred -GpuValidation:$validation -TimeoutSeconds 3600
 }
 catch {
     Write-Warning $_.Exception.Message

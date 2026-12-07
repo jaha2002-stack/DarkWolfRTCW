@@ -1099,7 +1099,8 @@ RB_UpdateDrawSurfFlags
 // Classification uses shader metadata and conservative asset-name hints, never RGB brightness.
 enum DXRSpecularClass {
     DXR_SPEC_UNKNOWN = 1, DXR_SPEC_STONE, DXR_SPEC_BRICK, DXR_SPEC_WOOD,
-    DXR_SPEC_METAL, DXR_SPEC_FABRIC, DXR_SPEC_LEATHER, DXR_SPEC_WEAPON
+    DXR_SPEC_METAL, DXR_SPEC_FABRIC, DXR_SPEC_LEATHER, DXR_SPEC_WEAPON,
+    DXR_SPEC_SNOW, DXR_SPEC_VEGETATION, DXR_SPEC_GLASS, DXR_SPEC_SNOW_STONE, DXR_SPEC_BARK
 };
 static_assert(GEOMETRY_FLAG_NONE == 0 && GEOMETRY_FLAG_SKELETAL == 1 &&
               GEOMETRY_FLAG_UNLIT == 2 && GEOMETRY_FLAG_METAL == 3,
@@ -1154,6 +1155,36 @@ static int RB_DXRClassifySpecular(shader_t *shader)
         material = DXR_SPEC_STONE;
     else if (player)
         material = DXR_SPEC_FABRIC;
+    const int previousMaterial = material;
+    // Extend only the previously unknown dielectric family. Preserve every
+    // existing known class and its optical response. These are material labels,
+    // not PBR measurements; mixed materials stay conservative.
+    if (material == DXR_SPEC_UNKNOWN && !shader->isSky &&
+        !Q_stricmpn(name, "textures/", 9)) {
+        if (shader->surfaceFlags & SURF_GLASS)
+            material = DXR_SPEC_GLASS;
+        else if (!Q_stricmpn(name, "textures/snow/s_castle_", 23) ||
+                 !Q_stricmpn(name, "textures/snow/s_cathedrale_", 27))
+            material = DXR_SPEC_SNOW_STONE;
+        else if ((shader->surfaceFlags & SURF_SNOW) ||
+                 !Q_stricmp(name, "textures/terrain/mxterra13_2"))
+            material = DXR_SPEC_SNOW;
+        else if (!Q_stricmpn(name, "textures/tree/branch", 20) ||
+                 !Q_stricmpn(name, "textures/tree/weed_", 19))
+            material = DXR_SPEC_VEGETATION;
+        else if (!Q_stricmpn(name, "textures/tree/pine_trunk_", 25))
+            material = DXR_SPEC_BARK;
+        else if ((!Q_stricmpn(name, "textures/castle_wall/castle_", 28) && !strstr(leaf, "grid")) ||
+                 !Q_stricmpn(name, "textures/cathedrale_wall/", 25) ||
+                 !Q_stricmpn(name, "textures/broken_castle/wall_", 28) ||
+                 !Q_stricmpn(name, "textures/rock/roc_", 18) ||
+                 (!Q_stricmpn(name, "textures/crypt/crypt_", 21) &&
+                  (strstr(leaf,"wall_") || strstr(leaf,"arch_") || strstr(leaf,"ceiling_") ||
+                   strstr(leaf,"column_") || strstr(leaf,"floor_") || strstr(leaf,"pillar_") ||
+                   strstr(leaf,"curvestep_"))) ||
+                 strstr(leaf, "concrete"))
+            material = DXR_SPEC_STONE;
+    }
     shader->dxrSpecularClass = material;
     // Once per cached shader classification, reuse the existing audit switch.
     // Surface flags include legacy gameplay/footstep hints, not measured optical properties.
@@ -1161,8 +1192,8 @@ static int RB_DXRClassifySpecular(shader_t *shader)
         const shaderStage_t* stage = shader->stages[0];
         const image_t* image0 = stage ? stage->bundle[0].image[0] : NULL;
         const image_t* image1 = stage ? stage->bundle[1].image[0] : NULL;
-        ri.Printf(PRINT_ALL, "P02A_MATERIAL_CLASS shader=%s class=%d flags=0x%x metal=%d wood=%d snow=%d grass=%d glass=%d carpet=%d sky=%d explicit=%d tex0=%s tex1=%s\n",
-            shader->name, material, (unsigned)shader->surfaceFlags,
+        ri.Printf(PRINT_ALL, "P02A_MATERIAL_CLASS shader=%s class=%d oldClass=%d flags=0x%x metal=%d wood=%d snow=%d grass=%d glass=%d carpet=%d sky=%d explicit=%d tex0=%s tex1=%s\n",
+            shader->name, material, previousMaterial, (unsigned)shader->surfaceFlags,
             !!(shader->surfaceFlags & SURF_METAL), !!(shader->surfaceFlags & SURF_WOOD),
             !!(shader->surfaceFlags & SURF_SNOW), !!(shader->surfaceFlags & SURF_GRASS),
             !!(shader->surfaceFlags & SURF_GLASS), !!(shader->surfaceFlags & SURF_CARPET),
