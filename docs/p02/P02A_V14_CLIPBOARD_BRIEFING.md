@@ -1,0 +1,5 @@
+# P02A V1.4 — Console Clipboard & Briefing Display Fix
+Parent: Clean Visual Baseline Run 47781407228, bfa5e2cafa516c72797b1801b6cf0283a832b661; accepted source mode F2 from 47779274497. No lighting, renderer, G-buffer, shader, startup CFG or texture residency changes. 
+Clipboard: Windows Sys_GetClipboardData allocates Z_Malloc, Field_Paste incorrectly used CRT free. Use Z_Free, bound first-line clipboard reads by GlobalSize and MAX_EDIT_LINE, ignore keyboard control bytes in pasted text to prevent recursive paste/clearing. Test Ctrl+V and Shift+Insert, repeated short/long/empty/multiline clipboard, edit field cursor and backspace; no command executes until Enter. 
+Briefing: RE_EndRegistration invokes RB_ShowImages for residency; UI 4:3 leaves widescreen margins. Add opaque physical-pixel backdrop before visible briefing menu paints, retain residency drawing and all original UI scaling. Test loading escape1/escape2, fullscreen/windowed, 4:3/16:9 and normal in-game menus. 
+Hardware acceptance pending. No promotion until owner confirms. RT shadows OFF, accepted fixed-offset mode unchanged, approximately 75 FPS target; test full visual regression and performance.

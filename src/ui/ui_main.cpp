@@ -658,6 +658,18 @@ void _UI_Refresh( int realtime ) {
 	UI_UpdateCvars();
 
 	if ( Menu_Count() > 0 ) {
+		// Registration can leave the texture residency grid in the framebuffer.
+		// A 4:3 briefing does not cover widescreen side bars. Draw an opaque
+		// backdrop in physical pixels before painting the visible briefing.
+		menuDef_t *briefing = Menus_FindByName( "briefing" );
+		if ( briefing && ( briefing->window.flags & WINDOW_VISIBLE ) &&
+			_UI_GetActiveMenu() == UIMENU_BRIEFING ) {
+			const vec4_t black = { 0.0f, 0.0f, 0.0f, 1.0f };
+			sys->R_SetColor( black );
+			sys->R_DrawStretchPic( 0, 0, uiInfo.uiDC.glconfig.vidWidth,
+				uiInfo.uiDC.glconfig.vidHeight, 0, 0, 0, 0, uiInfo.uiDC.whiteShader );
+			sys->R_SetColor( NULL );
+		}
 		// paint all the menus
 		Menu_PaintAll();
 		// refresh server browser list

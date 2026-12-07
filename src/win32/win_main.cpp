@@ -552,11 +552,19 @@ char *Sys_GetClipboardData( void ) {
 
 		if ( ( hClipboardData = GetClipboardData( CF_TEXT ) ) != 0 ) {
 			if ( ( cliptext = (char *)GlobalLock( hClipboardData ) ) != 0 ) {
-				data = (char*)Z_Malloc( GlobalSize( hClipboardData ) + 1 );
-				Q_strncpyz( data, cliptext, GlobalSize( hClipboardData ) );
+				// The clipboard block may not contain a terminator. Read only
+				// the first line and at most one console field, never past GlobalSize.
+				const SIZE_T size = GlobalSize( hClipboardData );
+				SIZE_T len = 0;
+				while ( len < size && len < MAX_EDIT_LINE - 1 &&
+					cliptext[len] && cliptext[len] != '\n' &&
+					cliptext[len] != '\r' && cliptext[len] != '\b' ) {
+					++len;
+				}
+				data = (char*)Z_Malloc( (int)len + 1 );
+				memcpy( data, cliptext, len );
+				data[len] = '\0';
 				GlobalUnlock( hClipboardData );
-
-				strtok( data, "\n\r\b" );
 			}
 		}
 		CloseClipboard();
