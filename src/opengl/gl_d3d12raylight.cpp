@@ -2540,6 +2540,21 @@ void RayGen()
     uint packedFlags = (uint)max(0.0, floor(positionSample.w + 0.5));
     uint geoFlag = packedFlags & 3u;
     uint materialClass = packedFlags >> 2u;
+    // V2.7: display the actual packed material, not a guessed texture color.
+    if (gDebugMode == 5)
+    {
+        float3 c = float3(0.65, 0.05, 0.80); // missing / unknown
+        if (geoFlag == GEOMETRY_FLAG_UNLIT) c = float3(1.0, 1.0, 1.0);
+        else if (geoFlag == GEOMETRY_FLAG_METAL || materialClass == 5u) c = float3(0.05, 0.55, 1.0);
+        else if (materialClass == 2u) c = float3(0.55, 0.55, 0.55);
+        else if (materialClass == 3u) c = float3(0.85, 0.18, 0.12);
+        else if (materialClass == 4u) c = float3(0.65, 0.36, 0.10);
+        else if (materialClass == 6u) c = float3(0.12, 0.72, 0.25);
+        else if (materialClass == 7u) c = float3(1.0, 0.55, 0.12);
+        else if (materialClass == 8u) c = float3(0.10, 1.0, 1.0);
+        gOutputTex[pixel] = float4(c, albedoSample.a);
+        return;
+    }
     bool metalSurface = geoFlag == GEOMETRY_FLAG_METAL;
     // V2.3.1: opt-in split. Preserve metallic/weapon specular while removing
     // position-dependent camera diffuse and nonmetal camera highlights.
@@ -2650,7 +2665,8 @@ void RayGen()
                 // An eye-mounted emitter can be inside the local player's head.
                 // Other lights still trace the player's world-model shadow.
                 uint mask = (i == gCameraFillIndex) ? 0x7Fu : 0xFFu;
-                if (ndl > 0.0001 && atten > 0.0)
+)DXRHLSL",
+R"DXRHLSL(                if (ndl > 0.0001 && atten > 0.0)
                     shadow = PointLightShadow(worldPos, N, light, toCenter, dist, pixel, mask, pointLightBlockers);
                 debugShadow = min(debugShadow, shadow);
                 float pointWeight = intensity * atten * ndl;
@@ -2664,8 +2680,7 @@ void RayGen()
                 }
                 else if (gDebugEffect == 8 && i == gCameraFillIndex)
                 {
-)DXRHLSL",
-R"DXRHLSL(                    pointFillEnergy = dot(max(light.color * pointWeight, 0.0), luminance);
+                    pointFillEnergy = dot(max(light.color * pointWeight, 0.0), luminance);
                     pointFillVisibility = shadow;
                 }
                 // Only the auxiliary point fill has independent specular controls.

@@ -1155,6 +1155,20 @@ static int RB_DXRClassifySpecular(shader_t *shader)
     else if (player)
         material = DXR_SPEC_FABRIC;
     shader->dxrSpecularClass = material;
+    // Once per cached shader classification, reuse the existing audit switch.
+    // Surface flags include legacy gameplay/footstep hints, not measured optical properties.
+    if (r_dxrTextureAudit && r_dxrTextureAudit->integer) {
+        const shaderStage_t* stage = shader->stages[0];
+        const image_t* image0 = stage ? stage->bundle[0].image[0] : NULL;
+        const image_t* image1 = stage ? stage->bundle[1].image[0] : NULL;
+        ri.Printf(PRINT_ALL, "P02A_MATERIAL_CLASS shader=%s class=%d flags=0x%x metal=%d wood=%d snow=%d grass=%d glass=%d carpet=%d sky=%d explicit=%d tex0=%s tex1=%s\n",
+            shader->name, material, (unsigned)shader->surfaceFlags,
+            !!(shader->surfaceFlags & SURF_METAL), !!(shader->surfaceFlags & SURF_WOOD),
+            !!(shader->surfaceFlags & SURF_SNOW), !!(shader->surfaceFlags & SURF_GRASS),
+            !!(shader->surfaceFlags & SURF_GLASS), !!(shader->surfaceFlags & SURF_CARPET),
+            (int)shader->isSky, (int)shader->explicitlyDefined,
+            image0 ? image0->imgName : "-", image1 ? image1->imgName : "-");
+    }
     return material;
 }
 
