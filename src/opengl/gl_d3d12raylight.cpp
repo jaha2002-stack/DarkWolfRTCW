@@ -2534,7 +2534,9 @@ void RayGen()
     float3 worldPos = positionSample.xyz;
     float3 N = normalize(gNormalTex.Load(int3(pixel, 0)).xyz);
     float3 V = normalize(gCameraPos.xyz - worldPos);
-    float geoFlag = positionSample.w;
+    uint packedFlags = (uint)max(0.0, floor(positionSample.w + 0.5));
+    uint geoFlag = packedFlags & 3u;
+    uint materialClass = packedFlags >> 2u;
     bool metalSurface = geoFlag == GEOMETRY_FLAG_METAL;
 
     float cavity = ComputeCavity(pixel, worldPos, N);
@@ -2630,6 +2632,26 @@ void RayGen()
                 bool cameraFill = (i == gCameraFillIndex);
                 float cameraScale = cameraFill ? gCameraSpecular.x : 1.0;
                 float cameraPower = cameraFill ? gCameraSpecular.y : 0.0;
+                if (cameraFill && gCameraSpecular.z > 0.5)
+                {
+                    // CPU material classes 1..8. Unknowns are conservative; skeletal bits remain independent.
+                    float strength = 0.15;
+                    float power = 12.0;
+                    switch (materialClass)
+                    {
+                        case 3u: strength = 0.20; power = 16.0; break; // brick
+                        case 4u: strength = 0.35; power = 24.0; break; // wood
+                        case 5u: case 8u: strength = 1.0; power = 48.0; break; // metal / weapon
+                        case 6u: strength = 0.20; power = 16.0; break; // fabric
+                        case 7u: strength = 0.50; power = 32.0; break; // leather
+                        default:
+                            if (geoFlag == GEOMETRY_FLAG_SKELETAL) { strength = 0.20; power = 16.0; }
+                            break;
+                    }
+                    if (geoFlag == GEOMETRY_FLAG_METAL) { strength = 1.0; power = 48.0; }
+                    cameraScale *= strength;
+                    cameraPower = power;
+                }
                 if (cameraScale > 0.0)
                     specularAccum += ComputeSpecular(N, V, L, light.color, intensity * sceneGain, atten, shadow, baseAlbedo, metalSurface, cameraPower) * cameraScale;
             }
@@ -3707,10 +3729,11 @@ void glRaytracingLightingSetSceneLightGain(float gain)
 	g_glRaytracingLighting.constants.sceneLightGain = glRaytracingClamp(gain, 1.0f, 4.0f);
 }
 
-void glRaytracingLightingSetCameraSpecular(float strength, float power)
+void glRaytracingLightingSetCameraSpecular(float strength, float power, bool materialAware)
 {
 	g_glRaytracingLighting.constants.cameraSpecular[0] = glRaytracingClamp(strength, 0.0f, 1.0f);
 	g_glRaytracingLighting.constants.cameraSpecular[1] = power > 0.0f ? glRaytracingClamp(power, 2.0f, 256.0f) : 0.0f;
+	g_glRaytracingLighting.constants.cameraSpecular[2] = materialAware ? 1.0f : 0.0f;
 }
 
 void glRaytracingLightingSetDebugMode(uint32_t mode)

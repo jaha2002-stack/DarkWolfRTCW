@@ -1095,6 +1095,69 @@ static void RB_UpdateDrawSurfDXR(const drawSurf_t& draw, const orientationr_t& e
 RB_UpdateDrawSurfFlags
 ==================
 */
+// Material class is independent from the low two geometry bits in FP32 position.w.
+// Classification uses shader metadata and conservative asset-name hints, never RGB brightness.
+enum DXRSpecularClass {
+    DXR_SPEC_UNKNOWN = 1, DXR_SPEC_STONE, DXR_SPEC_BRICK, DXR_SPEC_WOOD,
+    DXR_SPEC_METAL, DXR_SPEC_FABRIC, DXR_SPEC_LEATHER, DXR_SPEC_WEAPON
+};
+static_assert(GEOMETRY_FLAG_NONE == 0 && GEOMETRY_FLAG_SKELETAL == 1 &&
+              GEOMETRY_FLAG_UNLIT == 2 && GEOMETRY_FLAG_METAL == 3,
+              "Geometry bits must stay independent of material class");
+
+static int RB_DXRClassifySpecular(shader_t *shader)
+{
+    if (shader->dxrSpecularClass)
+        return shader->dxrSpecularClass;
+    char name[MAX_QPATH];
+    Q_strncpyz(name, shader->name, sizeof(name));
+    for (char *p = name; *p; ++p)
+    {
+        if (*p >= 'A' && *p <= 'Z') *p = char(*p - 'A' + 'a');
+        if (*p == '\\') *p = '/';
+    }
+    const char *leaf = strrchr(name, '/');
+    leaf = leaf ? leaf + 1 : name;
+    const bool player = strstr(name, "models/players/") == name;
+    const bool weapon = strstr(name, "models/weapons2/") == name || strstr(name, "models/weapons/") == name;
+    int material = DXR_SPEC_UNKNOWN;
+    // Explicit surface metadata takes priority. Names are fallback hints, not physical measurements.
+    if (shader->surfaceFlags & SURF_METAL)
+        material = DXR_SPEC_METAL;
+    else if (shader->surfaceFlags & SURF_WOOD)
+        material = DXR_SPEC_WOOD;
+    else if (shader->surfaceFlags & SURF_CARPET)
+        material = DXR_SPEC_FABRIC;
+    else if (strstr(leaf, "leather") || strstr(leaf, "glove") ||
+             (weapon && strstr(leaf, "hand")))
+        material = DXR_SPEC_LEATHER;
+    else if (strstr(leaf, "cloth") || strstr(leaf, "fabric") || strstr(leaf, "flag") ||
+             strstr(leaf, "carpet") || strstr(leaf, "uniform") ||
+             (weapon && (strstr(leaf, "arm") || strstr(leaf, "legs"))))
+        material = DXR_SPEC_FABRIC;
+    else if (strstr(leaf, "wood") || strstr(leaf, "plank") || strstr(leaf, "timber"))
+        material = DXR_SPEC_WOOD;
+    else if (!player && (strstr(leaf, "metal") || strstr(leaf, "mdoor") ||
+             strstr(leaf, "chain") || strstr(leaf, "grate") || strstr(leaf, "grille") ||
+             strstr(leaf, "cage") || strstr(leaf, "iron") || strstr(leaf, "steel") ||
+             strstr(leaf, "bars") || strstr(leaf, "spipe")))
+        material = DXR_SPEC_METAL;
+    else if (weapon && (strstr(leaf, "knife1a") || strstr(leaf, "gun11") ||
+             strstr(leaf, "luger7") || strstr(leaf, "colt") || strstr(leaf, "silncer") ||
+             strstr(leaf, "sten1") || strstr(leaf, "mauser") || strstr(leaf, "machinegun") ||
+             strstr(leaf, "shell")))
+        material = DXR_SPEC_WEAPON;
+    else if (strstr(leaf, "brick"))
+        material = DXR_SPEC_BRICK;
+    else if (strstr(leaf, "stone") || strstr(leaf, "rock") || strstr(leaf, "plaster") ||
+             strstr(name, "textures/stone/"))
+        material = DXR_SPEC_STONE;
+    else if (player)
+        material = DXR_SPEC_FABRIC;
+    shader->dxrSpecularClass = material;
+    return material;
+}
+
 void RB_UpdateDrawSurfFlags(drawSurf_t* surf, shader_t *shader)
 {
 	GeometryFlag_t flag = surf->geoFlag;
@@ -1103,7 +1166,10 @@ void RB_UpdateDrawSurfFlags(drawSurf_t* surf, shader_t *shader)
 	else if (flag == GEOMETRY_FLAG_NONE && r_dxrMetalSpecular && r_dxrMetalSpecular->integer &&
 		(shader->surfaceFlags & SURF_METAL))
 		flag = GEOMETRY_FLAG_METAL;
-	glGeometryFlagf(flag);
+	const int geometryBits = int(flag);
+	const bool materialAware = r_dxrMaterialSpecular && r_dxrMaterialSpecular->integer != 0;
+	const int material = materialAware && flag != GEOMETRY_FLAG_UNLIT ? RB_DXRClassifySpecular(shader) : 0;
+	glGeometryFlagf(float(geometryBits + 4 * material));
 }
 
 void QD3D12_P01Fallback(const char* reason);
@@ -1322,7 +1388,8 @@ static void RB_RunRaytracedLightingPass(void)
 	const float sceneLightGain = r_dxrSceneLightGain ? r_dxrSceneLightGain->value : 1.0f;
 	glRaytracingLightingSetSceneLightGain(sceneLightGain);
 	glRaytracingLightingSetCameraSpecular(r_dxrCameraSpecular ? r_dxrCameraSpecular->value : 1.0f,
-		r_dxrCameraSpecularPower ? r_dxrCameraSpecularPower->value : 0.0f);
+		r_dxrCameraSpecularPower ? r_dxrCameraSpecularPower->value : 0.0f,
+		r_dxrMaterialSpecular && r_dxrMaterialSpecular->integer != 0);
 
 	if (r_dxrDebug && r_dxrDebug->integer)
 	{
@@ -1445,6 +1512,8 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	int i;
 	drawSurf_t      *drawSurf;
 	int oldSort;
+	int oldGeoFlag = -1;
+	const bool materialAware = r_dxrMaterialSpecular && r_dxrMaterialSpecular->integer != 0;
 	float originalTime;
 	int oldNumVerts, oldNumIndex;
 //GR - tessellation flag
@@ -1502,7 +1571,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		if (drawSurf->dxrShadowOnly)
 			continue;
 
-		if ( drawSurf->sort == oldSort ) {
+		if ( drawSurf->sort == oldSort && (!materialAware || int(drawSurf->geoFlag) == oldGeoFlag) ) {
 			// fast path, same as previous sort
 			oldNumVerts = tess.numVertexes;
 			oldNumIndex = tess.numIndexes;
@@ -1531,6 +1600,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		// a "entityMergable" shader is a shader that can have surfaces from seperate
 		// entities merged into a single batch, like smoke and blood puff sprites
 		if ( shader != oldShader || fogNum != oldFogNum || dlighted != oldDlighted
+			 || (materialAware && int(drawSurf->geoFlag) != oldGeoFlag)
 // GR - force draw on tessellation flag change
 			 || ( atiTess != oldAtiTess )
 			 || ( entityNum != oldEntityNum && !shader->entityMergable ) ) {
@@ -1552,6 +1622,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			}
 			RB_BeginSurface( shader, fogNum );
 			RB_UpdateDrawSurfFlags(drawSurf, shader);
+			oldGeoFlag = int(drawSurf->geoFlag);
 
 			oldShader = shader;
 			oldFogNum = fogNum;

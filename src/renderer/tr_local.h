@@ -406,6 +406,7 @@ typedef struct shader_s {
 	qboolean explicitlyDefined;         // found in a .shader file
 
 	int surfaceFlags;                   // if explicitlyDefined, this will have SURF_* flags
+	int dxrSpecularClass;               // cached renderer-only classification, 0 = not classified
 	int contentFlags;
 
 	qboolean entityMergable;            // merge across entites optimizable (smoke, blood)
@@ -1209,6 +1210,7 @@ extern cvar_t   *r_dxrMetalSpecular;
 extern cvar_t   *r_dxrSceneLightGain;
 extern cvar_t   *r_dxrCameraSpecular;
 extern cvar_t   *r_dxrCameraSpecularPower;
+extern cvar_t   *r_dxrMaterialSpecular;
 extern cvar_t   *r_dxrSpecularStrength;
 extern cvar_t   *r_dxrSpecularPower;
 extern cvar_t   *r_dxrDenoiser;
