@@ -1335,6 +1335,9 @@ extern cvar_t  *r_debugSurface;
 extern cvar_t  *r_simpleMipMaps;
 extern cvar_t  *r_dxrTextureMips;
 extern cvar_t  *r_dxrTextureAnisotropy;
+extern cvar_t  *r_dxrTextureUVMode;
+extern cvar_t  *r_dxrTextureAudit;
+extern cvar_t  *r_dxrRestoreRequestedMips;
 
 extern cvar_t  *r_showImages;
 extern cvar_t  *r_debugSort;

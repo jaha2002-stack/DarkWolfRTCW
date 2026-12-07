@@ -267,6 +267,9 @@ cvar_t  *r_debugSurface;
 cvar_t  *r_simpleMipMaps;
 cvar_t  *r_dxrTextureMips;
 cvar_t  *r_dxrTextureAnisotropy;
+cvar_t  *r_dxrTextureUVMode;
+cvar_t  *r_dxrTextureAudit;
+cvar_t  *r_dxrRestoreRequestedMips;
 
 cvar_t  *r_showImages;
 
@@ -1059,6 +1062,9 @@ void R_Register( void ) {
 	r_simpleMipMaps = ri.Cvar_Get( "r_simpleMipMaps", "1", CVAR_ARCHIVE | CVAR_LATCH );
 	r_dxrTextureMips = ri.Cvar_Get( "r_dxrTextureMips", "0", CVAR_LATCH );
 	r_dxrTextureAnisotropy = ri.Cvar_Get( "r_dxrTextureAnisotropy", "0", 0 );
+	r_dxrTextureUVMode = ri.Cvar_Get( "r_dxrTextureUVMode", "0", 0 );
+	r_dxrTextureAudit = ri.Cvar_Get( "r_dxrTextureAudit", "0", 0 );
+	r_dxrRestoreRequestedMips = ri.Cvar_Get( "r_dxrRestoreRequestedMips", "0", CVAR_LATCH );
 	r_vertexLight = ri.Cvar_Get( "r_vertexLight", "0", CVAR_ARCHIVE | CVAR_LATCH );
 	r_uiFullScreen = ri.Cvar_Get( "r_uifullscreen", "0", 0 );
 	r_subdivisions = ri.Cvar_Get( "r_subdivisions", "4", CVAR_ARCHIVE | CVAR_LATCH );

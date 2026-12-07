@@ -508,6 +508,7 @@ struct TextureResource
 	std::vector<uint8_t> sysmem;
 	// Original engine-supplied RGBA mip bytes, excluding level zero.
 	std::vector<std::vector<uint8_t>> mipData;
+	UINT samplingAuditMask = 0;
 
 	bool compressed = false;
 	GLenum compressedInternalFormat = 0;
@@ -681,6 +682,7 @@ struct BatchKey
 	float useTex1 = 0.0f;
 	float tex1IsLightmap = 0.0f;
 	UINT textureAnisotropy = 0;
+	UINT textureUVMode = 0;
 	float texEnvMode0 = 0.0f;
 	float texEnvMode1 = 0.0f;
 
@@ -747,6 +749,7 @@ static bool BatchKeyEquals(const BatchKey& a, const BatchKey& b)
 		a.useTex1 == b.useTex1 &&
 		a.tex1IsLightmap == b.tex1IsLightmap &&
 		a.textureAnisotropy == b.textureAnisotropy &&
+		a.textureUVMode == b.textureUVMode &&
 		a.texEnvMode0 == b.texEnvMode0 &&
 		a.texEnvMode1 == b.texEnvMode1 &&
 		a.colorWriteMask == b.colorWriteMask &&
@@ -1126,6 +1129,9 @@ struct GLState
 	GLuint boundTexture[QD3D12_MaxTextureUnits] = {};
 	GLuint activeTextureUnit = 0;
 	UINT textureAnisotropy = 0;
+	UINT textureUVMode = 0;
+	bool textureAudit = false;
+	UINT64 samplingDraws[3][2] = {};
 
 	GLenum currentPrim = 0;
 	bool inBeginEnd = false;
@@ -1755,19 +1761,22 @@ void QD3D12_AlphaTest(float alpha)
     // else GL_ALWAYS: no clipping.
 }
 
-float4 SampleBaseTexture(float2 uv)
+float4 SampleBaseTexture(float2 uv, float2 cleanUV)
 {
     // AF level is constant per batch. Explicit gradients keep the sampler
     // selection legal in dynamic control flow, with the existing UV noise
     // deliberately retained for the separate V2.4 investigation.
-    float2 dx = ddx(uv);
-    float2 dy = ddy(uv);
+    float2 gradUV = gMotionPad.y >= 0.5 ? cleanUV : uv;
+    float2 dx = ddx(gradUV);
+    float2 dy = ddy(gradUV);
     [branch] if (gMotionPad.x >= 16.0)
         return gTex0.SampleGrad(gAF16, uv, dx, dy);
     [branch] if (gMotionPad.x >= 8.0)
         return gTex0.SampleGrad(gAF8, uv, dx, dy);
     [branch] if (gMotionPad.x >= 4.0)
         return gTex0.SampleGrad(gAF4, uv, dx, dy);
+    if (gMotionPad.y >= 0.5)
+        return gTex0.SampleGrad(gSamp0, uv, dx, dy);
     return gTex0.Sample(gSamp0, uv);
 }
 
@@ -1779,20 +1788,25 @@ float4 BuildTexturedColor(VSOut i)
     float2 uv0 = i.uv0;
     float2 uv1 = i.uv1;
 
-    float n = TinyNoise(int2(i.pos.xy)) * 0.0005;
-    uv0 += float2(n, -n);
-    uv1 += float2(-n, n);
+    if (gMotionPad.y < 1.5)
+    {
+        float n = TinyNoise(int2(i.pos.xy)) * 0.0005;
+        uv0 += float2(n, -n);
+        uv1 += float2(-n, n);
+    }
 
     if (gUseTex0 > 0.5)
     {
-        float4 tex0 = SampleBaseTexture(uv0);
+        float4 tex0 = SampleBaseTexture(uv0, i.uv0);
         outColor = ApplyTexCombine(outColor, tex0, primary, gTexEnvMode0,
                                    gTexComb0RGB, gTexComb0Alpha, gTexComb0Operand, gTexEnvColor0);
     }
 
     if (gUseTex1 > 0.5)
     {
-        float4 tex1 = gTex1.Sample(gSamp1, uv1);
+        float4 tex1 = gMotionPad.y >= 0.5
+            ? gTex1.SampleGrad(gSamp1, uv1, ddx(i.uv1), ddy(i.uv1))
+            : gTex1.Sample(gSamp1, uv1);
         outColor = ApplyTexCombine(outColor, tex1, primary, gTexEnvMode1,
                                    gTexComb1RGB, gTexComb1Alpha, gTexComb1Operand, gTexEnvColor1);
     }
@@ -2372,6 +2386,9 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
 		tex0->texture && !tex0->mipData.empty() && tex0->texture->GetDesc().MipLevels > 1 &&
 		tex0->minFilter == GL_LINEAR_MIPMAP_LINEAR && tex0->magFilter == GL_LINEAR)
 		key.textureAnisotropy = g_gl.textureAnisotropy;
+	// World fixed-function draws only; leave HUD and ARB programs unchanged.
+	if (!key.useARBPrograms && g_gl.depthTest)
+		key.textureUVMode = g_gl.textureUVMode;
 	key.texEnvMode0 = MapTexEnvMode(g_gl.texEnvMode[0]);
 	key.texEnvMode1 = MapTexEnvMode(g_gl.texEnvMode[1]);
 	QD3D12_FillTexCombineKey(key, 0);
@@ -4968,6 +4985,16 @@ static void QD3D12_P01ReportWindow(const QD3D12Window& w)
 	if (now < g_gl.nextProfileReport)
 		return;
 	g_gl.nextProfileReport = now + 1000;
+	if (g_gl.textureAudit)
+	{
+		for (UINT m = 0; m < 3; ++m)
+		{
+			if (g_gl.samplingDraws[m][0] || g_gl.samplingDraws[m][1])
+				Com_Printf("P02A_AF_SUBMITTED uv=%u noAF=%llu withAF=%llu\n", m,
+					g_gl.samplingDraws[m][0], g_gl.samplingDraws[m][1]);
+			g_gl.samplingDraws[m][0] = g_gl.samplingDraws[m][1] = 0;
+		}
+	}
 
 	if (g_gl.profileAdapter)
 	{
@@ -6163,6 +6190,21 @@ static void FlushImmediate(GLenum mode, const GLVertex* src, size_t n)
 	TextureResource* tex1 = boundTextures[1];
 
 	BatchKey key = BuildCurrentBatchKey(mode, tex0, tex1, boundTextures);
+	// Once per texture/mode/AF eligibility, record actual resident resource state.
+	// This is a prepared draw, not a claim of GPU execution.
+	if (g_gl.textureAudit && g_gl.depthTest && useTex0 && tex0 && tex0 != &g_gl.whiteTexture && tex0->texture)
+	{
+		const UINT bit = 1u << (key.textureUVMode * 2u + (key.textureAnisotropy ? 1u : 0u));
+		if (!(tex0->samplingAuditMask & bit))
+		{
+			tex0->samplingAuditMask |= bit;
+			const D3D12_RESOURCE_DESC d = tex0->texture->GetDesc();
+			Com_Printf("P02A_TEXTURE_DRAW id=%u srv=%u size=%ux%u mips=%u af=%u uv=%u min=0x%x mag=0x%x blend=%u alpha=%u arb=%u\n",
+				(unsigned)g_gl.boundTexture[0], tex0->srvIndex, (unsigned)d.Width, d.Height, (unsigned)d.MipLevels,
+				key.textureAnisotropy, key.textureUVMode, (unsigned)tex0->minFilter, (unsigned)tex0->magFilter,
+				(unsigned)g_gl.blend, (unsigned)g_gl.alphaTest, (unsigned)key.useARBPrograms);
+		}
+	}
 	const size_t markerCursor = g_gl.queryMarkers.size();
 
 	QueuedBatch* batch = nullptr;
@@ -6514,6 +6556,7 @@ static void QD3D12_FlushQueuedBatches()
 		dc->useTex1 = batch.key.useTex1;
 		dc->tex1IsLightmap = batch.key.tex1IsLightmap;
 		dc->_motionPad[0] = (float)batch.key.textureAnisotropy;
+		dc->_motionPad[1] = (float)batch.key.textureUVMode;
 		dc->texEnvMode0 = batch.key.texEnvMode0;
 		dc->texEnvMode1 = batch.key.texEnvMode1;
 		memcpy(dc->texComb0RGB, batch.key.texComb0RGB, sizeof(dc->texComb0RGB));
@@ -6643,6 +6686,8 @@ static void QD3D12_FlushQueuedBatches()
 
 		g_gl.cmdList->IASetVertexBuffers(0, 1, &vbv);
 		g_gl.cmdList->DrawInstanced((UINT)count, 1, 0, 0);
+		if (g_gl.textureAudit && !batch.key.useARBPrograms && batch.key.depthTest && batch.key.useTex0 > 0.5f)
+			++g_gl.samplingDraws[batch.key.textureUVMode][batch.key.textureAnisotropy ? 1 : 0];
 	}
 
 	g_gl.queuedBatches.clear();
@@ -7767,6 +7812,7 @@ void APIENTRY glTexImage2D(GLenum, GLint level, GLint internalFormat,
 	}
 
 	tex.mipData.clear();
+	tex.samplingAuditMask = 0;
 	tex.width = width;
 	tex.height = height;
 	tex.format = (format != 0) ? format : (GLenum)internalFormat;
@@ -10404,6 +10450,12 @@ void APIENTRY glTextureAnisotropyui(GLuint level)
 {
 	// Quantized modes; 0/1/2/3 retain the exact V2.1 sampler path.
 	g_gl.textureAnisotropy = level >= 16 ? 16u : level >= 8 ? 8u : level >= 4 ? 4u : 0u;
+}
+
+void APIENTRY glTextureSamplingModeui(GLuint mode, GLboolean audit)
+{
+	g_gl.textureUVMode = mode > 2 ? 2u : mode;
+	g_gl.textureAudit = audit != GL_FALSE;
 }
 
 void APIENTRY glGeometryFlagf(GLfloat flag)

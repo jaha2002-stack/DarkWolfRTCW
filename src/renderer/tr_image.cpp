@@ -471,7 +471,7 @@ static void R_MipMap( byte *in, int width, int height ) {
 	byte    *out;
 	int row;
 
-	if ( !r_simpleMipMaps->integer ) {
+	if ( !r_simpleMipMaps->integer && width > 1 && height > 1 ) {
 		R_MipMap2( (unsigned *)in, width, height );
 		return;
 	}
@@ -753,6 +753,7 @@ static void Upload32(   unsigned *data,
 	} else {
 		internalFormat = 3;
 	}
+	const bool sameSizeBeforeMip = scaled_width == width && scaled_height == height;
 	// copy or resample data as appropriate for first MIP level
 	if ( ( scaled_width == width ) &&
 		 ( scaled_height == height ) ) {
@@ -782,7 +783,11 @@ static void Upload32(   unsigned *data,
 		memcpy( scaledBuffer, data, width * height * 4 );
 	}
 
-	R_LightScaleTexture( scaledBuffer, scaled_width, scaled_height, !mipmap );
+	// Keep the accepted level-zero bytes: the old non-mip same-size path
+	// bypassed light scaling; for resized images it used only_gamma=true.
+	if ( !mipmap || !sameSizeBeforeMip ) {
+		R_LightScaleTexture( scaledBuffer, scaled_width, scaled_height, qtrue );
+	}
 
 	*pUploadWidth = scaled_width;
 	*pUploadHeight = scaled_height;
@@ -893,7 +898,22 @@ image_t *R_CreateImageExt( const char *name, const byte *pic, int width, int hei
 
 	tr.numImages++;
 
-	mipmap = qfalse; // jmarshall fixme
+	// V2.2.1: legacy global disable prevented the D3D12 mip path from receiving
+	// ordinary image chains. Honor the original request only for opaque POT
+	// world/model assets. Leave alpha, sky, lightmaps, UI and nomipmaps untouched.
+	const qboolean requestedMip = mipmap;
+	mipmap = qfalse;
+	if ( requestedMip && r_dxrTextureMips && r_dxrTextureMips->integer &&
+		 r_dxrRestoreRequestedMips && r_dxrRestoreRequestedMips->integer &&
+		 !isLightmap && !strstr(name, "skies") &&
+		 (!Q_stricmpn(name, "textures/", 9) || !Q_stricmpn(name, "models/", 7)) &&
+		 width > 0 && height > 0 && width <= 4096 && height <= 4096 &&
+		 !(width & (width - 1)) && !(height & (height - 1)) ) {
+		mipmap = qtrue;
+		for ( int p = 0; p < width * height; ++p ) {
+			if ( pic[p * 4 + 3] != 255 ) { mipmap = qfalse; break; }
+		}
+	}
 	image->mipmap = mipmap;
 	image->allowPicmip = allowPicmip;
 
@@ -926,6 +946,11 @@ image_t *R_CreateImageExt( const char *name, const byte *pic, int width, int hei
 			  &image->uploadWidth,
 			  &image->uploadHeight,
 			  noCompress );
+	if ( r_dxrTextureAudit && r_dxrTextureAudit->integer ) {
+		ri.Printf( PRINT_ALL, "P02A_TEXTURE_SOURCE id=%u name=%s source=%dx%d upload=%dx%d requested=%d enabled=%d lightmap=%d\n",
+			(unsigned)image->texnum, image->imgName, image->width, image->height,
+			image->uploadWidth, image->uploadHeight, (int)requestedMip, (int)image->mipmap, (int)isLightmap );
+	}
 
 	glTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, glWrapClampMode );
 	glTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, glWrapClampMode );

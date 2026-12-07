@@ -1,8 +1,8 @@
-name: DarkWolf P02A V2.2 Anisotropic Filtering
+name: DarkWolf P02A V2.2.1 Sampling Diagnostics
 
 on:
   push:
-    branches: [research/p02a-v22-anisotropic-filtering]
+    branches: [research/p02a-v221-sampling-diagnostics]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -44,6 +44,21 @@ jobs:
           $hlsl = ($parts | ForEach-Object { $_.Groups[1].Value }) -join ''
           $expected = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($hlsl))).ToLowerInvariant()
           if ($parts.Count -ne 7 -or $shader.hlslSha256 -ne $expected) { throw 'Candidate shader hash mismatch' }
+      - name: Compile fixed-function sampling shader (FXC)
+        shell: pwsh
+        run: |
+          $src = [IO.File]::ReadAllText((Join-Path $PWD 'src/opengl/gl_d3d12shim.cpp'))
+          $m = [regex]::Match($src, '(?s)kQuakeWrapperHLSL\s*=\s*R"HLSL\((.*?)\)HLSL"')
+          if (!$m.Success) { throw 'Fixed-function HLSL extraction failed' }
+          $hlsl = Join-Path $env:RUNNER_TEMP 'p02a-v221-sampling.hlsl'
+          [IO.File]::WriteAllText($hlsl, $m.Groups[1].Value)
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter fxc.exe -Recurse | Where-Object { $_.Directory.Name -eq 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'Windows SDK FXC not found' }
+          foreach ($entry in @('PSMain','PSMainAlphaTest','PSMainUntextured','PSMainColorOnly','PSMainAlphaTestColorOnly','PSMainUntexturedColorOnly','VSMain')) {
+            $target = if ($entry -eq 'VSMain') { 'vs_5_0' } else { 'ps_5_0' }
+            & $fxc.FullName /nologo /T $target /E $entry /Fo (Join-Path $env:RUNNER_TEMP "$entry.cso") $hlsl
+            if ($LASTEXITCODE -ne 0) { throw "Fixed-function compile failed: $entry" }
+          }
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
@@ -53,6 +68,6 @@ jobs:
       - name: Upload test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02A-V22-Anisotropic-Filtering-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02A-V221-Sampling-Diagnostics-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
