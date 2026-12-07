@@ -1,5 +1,7 @@
 # Аппаратная проверка P02 для `86e8125`
 
+Результат от 7 декабря 2026. Владелец получил два коротких прогона на своём ПК и отклонил картинку. Аппаратная проверка в отдельной среде остаётся открытой. [Новые доказательства и анализ](VISUAL_REGRESSION_86E8125_RU.md)
+
 Проверяемый артефакт — Windows x64 Release, commit `86e81253d39b36cce4ac54b6777fa86a476516e8`, Run `47627382800`, artifact `15978317613`. SHA-256 ZIP по данным GitHub `6d3edc46aa0d466d3611bc4446a29fd32f86daf48d8d50c64eec4cd245a26c9a`. Исходный артефакт зафиксирован для пробы и длительного прогона. [Windows CI](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47627382800) · [Скачать Release](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/47627382800/artifacts/15978317613)
 
 | Проверка | Результат | Подтверждение |
