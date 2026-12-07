@@ -1806,6 +1806,7 @@ void                       glRaytracingLightingSetShadowBias(float bias);
 void                       glRaytracingLightingSetExposure(float exposure);
 void                       glRaytracingLightingSetLegacyBlend(float legacyBlend);
 void                       glRaytracingLightingSetSceneLightGain(float gain);
+void                       glRaytracingLightingSetCameraSpecular(float strength, float power);
 void                       glRaytracingLightingSetDebugMode(uint32_t mode);
 
 bool                       glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, bool diagnostic = false);

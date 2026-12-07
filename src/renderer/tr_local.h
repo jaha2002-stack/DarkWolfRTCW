@@ -1207,6 +1207,8 @@ extern cvar_t   *r_dxrGIMaxDistance;
 extern cvar_t   *r_dxrSpecular;
 extern cvar_t   *r_dxrMetalSpecular;
 extern cvar_t   *r_dxrSceneLightGain;
+extern cvar_t   *r_dxrCameraSpecular;
+extern cvar_t   *r_dxrCameraSpecularPower;
 extern cvar_t   *r_dxrSpecularStrength;
 extern cvar_t   *r_dxrSpecularPower;
 extern cvar_t   *r_dxrDenoiser;

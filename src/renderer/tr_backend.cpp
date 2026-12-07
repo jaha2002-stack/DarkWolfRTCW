@@ -1321,6 +1321,8 @@ static void RB_RunRaytracedLightingPass(void)
 	glRaytracingLightingSetLocalLightSelection(localLightSelection);
 	const float sceneLightGain = r_dxrSceneLightGain ? r_dxrSceneLightGain->value : 1.0f;
 	glRaytracingLightingSetSceneLightGain(sceneLightGain);
+	glRaytracingLightingSetCameraSpecular(r_dxrCameraSpecular ? r_dxrCameraSpecular->value : 1.0f,
+		r_dxrCameraSpecularPower ? r_dxrCameraSpecularPower->value : 0.0f);
 
 	if (r_dxrDebug && r_dxrDebug->integer)
 	{
