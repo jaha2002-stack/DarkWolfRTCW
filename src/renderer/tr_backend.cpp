@@ -2258,6 +2258,7 @@ void RB_ExecuteRenderCommands( const void *data ) {
 		(GLuint)r_dxrTextureAnisotropy->integer : 0u);
 	glTextureSamplingModeui(r_dxrTextureUVMode && r_dxrTextureUVMode->integer > 0 ? (GLuint)r_dxrTextureUVMode->integer : 0u,
 		r_dxrTextureAudit && r_dxrTextureAudit->integer ? GL_TRUE : GL_FALSE);
+	glTextureLODModeui(r_dxrTextureLODMode && r_dxrTextureLODMode->integer > 0 ? (GLuint)r_dxrTextureLODMode->integer : 0u);
 
 	while ( 1 ) {
 		switch ( *(const int *)data ) {

@@ -560,7 +560,7 @@ struct DrawConstants
 	float invRenderSize[2];
 	float jitterPixels[2];
 	float prevJitterPixels[2];
-	float _motionPad[4]; // x: fixed-function texture 0 AF; ARB layout preserved
+	float _motionPad[4]; // x: AF, y: UV mode, z: gradient scale (0 = unchanged); ARB layout preserved
 
 	float texComb0RGB[4];
 	float texComb0Alpha[4];
@@ -683,6 +683,7 @@ struct BatchKey
 	float tex1IsLightmap = 0.0f;
 	UINT textureAnisotropy = 0;
 	UINT textureUVMode = 0;
+	UINT textureLODMode = 0;
 	float texEnvMode0 = 0.0f;
 	float texEnvMode1 = 0.0f;
 
@@ -750,6 +751,7 @@ static bool BatchKeyEquals(const BatchKey& a, const BatchKey& b)
 		a.tex1IsLightmap == b.tex1IsLightmap &&
 		a.textureAnisotropy == b.textureAnisotropy &&
 		a.textureUVMode == b.textureUVMode &&
+		a.textureLODMode == b.textureLODMode &&
 		a.texEnvMode0 == b.texEnvMode0 &&
 		a.texEnvMode1 == b.texEnvMode1 &&
 		a.colorWriteMask == b.colorWriteMask &&
@@ -1130,7 +1132,9 @@ struct GLState
 	GLuint activeTextureUnit = 0;
 	UINT textureAnisotropy = 0;
 	UINT textureUVMode = 0;
+	UINT textureLODMode = 0;
 	bool textureAudit = false;
+	UINT64 lodDraws[3] = {};
 	UINT64 samplingDraws[3][2] = {};
 
 	GLenum currentPrim = 0;
@@ -1769,6 +1773,13 @@ float4 SampleBaseTexture(float2 uv, float2 cleanUV)
     float2 gradUV = gMotionPad.y >= 0.5 ? cleanUV : uv;
     float2 dx = ddx(gradUV);
     float2 dy = ddy(gradUV);
+    // Scale both clean gradients equally: preserve their direction and ratio.
+    // Only eligible AF batches carry a nonzero scale; reference is unchanged.
+    if (gMotionPad.z > 0.0)
+    {
+        dx *= gMotionPad.z;
+        dy *= gMotionPad.z;
+    }
     [branch] if (gMotionPad.x >= 16.0)
         return gTex0.SampleGrad(gAF16, uv, dx, dy);
     [branch] if (gMotionPad.x >= 8.0)
@@ -2389,6 +2400,10 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
 	// World fixed-function draws only; leave HUD and ARB programs unchanged.
 	if (!key.useARBPrograms && g_gl.depthTest)
 		key.textureUVMode = g_gl.textureUVMode;
+	// No LOD experiment on lightmaps, UI, alpha/blend, ARB or non-mipped textures.
+	// AF eligibility was checked above; require the accepted clean UV mode.
+	if (key.textureAnisotropy && key.textureUVMode == 2)
+		key.textureLODMode = g_gl.textureLODMode;
 	key.texEnvMode0 = MapTexEnvMode(g_gl.texEnvMode[0]);
 	key.texEnvMode1 = MapTexEnvMode(g_gl.texEnvMode[1]);
 	QD3D12_FillTexCombineKey(key, 0);
@@ -4994,6 +5009,13 @@ static void QD3D12_P01ReportWindow(const QD3D12Window& w)
 					g_gl.samplingDraws[m][0], g_gl.samplingDraws[m][1]);
 			g_gl.samplingDraws[m][0] = g_gl.samplingDraws[m][1] = 0;
 		}
+		for (UINT m = 0; m < 3; ++m)
+		{
+			if (g_gl.lodDraws[m])
+				Com_Printf("P02A_LOD_SUBMITTED mode=%u bias=%.2f draws=%llu\n", m,
+					m == 1 ? -0.25 : m == 2 ? 0.25 : 0.0, g_gl.lodDraws[m]);
+			g_gl.lodDraws[m] = 0;
+		}
 	}
 
 	if (g_gl.profileAdapter)
@@ -6557,6 +6579,9 @@ static void QD3D12_FlushQueuedBatches()
 		dc->tex1IsLightmap = batch.key.tex1IsLightmap;
 		dc->_motionPad[0] = (float)batch.key.textureAnisotropy;
 		dc->_motionPad[1] = (float)batch.key.textureUVMode;
+		// 2^(-0.25) and 2^(+0.25): equivalent gradient-footprint bias.
+		dc->_motionPad[2] = batch.key.textureLODMode == 1 ? 0.840896415f :
+			batch.key.textureLODMode == 2 ? 1.189207115f : 0.0f;
 		dc->texEnvMode0 = batch.key.texEnvMode0;
 		dc->texEnvMode1 = batch.key.texEnvMode1;
 		memcpy(dc->texComb0RGB, batch.key.texComb0RGB, sizeof(dc->texComb0RGB));
@@ -6688,6 +6713,8 @@ static void QD3D12_FlushQueuedBatches()
 		g_gl.cmdList->DrawInstanced((UINT)count, 1, 0, 0);
 		if (g_gl.textureAudit && !batch.key.useARBPrograms && batch.key.depthTest && batch.key.useTex0 > 0.5f)
 			++g_gl.samplingDraws[batch.key.textureUVMode][batch.key.textureAnisotropy ? 1 : 0];
+		if (g_gl.textureAudit && batch.key.textureAnisotropy && batch.key.textureUVMode == 2)
+			++g_gl.lodDraws[batch.key.textureLODMode];
 	}
 
 	g_gl.queuedBatches.clear();
@@ -10456,6 +10483,11 @@ void APIENTRY glTextureSamplingModeui(GLuint mode, GLboolean audit)
 {
 	g_gl.textureUVMode = mode > 2 ? 2u : mode;
 	g_gl.textureAudit = audit != GL_FALSE;
+}
+
+void APIENTRY glTextureLODModeui(GLuint mode)
+{
+	g_gl.textureLODMode = mode <= 2 ? mode : 0u;
 }
 
 void APIENTRY glGeometryFlagf(GLfloat flag)

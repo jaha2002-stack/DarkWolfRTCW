@@ -1336,6 +1336,7 @@ extern cvar_t  *r_simpleMipMaps;
 extern cvar_t  *r_dxrTextureMips;
 extern cvar_t  *r_dxrTextureAnisotropy;
 extern cvar_t  *r_dxrTextureUVMode;
+extern cvar_t  *r_dxrTextureLODMode;
 extern cvar_t  *r_dxrTextureAudit;
 extern cvar_t  *r_dxrRestoreRequestedMips;
 
