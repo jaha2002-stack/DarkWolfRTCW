@@ -83,6 +83,7 @@ cvar_t  *r_dxrDebugMode;
 cvar_t  *r_dxrFallbackLight;
 cvar_t  *r_dxrFallbackLightRadius;
 cvar_t  *r_dxrFallbackLightIntensity;
+cvar_t  *r_dxrFillTransition;
 cvar_t  *r_dxrSafeMode;
 cvar_t  *r_dxrErrorLimit;
 cvar_t  *r_dxrFenceWaitMs;
@@ -1103,6 +1104,7 @@ void R_Register( void ) {
 	r_dxrFallbackLight = ri.Cvar_Get( "r_dxrFallbackLight", "0", CVAR_ARCHIVE );
 	r_dxrFallbackLightRadius = ri.Cvar_Get( "r_dxrFallbackLightRadius", "900", CVAR_ARCHIVE );
 	r_dxrFallbackLightIntensity = ri.Cvar_Get( "r_dxrFallbackLightIntensity", "6.0", CVAR_ARCHIVE );
+	r_dxrFillTransition = ri.Cvar_Get( "r_dxrFillTransition", "0", 0 );
 	r_dxrSafeMode = ri.Cvar_Get( "r_dxrSafeMode", "1", CVAR_ARCHIVE );
 	r_dxrErrorLimit = ri.Cvar_Get( "r_dxrErrorLimit", "2", CVAR_ARCHIVE );
 	r_dxrFenceWaitMs = ri.Cvar_Get( "r_dxrFenceWaitMs", "2500", CVAR_ARCHIVE );
@@ -1316,6 +1318,7 @@ void R_Init( void ) {
 	memset( &tr, 0, sizeof( tr ) );
 	memset( &backEnd, 0, sizeof( backEnd ) );
 	memset( &tess, 0, sizeof( tess ) );
+	R_ResetDXRFillTransition();
 
 	Swap_Init();
 

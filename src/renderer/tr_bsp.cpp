@@ -2609,6 +2609,7 @@ void RE_LoadWorldMap( const char *name ) {
 	}
 
 	glRaytracingLightingClearLights(true);
+	R_ResetDXRFillTransition();
 
 	// load into heap
 	ri.Cmd_ExecuteText( EXEC_NOW, "updatescreen\n" );

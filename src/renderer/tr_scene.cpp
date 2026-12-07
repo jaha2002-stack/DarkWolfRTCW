@@ -459,6 +459,64 @@ void R_P02LightCapture_f(void)
 	s_p02LightCaptureRequested = true;
 }
 
+// Filter only the auxiliary offset, not camera position or scene lighting.
+static struct {
+    bool valid;
+    int time;
+    vec3_t view;
+    vec3_t offset;
+    int lastLogTime;
+} s_dxrFillTransition;
+
+void R_ResetDXRFillTransition(void)
+{
+    memset(&s_dxrFillTransition, 0, sizeof(s_dxrFillTransition));
+}
+
+static void R_SmoothDXRFillOffset(trRefdef_t& scene)
+{
+    vec3_t target, movement;
+    VectorSubtract(scene.dxrFillOrigin, scene.vieworg, target);
+    VectorSubtract(scene.vieworg, s_dxrFillTransition.view, movement);
+    const int dt = scene.time - s_dxrFillTransition.time;
+    const bool reset = !s_dxrFillTransition.valid || dt < 0 || dt > 250 ||
+                       DotProduct(movement, movement) > 128.0f * 128.0f;
+    if (reset)
+    {
+        VectorCopy(target, s_dxrFillTransition.offset);
+        s_dxrFillTransition.lastLogTime = scene.time;
+    }
+    else if (dt > 0)
+    {
+        // Frame-rate independent exponential response, bounded offset velocity.
+        const float seconds = float(dt) * 0.001f;
+        const float alpha = 1.0f - expf(-seconds / 0.09f);
+        vec3_t delta;
+        VectorSubtract(target, s_dxrFillTransition.offset, delta);
+        const float distance = VectorLength(delta);
+        float step = alpha;
+        if (distance > 0.0001f && distance * step > 450.0f * seconds)
+            step = (450.0f * seconds) / distance;
+        VectorMA(s_dxrFillTransition.offset, step, delta, s_dxrFillTransition.offset);
+    }
+    s_dxrFillTransition.valid = true;
+    s_dxrFillTransition.time = scene.time;
+    VectorCopy(scene.vieworg, s_dxrFillTransition.view);
+    VectorAdd(scene.vieworg, s_dxrFillTransition.offset, scene.dxrFillOrigin);
+
+    // Sparse diagnostic logging only when the existing DXR debug switch is enabled.
+    vec3_t residual;
+    VectorSubtract(target, s_dxrFillTransition.offset, residual);
+    if (r_dxrDebug && r_dxrDebug->integer && VectorLength(residual) > 16.0f &&
+        scene.time - s_dxrFillTransition.lastLogTime >= 250)
+    {
+        ri.Printf(PRINT_ALL, "P02A_FILL_TRANSITION time=%d target=%.2f,%.2f,%.2f filtered=%.2f,%.2f,%.2f\n",
+            scene.time, target[0], target[1], target[2],
+            s_dxrFillTransition.offset[0], s_dxrFillTransition.offset[1], s_dxrFillTransition.offset[2]);
+        s_dxrFillTransition.lastLogTime = scene.time;
+    }
+}
+
 static void R_SetDXRFillOrigin(trRefdef_t& scene)
 {
 	VectorCopy(scene.vieworg, scene.dxrFillOrigin);
@@ -471,8 +529,25 @@ static void R_SetDXRFillOrigin(trRefdef_t& scene)
 	// Raise the source first to keep some parallax when a nearby wall clips the side offset.
 	const vec3_t rise = {0.0f, 0.0f, 48.0f};
 	const vec3_t side = {80.0f, 48.0f, 0.0f};
-	R_TraceDXRFillOffset(scene, rise);
-	R_TraceDXRFillOffset(scene, side);
+	// Only experimental unshadowed fill may interpolate through a clipped offset.
+    // When any RT shadow mode is active, retain the original collision-constrained origin.
+    const bool unshadowed = r_dxrShadows && !r_dxrShadows->integer &&
+        r_dxrDynamicLightShadows && !r_dxrDynamicLightShadows->integer &&
+        r_dxrContactShadows && !r_dxrContactShadows->integer;
+    const int mode = unshadowed && pointFill && !scene.p02LightCapture && r_dxrFillTransition
+        ? r_dxrFillTransition->integer : 0;
+    if (mode == 2)
+    {
+        // Diagnostic: eye-centered fill, no offset/clipping discontinuity.
+        R_ResetDXRFillTransition();
+        return;
+    }
+    R_TraceDXRFillOffset(scene, rise);
+    R_TraceDXRFillOffset(scene, side);
+    if (mode == 1)
+        R_SmoothDXRFillOffset(scene);
+    else
+        R_ResetDXRFillTransition();
 }
 
 /*

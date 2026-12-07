@@ -1156,6 +1156,8 @@ extern cvar_t   *r_dxrDebugMode;        // 0 normal, 1 lighting only, 2 occlusio
 extern cvar_t   *r_dxrFallbackLight;    // optional camera-side test light for verification
 extern cvar_t   *r_dxrFallbackLightRadius;
 extern cvar_t   *r_dxrFallbackLightIntensity;
+extern cvar_t   *r_dxrFillTransition;
+void R_ResetDXRFillTransition(void);
 extern cvar_t   *r_dxrSafeMode;         // keep clean-release look, but disable DXR after device lost instead of crashing
 extern cvar_t   *r_dxrErrorLimit;       // suppress repeated DXR errors after first failures
 extern cvar_t   *r_dxrFenceWaitMs;      // safe fence wait timeout before dropping DXR work
