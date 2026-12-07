@@ -506,6 +506,8 @@ struct TextureResource
 	GLenum wrapT = GL_REPEAT;
 
 	std::vector<uint8_t> sysmem;
+	// Original engine-supplied RGBA mip bytes, excluding level zero.
+	std::vector<std::vector<uint8_t>> mipData;
 
 	bool compressed = false;
 	GLenum compressedInternalFormat = 0;
@@ -5041,6 +5043,27 @@ void QD3D12_SwapBuffers(HDC hdc) {
 // SECTION 9: texture upload/update
 // ============================================================
 
+// Use complete chains only. Partial uploads retain the original LOD0 path.
+static UINT16 QD3D12_CompleteTextureMipLevels(const TextureResource& tex)
+{
+	if (tex.compressed || tex.format != GL_RGBA || tex.dxgiFormat != DXGI_FORMAT_R8G8B8A8_UNORM ||
+		tex.width <= 0 || tex.height <= 0 || tex.width > 4096 || tex.height > 4096)
+		return 1;
+	if (tex.sysmem.size() != (size_t)tex.width * tex.height * 4)
+		return 1;
+	int w = tex.width, h = tex.height;
+	size_t count = 0;
+	while (w > 1 || h > 1)
+	{
+		w = (std::max)(1, w / 2);
+		h = (std::max)(1, h / 2);
+		if (count >= tex.mipData.size() || tex.mipData[count].size() != (size_t)w * h * 4)
+			return 1;
+		++count;
+	}
+	return count == tex.mipData.size() ? (UINT16)(count + 1) : 1;
+}
+
 static void EnsureTextureResource(TextureResource& tex)
 {
 	const DXGI_FORMAT dxgiFormat = tex.dxgiFormat;
@@ -5049,11 +5072,12 @@ static void EnsureTextureResource(TextureResource& tex)
 		return;
 
 	const UINT mapping = QD3D12_TextureShaderComponentMapping(tex);
+	const UINT16 mipLevels = QD3D12_CompleteTextureMipLevels(tex);
 	bool recreate = !tex.texture;
 	if (tex.texture)
 	{
 		const D3D12_RESOURCE_DESC desc = tex.texture->GetDesc();
-		recreate = desc.Width != UINT64(tex.width) || desc.Height != UINT(tex.height) || desc.Format != dxgiFormat;
+		recreate = desc.Width != UINT64(tex.width) || desc.Height != UINT(tex.height) || desc.Format != dxgiFormat || desc.MipLevels != mipLevels;
 		if (!recreate && tex.srvIndex != UINT_MAX && tex.srvComponentMapping == mapping)
 			return;
 
@@ -5071,7 +5095,7 @@ static void EnsureTextureResource(TextureResource& tex)
 		rd.Width = (UINT)tex.width;
 		rd.Height = (UINT)tex.height;
 		rd.DepthOrArraySize = 1;
-		rd.MipLevels = 1;
+		rd.MipLevels = mipLevels;
 		rd.Format = dxgiFormat;
 		rd.SampleDesc.Count = 1;
 		rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
@@ -5110,7 +5134,7 @@ static void EnsureTextureResource(TextureResource& tex)
 	view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 	view.Format = dxgiFormat;
 	view.Shader4ComponentMapping = mapping;
-	view.Texture2D.MipLevels = 1;
+	view.Texture2D.MipLevels = mipLevels;
 	g_gl.device->CreateShaderResourceView(tex.texture.Get(), &view, tex.srvCpu);
 }
 
@@ -5371,10 +5395,71 @@ static void ConvertToRGBA8(const TextureResource& tex, std::vector<uint8_t>& out
 
 	std::fill(outRGBA.begin(), outRGBA.end(), 255);
 }
+// One aligned ring allocation for all subresources: no partial chain can cross a ring drain.
+static void QD3D12_UploadCompleteMipChain(TextureResource& tex, UINT count)
+{
+	D3D12_PLACED_SUBRESOURCE_FOOTPRINT layouts[13]{};
+	UINT rows[13]{};
+	UINT64 rowBytes[13]{};
+	UINT64 total = 0;
+	const D3D12_RESOURCE_DESC desc = tex.texture->GetDesc();
+	g_gl.device->GetCopyableFootprints(&desc, 0, count, 0, layouts, rows, rowBytes, &total);
+	// Max 4096 RGBA8 complete chain fits the existing 128 MiB ring.
+	assert(count <= 13 && total <= QD3D12_UploadBufferSize);
+	UploadAlloc alloc = QD3D12_AllocUpload((UINT)total, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+	for (UINT level = 0; level < count; ++level)
+	{
+		const auto& bytes = level ? tex.mipData[level - 1] : tex.sysmem;
+		uint8_t* dst = (uint8_t*)alloc.cpu + layouts[level].Offset;
+		for (UINT y = 0; y < rows[level]; ++y)
+			memcpy(dst + (size_t)y * layouts[level].Footprint.RowPitch,
+				bytes.data() + (size_t)y * (size_t)rowBytes[level], (size_t)rowBytes[level]);
+	}
+	if (tex.state != D3D12_RESOURCE_STATE_COPY_DEST)
+	{
+		D3D12_RESOURCE_BARRIER barrier{};
+		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barrier.Transition.pResource = tex.texture.Get();
+		barrier.Transition.StateBefore = tex.state;
+		barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+		barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+		g_gl.cmdList->ResourceBarrier(1, &barrier);
+		tex.state = D3D12_RESOURCE_STATE_COPY_DEST;
+	}
+	for (UINT level = 0; level < count; ++level)
+	{
+		D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
+		src.pResource = g_currentWindow->upload.resource[g_currentWindow->frameIndex].Get();
+		src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+		src.PlacedFootprint = layouts[level];
+		src.PlacedFootprint.Offset += alloc.offset;
+		dst.pResource = tex.texture.Get();
+		dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+		dst.SubresourceIndex = level;
+		g_gl.cmdList->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+	}
+	D3D12_RESOURCE_BARRIER barrier{};
+	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	barrier.Transition.pResource = tex.texture.Get();
+	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+	g_gl.cmdList->ResourceBarrier(1, &barrier);
+	tex.state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	tex.gpuValid = true;
+}
+
 static void UploadTexture(TextureResource& tex)
 {
 	if (!tex.texture)
 		return;
+
+	const UINT mipLevels = QD3D12_CompleteTextureMipLevels(tex);
+	if (mipLevels > 1)
+	{
+		QD3D12_UploadCompleteMipChain(tex, mipLevels);
+		return;
+	}
 
 	if (tex.compressed)
 	{
@@ -5901,6 +5986,7 @@ static void QD3D12_CopyRGBARegionIntoTexture(TextureResource& tex, GLint xoffset
 		return;
 	}
 
+	tex.mipData.clear();
 	tex.format = QD3D12_NormalizeCopyTextureFormat(tex.format);
 	tex.compressed = false;
 	tex.compressedInternalFormat = 0;
@@ -7618,11 +7704,28 @@ void APIENTRY glTexImage2D(GLenum, GLint level, GLint internalFormat,
 	if (it == g_gl.textures.end())
 		return;
 
-	if (level > 0)
-		return;
-
 	TextureResource& tex = it->second;
+	if (level < 0)
+		return;
+	if (level > 0)
+	{
+		// Only accept a sequential RGBA8 chain matching the base dimensions.
+		if (!pixels || type != GL_UNSIGNED_BYTE || format != GL_RGBA || tex.format != GL_RGBA ||
+			tex.compressed || tex.width <= 0 || tex.height <= 0 || tex.width > 4096 || tex.height > 4096 ||
+			level > 12 || (size_t)level != tex.mipData.size() + 1)
+			return;
+		const int expectedW = (std::max)(1, tex.width >> level);
+		const int expectedH = (std::max)(1, tex.height >> level);
+		if (width != expectedW || height != expectedH ||
+			((std::max)(1, tex.width >> (level - 1)) == 1 && (std::max)(1, tex.height >> (level - 1)) == 1))
+			return;
+		const uint8_t* src = (const uint8_t*)pixels;
+		tex.mipData.emplace_back(src, src + (size_t)width * height * 4);
+		tex.gpuValid = false;
+		return;
+	}
 
+	tex.mipData.clear();
 	tex.width = width;
 	tex.height = height;
 	tex.format = (format != 0) ? format : (GLenum)internalFormat;
@@ -7690,6 +7793,7 @@ void APIENTRY glCompressedTexImage2DARB(GLenum target, GLint level, GLenum inter
 	}
 
 	TextureResource& tex = it->second;
+	tex.mipData.clear();
 	tex.width = width;
 	tex.height = height;
 	tex.format = internalFormat;
@@ -7879,6 +7983,7 @@ void APIENTRY glTexSubImage2D(GLenum, GLint level, GLint xoffset, GLint yoffset,
 		return;
 	}
 
+	tex.mipData.clear(); // Dynamic level-zero updates invalidate the static chain.
 	const int bpp = BytesPerPixel(format, type);
 	if (tex.sysmem.empty())
 		tex.sysmem.resize((size_t)tex.width * (size_t)tex.height * (size_t)bpp);
@@ -7907,6 +8012,7 @@ void APIENTRY glCopyTexImage2D(GLenum, GLint, GLenum internalFormat,
 		return;
 
 	TextureResource& tex = it->second;
+	tex.mipData.clear();
 	tex.width = width;
 	tex.height = height;
 	tex.format = QD3D12_NormalizeCopyTextureFormat(internalFormat);
@@ -9030,6 +9136,7 @@ static bool QD3D12_CopyPbufferToBoundTexture(QD3D12Pbuffer& pb)
 	}
 
 	TextureResource& tex = it->second;
+	tex.mipData.clear();
 	tex.width = pb.width;
 	tex.height = pb.height;
 	tex.format = GL_RGBA;

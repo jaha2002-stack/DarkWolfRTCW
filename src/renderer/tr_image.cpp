@@ -811,7 +811,12 @@ static void Upload32(   unsigned *data,
 				R_BlendOverTexture( (byte *)scaledBuffer, scaled_width * scaled_height, mipBlendColors[miplevel] );
 			}
 
-			glTexImage2D( GL_TEXTURE_2D, miplevel, internalFormat, scaled_width, scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaledBuffer );
+			// V2.1: opt in only opaque, non-lightmap world/model texture chains.
+			// Keep legacy alpha-tested, translucent and lightmap sampling unchanged.
+			if ( r_dxrTextureMips && r_dxrTextureMips->integer && samples == 3 && !lightMap &&
+				 *pUploadWidth <= 4096 && *pUploadHeight <= 4096 ) {
+				glTexImage2D( GL_TEXTURE_2D, miplevel, internalFormat, scaled_width, scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaledBuffer );
+			}
 		}
 	}
 done:
