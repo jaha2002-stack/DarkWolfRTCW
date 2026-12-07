@@ -16,6 +16,7 @@ extern void __cdecl Com_Printf(const char* fmt, ...);
 #include <thread>
 #include <atomic>
 #include <algorithm>
+#include <cmath>
 #include <utility>
 #include <string>
 #include <string.h>
@@ -1825,7 +1826,9 @@ struct glRaytracingLightingState_t
 	std::vector<glRaytracingLight_t> cpuLights;
 	glRaytracingLight_t cameraFill{};
 	bool hasCameraFill = false;
+	bool localLightSelection = false;
 	glRaytracingLight_t selectedLights[GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY] = {};
+	uint32_t selectedSceneIndices[GL_RAYTRACING_MAX_LIGHTS] = {};
 	uint32_t selectedLightCount = 0;
 	uint32_t selectedSceneLightCount = 0;
 	glRaytracingLightingConstants_t constants;
@@ -2952,6 +2955,51 @@ static void glRaytracingLightingUploadResolveConstants(void)
 		sizeof(upload));
 }
 
+static void glRaytracingLightingSelectSceneIndices(glRaytracingLightingState_t& lighting)
+{
+	const uint32_t count = uint32_t(lighting.cpuLights.size());
+	const uint32_t selectedCount = lighting.selectedSceneLightCount;
+	if (!lighting.localLightSelection || selectedCount == count)
+	{
+		for (uint32_t i = 0; i < selectedCount; ++i)
+			lighting.selectedSceneIndices[i] = i;
+		return;
+	}
+
+	struct Candidate { uint32_t index; float score; float distanceInRadii; };
+	Candidate candidates[GL_RAYTRACING_MAX_LIGHTS];
+	const auto& camera = lighting.constants.cameraPos;
+	const float radiusScale = (std::max)(lighting.constants.effects.dynamicLightRadiusScale, 0.01f);
+	// Rank the potential contribution near the player. Camera axes must not
+	// change the set. Geometry and the final per-pixel tests stay in world space.
+	const float neighborhoodRadius = 128.0f;
+	for (uint32_t i = 0; i < count; ++i)
+	{
+		const auto& light = lighting.cpuLights[i];
+		const float dx = light.position.x - camera[0];
+		const float dy = light.position.y - camera[1];
+		const float dz = light.position.z - camera[2];
+		const float distance = sqrtf(dx * dx + dy * dy + dz * dz);
+		const float radius = (std::max)(light.radius * radiusScale, 0.01f);
+		const float nearest = (std::max)(distance - neighborhoodRadius, 0.0f);
+		const float linear = (std::max)(1.0f - nearest / radius, 0.0f);
+		const float falloff = linear * linear;
+		const float luma = light.color.x * 0.2126f + light.color.y * 0.7152f + light.color.z * 0.0722f;
+		const float score = light.intensity * luma * (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT ? falloff * falloff : falloff);
+		const float distanceInRadii = distance / radius;
+		candidates[i] = {i, std::isfinite(score) ? score : 0.0f,
+			std::isfinite(distanceInRadii) ? distanceInRadii : HUGE_VALF};
+	}
+	std::partial_sort(candidates, candidates + selectedCount, candidates + count,
+		[](const Candidate& a, const Candidate& b) {
+			if (a.score != b.score) return a.score > b.score;
+			if (a.distanceInRadii != b.distanceInRadii) return a.distanceInRadii < b.distanceInRadii;
+			return a.index < b.index;
+		});
+	for (uint32_t i = 0; i < selectedCount; ++i)
+		lighting.selectedSceneIndices[i] = candidates[i].index;
+}
+
 static void glRaytracingLightingUploadLights(void)
 {
 	auto& lighting = g_glRaytracingLighting;
@@ -2961,10 +3009,11 @@ static void glRaytracingLightingUploadLights(void)
 	if (!effects.dynamicLightsEnabled || !effects.maxLights)
 		return;
 
-	// Keep the same scene-light prefix, then append the camera light in its own slot.
-	// Map light count and order must not affect the camera light's presence.
+	// Scene lights share a fixed budget. The fill keeps its dedicated slot.
 	lighting.selectedSceneLightCount = (std::min)(uint32_t(lighting.cpuLights.size()), effects.maxLights);
-	std::copy_n(lighting.cpuLights.begin(), lighting.selectedSceneLightCount, lighting.selectedLights);
+	glRaytracingLightingSelectSceneIndices(lighting);
+	for (uint32_t i = 0; i < lighting.selectedSceneLightCount; ++i)
+		lighting.selectedLights[i] = lighting.cpuLights[lighting.selectedSceneIndices[i]];
 	lighting.selectedLightCount = lighting.selectedSceneLightCount;
 	if (lighting.hasCameraFill)
 		lighting.selectedLights[lighting.selectedLightCount++] = lighting.cameraFill;
@@ -3450,6 +3499,11 @@ void glRaytracingLightingSetCameraFill(const glRaytracingLight_t& light)
 	g_glRaytracingLighting.hasCameraFill = true;
 }
 
+void glRaytracingLightingSetLocalLightSelection(bool enabled)
+{
+	g_glRaytracingLighting.localLightSelection = enabled;
+}
+
 bool glRaytracingLightingAddLight(const glRaytracingLight_t* light)
 {
 	if (!g_glRaytracingLighting.initialized || !light)
@@ -3925,14 +3979,16 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 }
 
 bool glRaytracingLightingExecuteCapture(const glRaytracingLightingPassDesc_t& pass,
-	const glRaytracingLight_t& fill, bool diagnostics, const char* mode, uint64_t frame)
+	const glP02LightCaptureMode_t& mode, bool diagnostics, uint64_t frame)
 {
 	auto& lighting = g_glRaytracingLighting;
 	const auto previousFill = lighting.cameraFill;
 	const bool hadFill = lighting.hasCameraFill;
+	const bool previousSelection = lighting.localLightSelection;
 	const uint32_t previousEffect = lighting.constants.effects.debugEffect;
 	const uint32_t previousMode = lighting.constants.debugMode;
-	glRaytracingLightingSetCameraFill(fill);
+	glRaytracingLightingSetCameraFill(mode.fill);
+	glRaytracingLightingSetLocalLightSelection(mode.localLightSelection);
 	lighting.constants.effects.debugEffect = diagnostics ? 8u : 0u;
 	lighting.constants.debugMode = 0;
 	const bool executed = glRaytracingLightingExecute(&pass, true);
@@ -3940,18 +3996,21 @@ bool glRaytracingLightingExecuteCapture(const glRaytracingLightingPassDesc_t& pa
 	lighting.constants.effects.debugEffect = previousEffect;
 	lighting.cameraFill = previousFill;
 	lighting.hasCameraFill = hadFill;
+	lighting.localLightSelection = previousSelection;
 
 	if (executed && diagnostics)
 	{
 		const auto logLight = [=](const glRaytracingLight_t& light, unsigned index, bool selected, bool camera) {
 			Com_Printf("P02_CAPTURE_LIGHT frame=%llu mode=%s index=%u selected=%u fill=%u type=%u origin=%.4f,%.4f,%.4f radius=%.4f intensity=%.4f color=%.4f,%.4f,%.4f\n",
-				frame, mode, index, unsigned(selected), unsigned(camera), light.type,
+				frame, mode.name, index, unsigned(selected), unsigned(camera), light.type,
 				light.position.x, light.position.y, light.position.z, light.radius, light.intensity,
 				light.color.x, light.color.y, light.color.z);
 		};
+		const auto* begin = lighting.selectedSceneIndices;
+		const auto* end = begin + lighting.selectedSceneLightCount;
 		for (unsigned i = 0; i < lighting.cpuLights.size(); ++i)
-			logLight(lighting.cpuLights[i], i, i < lighting.selectedSceneLightCount, false);
-		logLight(fill, lighting.selectedSceneLightCount, true, true);
+			logLight(lighting.cpuLights[i], i, std::find(begin, end, i) != end, false);
+		logLight(mode.fill, lighting.selectedSceneLightCount, true, true);
 	}
 	return executed;
 }

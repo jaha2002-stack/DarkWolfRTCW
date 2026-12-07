@@ -1172,6 +1172,7 @@ extern cvar_t   *r_dxrSunAngularRadius;
 extern cvar_t   *r_dxrSunShadowSamples;
 extern cvar_t   *r_dxrDynamicLights;
 extern cvar_t   *r_dxrMaxLights;
+extern cvar_t   *r_dxrLocalLightSelection;
 extern cvar_t   *r_dxrDynamicLightIntensityScale;
 extern cvar_t   *r_dxrDynamicLightRadiusScale;
 extern cvar_t   *r_dxrDynamicLightShadows;

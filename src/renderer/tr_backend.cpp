@@ -1330,6 +1330,8 @@ static void RB_RunRaytracedLightingPass(void)
 
 	if (r_dxrFallbackLight && r_dxrFallbackLight->integer)
 		glRaytracingLightingSetCameraFill(RB_MakeDXRFill(r_dxrFallbackLight->integer == 2));
+	const bool localLightSelection = r_dxrLocalLightSelection && r_dxrLocalLightSelection->integer;
+	glRaytracingLightingSetLocalLightSelection(localLightSelection);
 
 	if (r_dxrDebug && r_dxrDebug->integer)
 	{
@@ -1386,7 +1388,10 @@ static void RB_RunRaytracedLightingPass(void)
 			frame, scene.time, scene.vieworg[0], scene.vieworg[1], scene.vieworg[2],
 			scene.viewaxis[0][0], scene.viewaxis[0][1], scene.viewaxis[0][2],
 			scene.viewaxis[2][0], scene.viewaxis[2][1], scene.viewaxis[2][2], scene.fov_x, scene.fov_y);
-		const glP02LightCapture_t capture = {RB_MakeDXRFill(false), RB_MakeDXRFill(true)};
+		const auto ambient = RB_MakeDXRFill(true);
+		const glP02LightCapture_t capture = localLightSelection
+			? glP02LightCapture_t{{{"prefix", ambient, false}, {"local", ambient, true}}}
+			: glP02LightCapture_t{{{"point", RB_MakeDXRFill(false), false}, {"ambient", ambient, false}}};
 		glLightScene(&capture);
 	}
 	else

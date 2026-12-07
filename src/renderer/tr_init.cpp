@@ -111,6 +111,7 @@ cvar_t  *r_dxrSunAngularRadius;
 cvar_t  *r_dxrSunShadowSamples;
 cvar_t  *r_dxrDynamicLights;
 cvar_t  *r_dxrMaxLights;
+cvar_t  *r_dxrLocalLightSelection;
 cvar_t  *r_dxrDynamicLightIntensityScale;
 cvar_t  *r_dxrDynamicLightRadiusScale;
 cvar_t  *r_dxrDynamicLightShadows;
@@ -1125,6 +1126,7 @@ void R_Register( void ) {
 	r_dxrSunShadowSamples = ri.Cvar_Get( "r_dxrSunShadowSamples", "2", CVAR_ARCHIVE );
 	r_dxrDynamicLights = ri.Cvar_Get( "r_dxrDynamicLights", "1", CVAR_ARCHIVE );
 	r_dxrMaxLights = ri.Cvar_Get( "r_dxrMaxLights", "16", CVAR_ARCHIVE );
+	r_dxrLocalLightSelection = ri.Cvar_Get( "r_dxrLocalLightSelection", "0", CVAR_ARCHIVE );
 	r_dxrDynamicLightIntensityScale = ri.Cvar_Get( "r_dxrDynamicLightIntensityScale", "1.0", CVAR_ARCHIVE );
 	r_dxrDynamicLightRadiusScale = ri.Cvar_Get( "r_dxrDynamicLightRadiusScale", "1.0", CVAR_ARCHIVE );
 	r_dxrDynamicLightShadows = ri.Cvar_Get( "r_dxrDynamicLightShadows", "1", CVAR_ARCHIVE );

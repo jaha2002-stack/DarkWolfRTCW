@@ -1792,6 +1792,7 @@ int                        glRaytracingHasDeviceLost(void);
 void                       glRaytracingLightingClearLights(bool clearPersistant);
 bool                       glRaytracingLightingAddLight(const glRaytracingLight_t* light);
 void                       glRaytracingLightingSetCameraFill(const glRaytracingLight_t& light);
+void                       glRaytracingLightingSetLocalLightSelection(bool enabled);
 
 void                       glRaytracingLightingSetAmbient(float r, float g, float b, float intensity);
 void                       glRaytracingLightingSetCameraPosition(float x, float y, float z);
@@ -1806,8 +1807,6 @@ void                       glRaytracingLightingSetLegacyBlend(float legacyBlend)
 void                       glRaytracingLightingSetDebugMode(uint32_t mode);
 
 bool                       glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, bool diagnostic = false);
-bool                       glRaytracingLightingExecuteCapture(const glRaytracingLightingPassDesc_t& pass,
-    const glRaytracingLight_t& fill, bool diagnostics, const char* mode, uint64_t frame);
 
 glRaytracingLight_t        glRaytracingLightingMakePointLight(
 	float px, float py, float pz,
@@ -1828,12 +1827,20 @@ glRaytracingLight_t        glRaytracingLightingMakeRectLight(
 
 uint32_t                   glRaytracingLightingGetLightCount(void);
 
-struct glP02LightCapture_t
+struct glP02LightCaptureMode_t
 {
-    glRaytracingLight_t point;
-    glRaytracingLight_t ambient;
+    const char* name;
+    glRaytracingLight_t fill;
+    bool localLightSelection;
 };
 
+struct glP02LightCapture_t
+{
+    glP02LightCaptureMode_t modes[2];
+};
+
+bool                       glRaytracingLightingExecuteCapture(const glRaytracingLightingPassDesc_t& pass,
+    const glP02LightCaptureMode_t& mode, bool diagnostics, uint64_t frame);
 void                       glLightScene(const glP02LightCapture_t* capture = nullptr);
 
 ID3D12Device* QD3D12_GetDevice(void);

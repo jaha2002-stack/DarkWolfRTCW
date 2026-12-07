@@ -10016,15 +10016,12 @@ static bool QD3D12_CaptureP02Lighting(QD3D12Window& window, glRaytracingLighting
 		buffer, footprint, prefix, false))
 		return false;
 
-	const struct { const char* name; const glRaytracingLight_t& fill; } modes[] = {
-		{"point", capture.point}, {"ambient", capture.ambient}
-	};
-	for (const auto& mode : modes)
+	for (const auto& mode : capture.modes)
 	{
 		snprintf(prefix, sizeof(prefix), "screenshots/p02-%llu-%s", frame, mode.name);
 		for (bool diagnostics : {false, true})
 		{
-			if (!glRaytracingLightingExecuteCapture(pass, mode.fill, diagnostics, mode.name, frame) ||
+			if (!glRaytracingLightingExecuteCapture(pass, mode, diagnostics, frame) ||
 				!QD3D12_ReadP02Capture(window, pass.outputTexture, outputState, buffer, footprint, prefix, diagnostics))
 				return false;
 		}

@@ -9,7 +9,7 @@ $root = $PSScriptRoot
 $output = Join-Path $root 'p02-results'
 $exe = if (Test-Path -LiteralPath (Join-Path $root 'WolfSP_d.exe')) { 'WolfSP_d.exe' } else { 'WolfSP.exe' }
 $validation = $exe -eq 'WolfSP_d.exe'
-Write-Host 'F11 captures raster, point fill, ambient fill, and their light maps from the same frame.'
+Write-Host 'F11 captures raster, both scene light selection modes, and their light maps from the same frame.'
 Write-Host 'If you see an artifact, press F12, toggle DXR with F4, and press F12 again from the same view. Restore DXR with F4.'
 Write-Host 'With DXR on, make a few quick turns near a torch or door.'
 Write-Host 'F8 saves, F9 reloads, F5 restarts the renderer, F10 switches full-screen mode.'
