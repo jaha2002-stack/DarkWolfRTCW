@@ -2660,7 +2660,8 @@ void RayGen()
                     pointFillEnergy = dot(max(light.color * pointWeight, 0.0), luminance);
                     pointFillVisibility = shadow;
                 }
-                // Only the auxiliary point fill has independent specular controls.
+)DXRHLSL",
+R"DXRHLSL(                // Only the auxiliary point fill has independent specular controls.
                 // Diffuse, map light energy, visibility and scene-light specular are unchanged.
                 bool cameraFill = (i == gCameraFillIndex);
                 float cameraScale = cameraFill ? gCameraSpecular.x : mapSpecScale;
@@ -2688,8 +2689,7 @@ void RayGen()
                 if (cameraScale > 0.0)
                     specularAccum += ComputeSpecular(N, V, L, light.color, intensity * sceneSpecGain, atten, shadow, baseAlbedo, metalSurface, cameraPower) * cameraScale;
             }
-)DXRHLSL",
-R"DXRHLSL(            else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
+            else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
             {
                 float atten = saturate((radius - dist) / radius);
                 atten = atten * atten * atten * atten;
