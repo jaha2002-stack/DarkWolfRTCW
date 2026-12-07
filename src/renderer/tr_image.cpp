@@ -950,6 +950,9 @@ image_t *R_CreateImageExt( const char *name, const byte *pic, int width, int hei
 		ri.Printf( PRINT_ALL, "P02A_TEXTURE_SOURCE id=%u name=%s source=%dx%d upload=%dx%d requested=%d enabled=%d lightmap=%d\n",
 			(unsigned)image->texnum, image->imgName, image->width, image->height,
 			image->uploadWidth, image->uploadHeight, (int)requestedMip, (int)image->mipmap, (int)isLightmap );
+		ri.Printf( PRINT_ALL, "P02A_TEXTURE_FORMAT id=%u internal=0x%x compressionMode=%d textureBits=%d maxSize=%d picmip=%d picmip2=%d lowMem=%d\n",
+			(unsigned)image->texnum, (unsigned)image->internalFormat, (int)glConfig.textureCompression,
+			r_texturebits->integer, glConfig.maxTextureSize, r_picmip->integer, r_picmip2->integer, r_lowMemTextureSize->integer );
 	}
 
 	glTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, glWrapClampMode );
@@ -1511,6 +1514,10 @@ breakOut:;
 		}
 	}
 
+	if ( r_dxrTextureAudit && r_dxrTextureAudit->integer ) {
+		ri.Printf( PRINT_ALL, "P02A_TEXTURE_DECODE file=%s decoder=TGA size=%dx%d sourceBits=%u type=%u\n",
+			name, columns, rows, (unsigned)targa_header.pixel_size, (unsigned)targa_header.image_type );
+	}
 	ri.FS_FreeFile( buffer );
 }
 
@@ -1638,6 +1645,12 @@ static void LoadJPG( const char *filename, unsigned char **pic, int *width, int 
 	/* We can ignore the return value since suspension is not possible
 	 * with the stdio data source.
 	 */
+
+	if ( r_dxrTextureAudit && r_dxrTextureAudit->integer ) {
+		ri.Printf( PRINT_ALL, "P02A_TEXTURE_DECODE file=%s decoder=JPEG size=%ux%u components=%d colorSpace=%d outputSpace=%d outputComponents=%d\n",
+			filename, (unsigned)cinfo.output_width, (unsigned)cinfo.output_height, cinfo.num_components,
+			(int)cinfo.jpeg_color_space, (int)cinfo.out_color_space, cinfo.output_components );
+	}
 
 	/* Step 8: Release JPEG decompression object */
 

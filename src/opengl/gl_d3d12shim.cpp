@@ -6232,6 +6232,9 @@ static void FlushImmediate(GLenum mode, const GLVertex* src, size_t n)
 				(unsigned)g_gl.boundTexture[0], tex0->srvIndex, (unsigned)d.Width, d.Height, (unsigned)d.MipLevels,
 				key.textureAnisotropy, key.textureUVMode, (unsigned)tex0->minFilter, (unsigned)tex0->magFilter,
 				(unsigned)g_gl.blend, (unsigned)g_gl.alphaTest, (unsigned)key.useARBPrograms);
+			Com_Printf("P02A_TEXTURE_GPU_FORMAT id=%u dxgi=%u compressed=%u cpuBaseBytes=%llu\n",
+				(unsigned)g_gl.boundTexture[0], (unsigned)d.Format, (unsigned)tex0->compressed,
+				(unsigned long long)tex0->sysmem.size());
 		}
 	}
 	const size_t markerCursor = g_gl.queryMarkers.size();
