@@ -2517,7 +2517,7 @@ void RayGen()
     if (depthSample <= 0.0 || depthSample >= 1.0)
     {
         float3 background = NeedsResolvePass() ? albedoSample.rgb : ApplyOutputPost(albedoSample.rgb);
-        gOutputTex[pixel] = float4(background, albedoSample.a);
+        gOutputTex[pixel] = (gDebugEffect == 8) ? 0.0 : float4(background, albedoSample.a);
         return;
     }
 
@@ -2541,6 +2541,8 @@ void RayGen()
     const float3 luminance = float3(0.2126, 0.7152, 0.0722);
     float mapLightEnergy = 0.0;
     float mapShadowLoss = 0.0;
+    float pointFillEnergy = 0.0;
+    float pointFillVisibility = 0.0;
 
     if (gSkyEnabled != 0)
     {
@@ -2607,6 +2609,11 @@ void RayGen()
                     mapLightEnergy += energy;
                     mapShadowLoss += energy * (1.0 - shadow);
                 }
+                else if (gDebugEffect == 8 && i == gCameraFillIndex)
+                {
+                    pointFillEnergy = dot(max(light.color * pointWeight, 0.0), luminance);
+                    pointFillVisibility = shadow;
+                }
                 specularAccum += ComputeSpecular(N, V, L, light.color, intensity, atten, shadow, baseAlbedo);
             }
             else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
@@ -2653,6 +2660,17 @@ void RayGen()
 )DXRHLSL",
 R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a, 0.0), luminance);
     float mapVisibility = 1.0 - saturate(mapShadowLoss / max(mapLightEnergy + ambientEnergy, 0.001));
+    if (gDebugEffect == 8)
+    {
+        // Raw diagnostic channels. Zero energy identifies a pixel with no coverage.
+        float ambientFillEnergy = dot(max(ambientFill, 0.0), luminance);
+        float fillEnergy = pointFillEnergy + ambientFillEnergy;
+        float fillVisibility = (ambientFillEnergy > 0.0) ? mapVisibility : pointFillVisibility;
+        float shadowMask = (mapLightEnergy > 0.0) ? saturate(1.0 - mapShadowLoss / mapLightEnergy) : 0.0;
+        gOutputTex[pixel] = float4(mapLightEnergy / (1.0 + mapLightEnergy), shadowMask,
+                                  fillEnergy / (1.0 + fillEnergy), fillVisibility);
+        return;
+    }
     // Fill brightens the existing shading and uses the map's RT visibility.
     // A camera-relative emitter must not produce its own moving shadows here.
     lightingAccum += ambientFill * mapVisibility;
@@ -3617,7 +3635,7 @@ void glRaytracingLightingSetDebugMode(uint32_t mode)
 	g_glRaytracingLighting.constants.debugMode = mode;
 }
 
-bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
+bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, bool diagnostic)
 {
 	if (glRaytracingShouldAbortWork())
 		return false;
@@ -3627,14 +3645,14 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 
 	// Re-use the previous full-resolution DXR lighting texture on optional
 	// interval frames. No low-resolution upscale or block composite is used.
-	if (pass->outputTexture != g_glRaytracingCleanVisualLastOutput)
+	if (!diagnostic && pass->outputTexture != g_glRaytracingCleanVisualLastOutput)
 	{
 		g_glRaytracingCleanVisualLastOutput = pass->outputTexture;
 		g_glRaytracingCleanVisualDispatchFrame = 0;
 		g_glRaytracingCleanVisualHasOutput = 0;
 		g_glRaytracingLighting.historyValid = 0;
 	}
-	if (g_glRaytracingCleanVisualHasOutput &&
+	if (!diagnostic && g_glRaytracingCleanVisualHasOutput &&
 		g_glRaytracingCleanVisualPerformance.dispatchInterval > 1)
 	{
 		++g_glRaytracingCleanVisualDispatchFrame;
@@ -3664,6 +3682,9 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 		fabsf(effects.saturation - 1.0f) > 0.001f ||
 		fabsf(effects.contrast - 1.0f) > 0.001f ||
 		fabsf(effects.outputGamma - 1.0f) > 0.001f;
+
+	if (diagnostic && (needsResolve || !effects.dynamicLightsEnabled || !effects.maxLights))
+		return false;
 
 	if (needsResolve && !glRaytracingLightingEnsureLabTextures(pass))
 		return false;
@@ -3756,9 +3777,11 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 	g_glRaytracingCmd.cmdList->SetComputeRootConstantBufferView(
 		2,
 		g_glRaytracingLighting.constantBuffer.gpuVA);
-	g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
+	if (!diagnostic)
+		g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
 	g_glRaytracingCmd.cmdList->DispatchRays(&rays);
-	g_glRaytracingCmd.profile.End(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
+	if (!diagnostic)
+		g_glRaytracingCmd.profile.End(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
 
 	D3D12_RESOURCE_BARRIER uav = {};
 	uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -3852,11 +3875,12 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 			pass->outputTexture,
 			D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
 			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-		g_glRaytracingLighting.historyValid = 0;
+		if (!diagnostic)
+			g_glRaytracingLighting.historyValid = 0;
 	}
 
 	static ULONGLONG nextProfileLog = 0;
-	if (QD3D12_P01Enabled() && GetTickCount64() >= nextProfileLog)
+	if (!diagnostic && QD3D12_P01Enabled() && GetTickCount64() >= nextProfileLog)
 	{
 		nextProfileLog = GetTickCount64() + 1000;
 		const auto& lighting = g_glRaytracingLighting;
@@ -3884,7 +3908,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 		!glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "lighting list"))
 		return false;
 
-	if (!g_glRaytracingCmd.loggedFirstDispatch && (QD3D12_P00DiagnosticsEnabled() || QD3D12_P01Enabled()))
+	if (!diagnostic && !g_glRaytracingCmd.loggedFirstDispatch && (QD3D12_P00DiagnosticsEnabled() || QD3D12_P01Enabled()))
 	{
 		const LUID luid = g_glRaytracingCmd.device->GetAdapterLuid();
 		Com_Printf("P00 DXR first dispatch: %ux%u resolve=%u\n", rays.Width, rays.Height, unsigned(needsResolve));
@@ -3894,8 +3918,41 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 		g_glRaytracingCmd.loggedFirstDispatch = true;
 	}
 
-	g_glRaytracingCleanVisualHasOutput = 1;
+	if (!diagnostic)
+		g_glRaytracingCleanVisualHasOutput = 1;
 	return true;
+}
+
+bool glRaytracingLightingExecuteCapture(const glRaytracingLightingPassDesc_t& pass,
+	const glRaytracingLight_t& fill, bool diagnostics, const char* mode, uint64_t frame)
+{
+	auto& lighting = g_glRaytracingLighting;
+	const auto previousFill = lighting.cameraFill;
+	const bool hadFill = lighting.hasCameraFill;
+	const uint32_t previousEffect = lighting.constants.effects.debugEffect;
+	const uint32_t previousMode = lighting.constants.debugMode;
+	glRaytracingLightingSetCameraFill(fill);
+	lighting.constants.effects.debugEffect = diagnostics ? 8u : 0u;
+	lighting.constants.debugMode = 0;
+	const bool executed = glRaytracingLightingExecute(&pass, true);
+	lighting.constants.debugMode = previousMode;
+	lighting.constants.effects.debugEffect = previousEffect;
+	lighting.cameraFill = previousFill;
+	lighting.hasCameraFill = hadFill;
+
+	if (executed && diagnostics)
+	{
+		const auto logLight = [=](const glRaytracingLight_t& light, unsigned index, bool selected, bool camera) {
+			Com_Printf("P02_CAPTURE_LIGHT frame=%llu mode=%s index=%u selected=%u fill=%u type=%u origin=%.4f,%.4f,%.4f radius=%.4f intensity=%.4f color=%.4f,%.4f,%.4f\n",
+				frame, mode, index, unsigned(selected), unsigned(camera), light.type,
+				light.position.x, light.position.y, light.position.z, light.radius, light.intensity,
+				light.color.x, light.color.y, light.color.z);
+		};
+		for (unsigned i = 0; i < lighting.cpuLights.size(); ++i)
+			logLight(lighting.cpuLights[i], i, i < lighting.selectedSceneLightCount, false);
+		logLight(fill, lighting.selectedSceneLightCount, true, true);
+	}
+	return executed;
 }
 
 glRaytracingLight_t glRaytracingLightingMakePointLight(

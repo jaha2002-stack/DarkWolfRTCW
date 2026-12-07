@@ -447,11 +447,23 @@ static void R_TraceDXRFillOffset(trRefdef_t& scene, const vec3_t offset)
 	VectorCopy(end, scene.dxrFillOrigin);
 }
 
+static bool s_p02LightCaptureRequested = false;
+
+void R_P02LightCapture_f(void)
+{
+	if (!tr.world || !r_dxr || !r_dxr->integer || glConfig.smpActive)
+	{
+		ri.Printf(PRINT_ALL, "P02_LIGHT_CAPTURE rejected: a world view with DXR on and r_smp 0 is required\n");
+		return;
+	}
+	s_p02LightCaptureRequested = true;
+}
+
 static void R_SetDXRFillOrigin(trRefdef_t& scene)
 {
 	VectorCopy(scene.vieworg, scene.dxrFillOrigin);
-	if (!r_dxr || !r_dxr->integer || !r_dxrFallbackLight || !r_dxrFallbackLight->integer ||
-		r_dxrFallbackLight->integer == 2 ||
+	const bool pointFill = r_dxrFallbackLight && r_dxrFallbackLight->integer != 0 && r_dxrFallbackLight->integer != 2;
+	if (!r_dxr || !r_dxr->integer || (!pointFill && !scene.p02LightCapture) ||
 		(scene.rdflags & (RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL)) || CM_NumInlineModels() < 1)
 		return;
 
@@ -550,6 +562,9 @@ void RE_RenderScene( const refdef_t *fd ) {
 
 	tr.refdef.num_entities = r_numentities - r_firstSceneEntity;
 	tr.refdef.entities = &backEndData[tr.smpFrame]->entities[r_firstSceneEntity];
+	tr.refdef.p02LightCapture = s_p02LightCaptureRequested && !(fd->rdflags & (RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL));
+	if (tr.refdef.p02LightCapture)
+		s_p02LightCaptureRequested = false;
 	R_SetDXRFillOrigin(tr.refdef);
 
 	tr.refdef.num_dlights = r_numdlights - r_firstSceneDlight;

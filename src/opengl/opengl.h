@@ -1805,7 +1805,9 @@ void                       glRaytracingLightingSetExposure(float exposure);
 void                       glRaytracingLightingSetLegacyBlend(float legacyBlend);
 void                       glRaytracingLightingSetDebugMode(uint32_t mode);
 
-bool                       glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass);
+bool                       glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, bool diagnostic = false);
+bool                       glRaytracingLightingExecuteCapture(const glRaytracingLightingPassDesc_t& pass,
+    const glRaytracingLight_t& fill, bool diagnostics, const char* mode, uint64_t frame);
 
 glRaytracingLight_t        glRaytracingLightingMakePointLight(
 	float px, float py, float pz,
@@ -1826,7 +1828,13 @@ glRaytracingLight_t        glRaytracingLightingMakeRectLight(
 
 uint32_t                   glRaytracingLightingGetLightCount(void);
 
-void                       glLightScene(void);
+struct glP02LightCapture_t
+{
+    glRaytracingLight_t point;
+    glRaytracingLight_t ambient;
+};
+
+void                       glLightScene(const glP02LightCapture_t* capture = nullptr);
 
 ID3D12Device* QD3D12_GetDevice(void);
 ID3D12CommandQueue* QD3D12_GetQueue(void);

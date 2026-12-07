@@ -151,6 +151,9 @@ static HGLRC QD3D12_CreateGLContextHandle(HDC dc, QD3D12Window* window);
 
 extern bool D3D12_SwapBufferMultWindows;
 extern void __cdecl Com_Printf(const char* fmt, ...);
+extern int FS_FOpenFileWrite(const char* path);
+extern int FS_Write(const void* buffer, int len, int handle);
+extern void FS_FCloseFile(int handle);
 
 bool QD3D12_P00DiagnosticsEnabled()
 {
@@ -872,6 +875,8 @@ struct QD3D12Window
 	D3D12_RECT scissor{};
 
 	TextureResource lightingTexture;
+	ComPtr<ID3D12Resource> p02CaptureOutput;
+	ComPtr<ID3D12Resource> p02CaptureReadback;
 	UploadRing upload;
 	FrameResources frames[QD3D12_FrameCount];
 	QD3D12TimestampQueries<QD3D12_FrameCount * 2> profile;
@@ -8061,6 +8066,8 @@ void QD3D12_ReleaseWindowSizeResources(QD3D12Window& w)
 {
 	w.lightingTexture.texture.Reset();
 	w.lightingTexture.gpuValid = false;
+	w.p02CaptureOutput.Reset();
+	w.p02CaptureReadback.Reset();
 	for (UINT i = 0; i < QD3D12_FrameCount; ++i)
 	{
 		w.sceneColorBuffers[i].Reset();
@@ -9880,7 +9887,152 @@ static void QD3D12_ResolveSceneToOutputAndEnterNativePhase(QD3D12Window& w)
 	QD3D12_BindTargetsForCurrentPhase(w);
 }
 
-void glLightScene(void)
+static bool QD3D12_SaveP02CaptureImage(const char* name, UINT width, UINT height,
+	const uint8_t* data, UINT pitch, int channel)
+{
+	const size_t pixelBytes = channel < 0 ? 3 : 1;
+	const size_t rowBytes = size_t(width) * pixelBytes;
+	std::vector<uint8_t> tga(18 + rowBytes * height);
+	tga[2] = channel < 0 ? 2 : 3;
+	tga[12] = uint8_t(width);
+	tga[13] = uint8_t(width >> 8);
+	tga[14] = uint8_t(height);
+	tga[15] = uint8_t(height >> 8);
+	tga[16] = uint8_t(pixelBytes * 8);
+	tga[17] = 0x20; // DXGI readback starts with the top row.
+	for (UINT y = 0; y < height; ++y)
+	{
+		const uint8_t* source = data + size_t(y) * pitch;
+		uint8_t* dest = tga.data() + 18 + size_t(y) * rowBytes;
+		if (channel < 0)
+		{
+			for (UINT x = 0; x < width; ++x, source += 4, dest += 3)
+			{
+				dest[0] = source[2];
+				dest[1] = source[1];
+				dest[2] = source[0];
+			}
+		}
+		else
+		{
+			for (UINT x = 0; x < width; ++x)
+				dest[x] = source[size_t(x) * 4 + channel];
+		}
+	}
+	const int handle = FS_FOpenFileWrite(name);
+	if (!handle)
+		return false;
+	const int byteCount = static_cast<int>(tga.size());
+	const int written = FS_Write(tga.data(), byteCount, handle);
+	FS_FCloseFile(handle);
+	return written == byteCount;
+}
+
+static bool QD3D12_ReadP02Capture(QD3D12Window& window, ID3D12Resource* source,
+	D3D12_RESOURCE_STATES& state, ID3D12Resource* buffer, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint,
+	const char* prefix, bool diagnostics)
+{
+	ID3D12GraphicsCommandList* list = g_gl.cmdList.Get();
+	const auto originalState = state;
+	QD3D12_TransitionResource(list, source, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	D3D12_TEXTURE_COPY_LOCATION from = {source, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+	D3D12_TEXTURE_COPY_LOCATION to = {buffer, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+	to.PlacedFootprint = footprint;
+	list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+	QD3D12_TransitionResource(list, source, state, originalState);
+	QD3D12_ExecuteMainCommandListAndWait(window);
+
+	void* mapped = nullptr;
+	if (FAILED(buffer->Map(0, nullptr, &mapped)))
+		return false;
+
+	const auto& layout = footprint.Footprint;
+	const auto* pixels = static_cast<const uint8_t*>(mapped) + footprint.Offset;
+	char filename[128];
+	bool ok = true;
+	if (diagnostics)
+	{
+		static const char* const channels[] = {"map-energy", "map-visibility", "fill-energy", "fill-visibility"};
+		for (int channel = 0; channel < 4 && ok; ++channel)
+		{
+			snprintf(filename, sizeof(filename), "%s-%s.tga", prefix, channels[channel]);
+			ok = QD3D12_SaveP02CaptureImage(filename, layout.Width, layout.Height, pixels, layout.RowPitch, channel);
+		}
+	}
+	else
+	{
+		snprintf(filename, sizeof(filename), "%s.tga", prefix);
+		ok = QD3D12_SaveP02CaptureImage(filename, layout.Width, layout.Height, pixels, layout.RowPitch, -1);
+	}
+	const D3D12_RANGE noWrites = {};
+	buffer->Unmap(0, &noWrites);
+	return ok;
+}
+
+static bool QD3D12_CaptureP02Lighting(QD3D12Window& window, glRaytracingLightingPassDesc_t pass,
+	const glP02LightCapture_t& capture, uint64_t frame)
+{
+	if (g_gl.framePhase != QD3D12_FRAME_LOW_RES || pass.width > 8192 || pass.height > 8192 ||
+		pass.albedoFormat != DXGI_FORMAT_R8G8B8A8_UNORM)
+		return false;
+	D3D12_FEATURE_DATA_FORMAT_SUPPORT support = {pass.albedoFormat};
+	if (FAILED(g_gl.device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
+		!(support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE))
+		return false;
+
+	pass.outputFormat = pass.albedoFormat;
+	D3D12_RESOURCE_DESC texture = pass.albedoTexture->GetDesc();
+	texture.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+	D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
+	UINT64 bytes = 0;
+	g_gl.device->GetCopyableFootprints(&texture, 0, 1, 0, &footprint, nullptr, nullptr, &bytes);
+
+	D3D12_HEAP_PROPERTIES heap = {};
+	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+	auto outputState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	// Window-owned scratch survives any diagnostic dispatch submission failure.
+	if (!window.p02CaptureOutput && FAILED(g_gl.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture,
+		outputState, nullptr, IID_PPV_ARGS(&window.p02CaptureOutput))))
+		return false;
+	pass.outputTexture = window.p02CaptureOutput.Get();
+
+	heap.Type = D3D12_HEAP_TYPE_READBACK;
+	D3D12_RESOURCE_DESC readback = {};
+	readback.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	readback.Width = bytes;
+	readback.Height = 1;
+	readback.DepthOrArraySize = 1;
+	readback.MipLevels = 1;
+	readback.SampleDesc.Count = 1;
+	readback.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+	if (!window.p02CaptureReadback && FAILED(g_gl.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &readback,
+		D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&window.p02CaptureReadback))))
+		return false;
+	ID3D12Resource* buffer = window.p02CaptureReadback.Get();
+
+	char prefix[96];
+	snprintf(prefix, sizeof(prefix), "screenshots/p02-%llu-raster", frame);
+	if (!QD3D12_ReadP02Capture(window, pass.albedoTexture, window.sceneColorState[window.frameIndex],
+		buffer, footprint, prefix, false))
+		return false;
+
+	const struct { const char* name; const glRaytracingLight_t& fill; } modes[] = {
+		{"point", capture.point}, {"ambient", capture.ambient}
+	};
+	for (const auto& mode : modes)
+	{
+		snprintf(prefix, sizeof(prefix), "screenshots/p02-%llu-%s", frame, mode.name);
+		for (bool diagnostics : {false, true})
+		{
+			if (!glRaytracingLightingExecuteCapture(pass, mode.fill, diagnostics, mode.name, frame) ||
+				!QD3D12_ReadP02Capture(window, pass.outputTexture, outputState, buffer, footprint, prefix, diagnostics))
+				return false;
+		}
+	}
+	return true;
+}
+
+void glLightScene(const glP02LightCapture_t* capture)
 {
 	QD3D12HangScope watch("DXR lighting and composite");
 	const int width = (int)g_currentWindow->renderWidth;
@@ -10027,6 +10179,14 @@ void glLightScene(void)
 
 	// glRaytracingLightingExecute leaves the output texture in SRV state.
 	lightingTex.state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	if (capture)
+	{
+		const uint64_t frame = QD3D12_CurrentProfileStamp().frame;
+		const bool saved = QD3D12_CaptureP02Lighting(*g_currentWindow, pass, *capture, frame);
+		Com_Printf("P02_LIGHT_CAPTURE frame=%llu status=%s width=%u height=%u phase=opaque\n",
+			frame, saved ? "complete" : "incomplete", pass.width, pass.height);
+		cl = g_gl.cmdList.Get();
+	}
 
 	const UINT compositeQuery = g_currentWindow->frameIndex + QD3D12_FrameCount;
 	g_currentWindow->profile.Begin(cl, compositeQuery);

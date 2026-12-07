@@ -42,7 +42,9 @@ jobs:
             'fbacb5b35e9c31af463c847f1317dc27df040e4a25730e7572d0f6d3c5d96ae7',
             'c5aa37f3c65dfd6b3a3d6dae5570aeb6e1a6aedf0240e72c49d7965ad9049a39',
             '1ae7e9a21cf692ebf57de3d10e8d71a36f470dd14a37389725266565de54e29e',
-            '270d13dbeb861f9b2fec7d2f4bd332e65d76f453b416ec609e82a2985942dc0d'
+            '270d13dbeb861f9b2fec7d2f4bd332e65d76f453b416ec609e82a2985942dc0d',
+            '53a9677fd25ccc4dede81c09184a10a64c2a3d08161e632cc4994d943a8bb4cb',
+            'ccccd27614e522e9f580f922e4c259138a38d85c1806cb43b2aacfb8d1c26dc5'
           )) {
             throw "Unexpected change to the P02 lighting shader: $($shader.hlslSha256)"
           }
@@ -55,6 +57,6 @@ jobs:
       - name: Upload test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02-Light-Capture-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error

@@ -27,6 +27,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "tr_local.h"
+#include "../opengl/gl_d3d12profile.h"
 
 backEndData_t   *backEndData[SMP_FRAMES];
 backEndState_t backEnd;
@@ -1143,13 +1144,8 @@ static qboolean RB_DXRShouldRenderLighting(void)
 	return qtrue;
 }
 
-static void RB_AddDXRFallbackLightIfNeeded(void)
+static glRaytracingLight_t RB_MakeDXRFill(bool ambient)
 {
-	if (!r_dxrFallbackLight || !r_dxrFallbackLight->integer)
-	{
-		return;
-	}
-
 	const float radius = (r_dxrFallbackLightRadius && r_dxrFallbackLightRadius->value > 1.0f)
 		? r_dxrFallbackLightRadius->value
 		: 900.0f;
@@ -1157,15 +1153,14 @@ static void RB_AddDXRFallbackLightIfNeeded(void)
 		? r_dxrFallbackLightIntensity->value
 		: 6.0f;
 
-	if (r_dxrFallbackLight->integer == 2)
+	if (ambient)
 	{
 		glRaytracingLight_t fill = {};
 		fill.type = GL_RAYTRACING_LIGHT_TYPE_AMBIENT_FILL;
 		fill.color = {1.00f, 0.96f, 0.90f};
 		fill.intensity = intensity * 0.20f;
 		fill.skipLegacyShadow = 1.0f;
-		glRaytracingLightingSetCameraFill(fill);
-		return;
+		return fill;
 	}
 
 	const auto& origin = backEnd.refdef.dxrFillOrigin;
@@ -1175,7 +1170,7 @@ static void RB_AddDXRFallbackLightIfNeeded(void)
 		1.00f, 0.96f, 0.90f,
 		intensity);
 	light.skipLegacyShadow = 1.0f;
-	glRaytracingLightingSetCameraFill(light);
+	return light;
 }
 
 static glRaytracingEffectsOptions_t RB_BuildDXREffectsOptions(void)
@@ -1333,7 +1328,8 @@ static void RB_RunRaytracedLightingPass(void)
 		glRaytracingLightingSetDebugMode(0);
 	}
 
-	RB_AddDXRFallbackLightIfNeeded();
+	if (r_dxrFallbackLight && r_dxrFallbackLight->integer)
+		glRaytracingLightingSetCameraFill(RB_MakeDXRFill(r_dxrFallbackLight->integer == 2));
 
 	if (r_dxrDebug && r_dxrDebug->integer)
 	{
@@ -1381,7 +1377,22 @@ static void RB_RunRaytracedLightingPass(void)
 	// the same queue. A global glFinish here forces a full GPU idle every frame.
 	if (r_dxrCpuSync && r_dxrCpuSync->integer)
 		glFinish();
-	glLightScene();
+	if (backEnd.refdef.p02LightCapture && !backEnd.viewParms.isPortal)
+	{
+		const auto& scene = backEnd.refdef;
+		const uint64_t frame = QD3D12_CurrentProfileStamp().frame;
+		ri.Printf(PRINT_ALL,
+			"P02_CAPTURE_VIEW frame=%llu time=%d origin=%.4f,%.4f,%.4f forward=%.5f,%.5f,%.5f up=%.5f,%.5f,%.5f fov=%.3f,%.3f\n",
+			frame, scene.time, scene.vieworg[0], scene.vieworg[1], scene.vieworg[2],
+			scene.viewaxis[0][0], scene.viewaxis[0][1], scene.viewaxis[0][2],
+			scene.viewaxis[2][0], scene.viewaxis[2][1], scene.viewaxis[2][2], scene.fov_x, scene.fov_y);
+		const glP02LightCapture_t capture = {RB_MakeDXRFill(false), RB_MakeDXRFill(true)};
+		glLightScene(&capture);
+	}
+	else
+	{
+		glLightScene();
+	}
 	glRaytracingLightingClearLights(false);
 }
 

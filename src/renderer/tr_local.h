@@ -482,6 +482,7 @@ typedef struct {
 	float fov_x, fov_y;
 	vec3_t vieworg;
 	vec3_t dxrFillOrigin;
+	bool p02LightCapture;
 	vec3_t viewaxis[3];             // transformation matrix
 
 	int time;                       // time in milliseconds for shader effects and other time dependent rendering issues
@@ -1462,6 +1463,7 @@ void    R_ImageList_f( void );
 void    R_SkinList_f( void );
 void    R_ScreenShot_f( void );
 void    R_ScreenShotJPEG_f( void );
+void    R_P02LightCapture_f( void );
 
 void    R_InitFogTable( void );
 float   R_FogFactor( float s, float t );
