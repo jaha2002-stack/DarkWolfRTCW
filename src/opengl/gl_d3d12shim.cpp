@@ -1136,6 +1136,7 @@ struct GLState
 	bool textureAudit = false;
 	UINT64 lodDraws[3] = {};
 	UINT64 samplingDraws[3][2] = {};
+	UINT64 samplingNoDepthDraws[2] = {};
 
 	GLenum currentPrim = 0;
 	bool inBeginEnd = false;
@@ -2397,9 +2398,11 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
 		tex0->texture && !tex0->mipData.empty() && tex0->texture->GetDesc().MipLevels > 1 &&
 		tex0->minFilter == GL_LINEAR_MIPMAP_LINEAR && tex0->magFilter == GL_LINEAR)
 		key.textureAnisotropy = g_gl.textureAnisotropy;
-	// World fixed-function draws only; leave HUD and ARB programs unchanged.
-	if (!key.useARBPrograms && g_gl.depthTest)
-		key.textureUVMode = g_gl.textureUVMode;
+	// V2.4 scope 3 extends the accepted clean sampling to remaining fixed-function
+	// draws, including depth-disabled UI and overlays. Keep batch mode in 0..2
+	// so existing audit indices and LOD eligibility are unchanged. ARB untouched.
+	if (!key.useARBPrograms && (g_gl.depthTest || g_gl.textureUVMode == 3))
+		key.textureUVMode = g_gl.textureUVMode == 3 ? 2u : g_gl.textureUVMode;
 	// No LOD experiment on lightmaps, UI, alpha/blend, ARB or non-mipped textures.
 	// AF eligibility was checked above; require the accepted clean UV mode.
 	if (key.textureAnisotropy && key.textureUVMode == 2)
@@ -5009,6 +5012,10 @@ static void QD3D12_P01ReportWindow(const QD3D12Window& w)
 					g_gl.samplingDraws[m][0], g_gl.samplingDraws[m][1]);
 			g_gl.samplingDraws[m][0] = g_gl.samplingDraws[m][1] = 0;
 		}
+		if (g_gl.samplingNoDepthDraws[0] || g_gl.samplingNoDepthDraws[1])
+			Com_Printf("P02A_UV_SCOPE_SUBMITTED depthOffLegacy=%llu depthOffClean=%llu\n",
+				g_gl.samplingNoDepthDraws[0], g_gl.samplingNoDepthDraws[1]);
+		g_gl.samplingNoDepthDraws[0] = g_gl.samplingNoDepthDraws[1] = 0;
 		for (UINT m = 0; m < 3; ++m)
 		{
 			if (g_gl.lodDraws[m])
@@ -6713,6 +6720,9 @@ static void QD3D12_FlushQueuedBatches()
 		g_gl.cmdList->DrawInstanced((UINT)count, 1, 0, 0);
 		if (g_gl.textureAudit && !batch.key.useARBPrograms && batch.key.depthTest && batch.key.useTex0 > 0.5f)
 			++g_gl.samplingDraws[batch.key.textureUVMode][batch.key.textureAnisotropy ? 1 : 0];
+		if (g_gl.textureAudit && !batch.key.useARBPrograms && !batch.key.depthTest &&
+			(batch.key.useTex0 > 0.5f || batch.key.useTex1 > 0.5f))
+			++g_gl.samplingNoDepthDraws[batch.key.textureUVMode == 2 ? 1 : 0];
 		if (g_gl.textureAudit && batch.key.textureAnisotropy && batch.key.textureUVMode == 2)
 			++g_gl.lodDraws[batch.key.textureLODMode];
 	}
@@ -10481,7 +10491,7 @@ void APIENTRY glTextureAnisotropyui(GLuint level)
 
 void APIENTRY glTextureSamplingModeui(GLuint mode, GLboolean audit)
 {
-	g_gl.textureUVMode = mode > 2 ? 2u : mode;
+	g_gl.textureUVMode = mode > 3 ? 2u : mode;
 	g_gl.textureAudit = audit != GL_FALSE;
 }
 
