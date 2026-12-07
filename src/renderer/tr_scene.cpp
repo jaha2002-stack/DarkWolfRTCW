@@ -463,6 +463,7 @@ void R_P02LightCapture_f(void)
 static struct {
     bool valid;
     int time;
+    int mode;
     vec3_t view;
     vec3_t offset;
     int lastLogTime;
@@ -473,13 +474,13 @@ void R_ResetDXRFillTransition(void)
     memset(&s_dxrFillTransition, 0, sizeof(s_dxrFillTransition));
 }
 
-static void R_SmoothDXRFillOffset(trRefdef_t& scene)
+static void R_SmoothDXRFillOffset(trRefdef_t& scene, int mode)
 {
     vec3_t target, movement;
     VectorSubtract(scene.dxrFillOrigin, scene.vieworg, target);
     VectorSubtract(scene.vieworg, s_dxrFillTransition.view, movement);
     const int dt = scene.time - s_dxrFillTransition.time;
-    const bool reset = !s_dxrFillTransition.valid || dt < 0 || dt > 250 ||
+    const bool reset = !s_dxrFillTransition.valid || s_dxrFillTransition.mode != mode || dt < 0 || dt > 250 ||
                        DotProduct(movement, movement) > 128.0f * 128.0f;
     if (reset)
     {
@@ -490,16 +491,19 @@ static void R_SmoothDXRFillOffset(trRefdef_t& scene)
     {
         // Frame-rate independent exponential response, bounded offset velocity.
         const float seconds = float(dt) * 0.001f;
-        const float alpha = 1.0f - expf(-seconds / 0.09f);
+        const float tau = mode == 4 ? 0.020f : 0.090f;
+        const float maxSpeed = mode == 4 ? 2500.0f : 450.0f;
+        const float alpha = 1.0f - expf(-seconds / tau);
         vec3_t delta;
         VectorSubtract(target, s_dxrFillTransition.offset, delta);
         const float distance = VectorLength(delta);
         float step = alpha;
-        if (distance > 0.0001f && distance * step > 450.0f * seconds)
-            step = (450.0f * seconds) / distance;
+        if (distance > 0.0001f && distance * step > maxSpeed * seconds)
+            step = (maxSpeed * seconds) / distance;
         VectorMA(s_dxrFillTransition.offset, step, delta, s_dxrFillTransition.offset);
     }
     s_dxrFillTransition.valid = true;
+    s_dxrFillTransition.mode = mode;
     s_dxrFillTransition.time = scene.time;
     VectorCopy(scene.vieworg, s_dxrFillTransition.view);
     VectorAdd(scene.vieworg, s_dxrFillTransition.offset, scene.dxrFillOrigin);
@@ -523,7 +527,13 @@ static void R_SetDXRFillOrigin(trRefdef_t& scene)
 	const bool pointFill = r_dxrFallbackLight && r_dxrFallbackLight->integer != 0 && r_dxrFallbackLight->integer != 2;
 	if (!r_dxr || !r_dxr->integer || (!pointFill && !scene.p02LightCapture) ||
 		(scene.rdflags & (RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL)) || CM_NumInlineModels() < 1)
-		return;
+    {
+        // Do not carry filter state across disabled fill or non-world views.
+        // Auxiliary views must not reset history for a still-active world view.
+        if (!(scene.rdflags & (RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL)))
+            R_ResetDXRFillTransition();
+        return;
+    }
 
 	// Separate the light and view rays, independent of the camera yaw and pitch.
 	// Raise the source first to keep some parallax when a nearby wall clips the side offset.
@@ -542,10 +552,19 @@ static void R_SetDXRFillOrigin(trRefdef_t& scene)
         R_ResetDXRFillTransition();
         return;
     }
+    if (mode == 3)
+    {
+        // Diagnostic only: continuous world-axis offset without clipping or history.
+        // It may enter solid geometry, so never use it with RT shadows.
+        R_ResetDXRFillTransition();
+        VectorAdd(scene.vieworg, rise, scene.dxrFillOrigin);
+        VectorAdd(scene.dxrFillOrigin, side, scene.dxrFillOrigin);
+        return;
+    }
     R_TraceDXRFillOffset(scene, rise);
     R_TraceDXRFillOffset(scene, side);
-    if (mode == 1)
-        R_SmoothDXRFillOffset(scene);
+    if (mode == 1 || mode == 4)
+        R_SmoothDXRFillOffset(scene, mode);
     else
         R_ResetDXRFillTransition();
 }
