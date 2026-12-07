@@ -2616,7 +2616,8 @@ void RayGen()
                 }
                 specularAccum += ComputeSpecular(N, V, L, light.color, intensity, atten, shadow, baseAlbedo);
             }
-            else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
+)DXRHLSL",
+R"DXRHLSL(            else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
             {
                 float atten = saturate((radius - dist) / radius);
                 atten = atten * atten * atten * atten;
