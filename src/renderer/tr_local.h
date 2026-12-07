@@ -1213,6 +1213,7 @@ extern cvar_t   *r_dxrSceneLightGain;
 extern cvar_t   *r_dxrCameraSpecular;
 extern cvar_t   *r_dxrCameraSpecularPower;
 extern cvar_t   *r_dxrMaterialSpecular;
+extern cvar_t   *r_dxrIndependentLighting;
 extern cvar_t   *r_dxrSpecularStrength;
 extern cvar_t   *r_dxrSpecularPower;
 extern cvar_t   *r_dxrDenoiser;

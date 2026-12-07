@@ -1390,6 +1390,22 @@ static void RB_RunRaytracedLightingPass(void)
 	glRaytracingLightingSetCameraSpecular(r_dxrCameraSpecular ? r_dxrCameraSpecular->value : 1.0f,
 		r_dxrCameraSpecularPower ? r_dxrCameraSpecularPower->value : 0.0f,
 		r_dxrMaterialSpecular && r_dxrMaterialSpecular->integer != 0);
+	// The experimental fill split is only supported by the current unshadowed profile.
+	const bool allowIndependent = r_dxrFallbackLight && r_dxrFallbackLight->integer == 1 &&
+		r_dxrShadows && !r_dxrShadows->integer &&
+		r_dxrDynamicLightShadows && !r_dxrDynamicLightShadows->integer &&
+		r_dxrContactShadows && !r_dxrContactShadows->integer &&
+		!backEnd.refdef.p02LightCapture;
+	const int requestedIndependent = r_dxrIndependentLighting ? r_dxrIndependentLighting->integer : 0;
+	const uint32_t independent = allowIndependent && requestedIndependent >= 1 && requestedIndependent <= 2 ?
+		(uint32_t)requestedIndependent : 0u;
+	glRaytracingLightingSetIndependentMode(independent);
+	static int lastIndependent = -1;
+	if (lastIndependent != (int)independent)
+	{
+		ri.Printf(PRINT_ALL, "P02A_INDEPENDENT_LIGHT mode=%u sceneGain=%.2f\n", independent, sceneLightGain);
+		lastIndependent = (int)independent;
+	}
 
 	if (r_dxrDebug && r_dxrDebug->integer)
 	{

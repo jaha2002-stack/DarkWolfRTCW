@@ -139,6 +139,7 @@ cvar_t  *r_dxrSceneLightGain;
 cvar_t  *r_dxrCameraSpecular;
 cvar_t  *r_dxrCameraSpecularPower;
 cvar_t  *r_dxrMaterialSpecular;
+cvar_t  *r_dxrIndependentLighting;
 cvar_t  *r_dxrSpecularStrength;
 cvar_t  *r_dxrSpecularPower;
 cvar_t  *r_dxrDenoiser;
@@ -1172,6 +1173,7 @@ void R_Register( void ) {
 	r_dxrCameraSpecular = ri.Cvar_Get( "r_dxrCameraSpecular", "1", 0 );
 	r_dxrCameraSpecularPower = ri.Cvar_Get( "r_dxrCameraSpecularPower", "0", 0 );
 	r_dxrMaterialSpecular = ri.Cvar_Get( "r_dxrMaterialSpecular", "0", 0 );
+	r_dxrIndependentLighting = ri.Cvar_Get( "r_dxrIndependentLighting", "0", 0 );
 	r_dxrSpecularStrength = ri.Cvar_Get( "r_dxrSpecularStrength", "1.0", CVAR_ARCHIVE );
 	r_dxrSpecularPower = ri.Cvar_Get( "r_dxrSpecularPower", "48", CVAR_ARCHIVE );
 	r_dxrDenoiser = ri.Cvar_Get( "r_dxrDenoiser", "0", CVAR_ARCHIVE );

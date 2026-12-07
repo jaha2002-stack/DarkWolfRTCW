@@ -1813,7 +1813,7 @@ struct glRaytracingLightingConstants_t
 	uint32_t passMode;
 	uint32_t cameraFillIndex;
 	float sceneLightGain;
-	float cameraSpecular[4]; // strength, power override (0 = legacy), reserved
+	float cameraSpecular[4]; // strength, power override, material-aware flag, independent mode
 };
 
 static_assert(sizeof(glRaytracingEffectsOptions_t) == 256, "DXR Lab effects constants must stay cbuffer-compatible");
@@ -2538,6 +2538,25 @@ void RayGen()
     uint geoFlag = packedFlags & 3u;
     uint materialClass = packedFlags >> 2u;
     bool metalSurface = geoFlag == GEOMETRY_FLAG_METAL;
+    // V2.3.1: opt-in split. Preserve metallic/weapon specular while removing
+    // position-dependent camera diffuse and nonmetal camera highlights.
+    bool independentFill = gCameraSpecular.w >= 0.5;
+    bool classifiedMetal = metalSurface || materialClass == 5u || materialClass == 8u;
+    float mapSpecScale = 1.0;
+    float mapSpecPower = 0.0;
+    if (gCameraSpecular.w >= 1.5 && !classifiedMetal)
+    {
+        // Keep a subdued broad response for dielectrics; no global specular disable.
+        mapSpecScale = 0.12;
+        mapSpecPower = 12.0;
+        switch (materialClass)
+        {
+            case 3u: mapSpecScale = 0.18; mapSpecPower = 16.0; break;
+            case 4u: mapSpecScale = 0.30; mapSpecPower = 24.0; break;
+            case 6u: mapSpecScale = 0.18; mapSpecPower = 16.0; break;
+            case 7u: mapSpecScale = 0.45; mapSpecPower = 32.0; break;
+        }
+    }
 
     float cavity = ComputeCavity(pixel, worldPos, N);
     float microShadow = lerp(0.90, 1.0, cavity);
@@ -2574,7 +2593,7 @@ void RayGen()
             float shadow = SunShadow(worldPos, N, pixel);
             debugShadow = min(debugShadow, shadow);
             lightingAccum += gSunColor.rgb * (gSunIntensity * ndl * shadow);
-            specularAccum += ComputeSpecular(N, V, L, gSunColor.rgb, gSunIntensity, 1.0, shadow, baseAlbedo, metalSurface, 0.0);
+            specularAccum += ComputeSpecular(N, V, L, gSunColor.rgb, gSunIntensity, 1.0, shadow, baseAlbedo, metalSurface, mapSpecPower) * mapSpecScale;
         }
     }
 
@@ -2594,6 +2613,19 @@ void RayGen()
 
             // Keep visibility and diagnostic energy in the original units.
             float sceneGain = light.skipLegacyShadow == 0.0 ? gSceneLightGain : 1.0;
+            // Apply the existing scene gain to map diffuse, not to specular in the split modes.
+            float sceneSpecGain = independentFill ? 1.0 : sceneGain;
+            bool splitCamera = independentFill && i == gCameraFillIndex &&
+                light.type == GL_RAYTRACING_LIGHT_TYPE_POINT;
+            if (splitCamera)
+            {
+                // No radius cutoff or normal/light-direction dependence for this diffuse term.
+                // 0.4 * 8 reproduces the previously tested ambient level 3.2;
+                // local map diffuse is separately strengthened in F2/F3.
+                ambientFill += light.color * (intensity * 0.40);
+                if (!classifiedMetal)
+                    continue;
+            }
             float radius = max(light.radius * max(gDynamicLightRadiusScale, 0.01), 0.01);
             float3 toCenter = light.position - worldPos;
             float distanceSq = dot(toCenter, toCenter);
@@ -2615,7 +2647,8 @@ void RayGen()
                     shadow = PointLightShadow(worldPos, N, light, toCenter, dist, pixel, mask, pointLightBlockers);
                 debugShadow = min(debugShadow, shadow);
                 float pointWeight = intensity * atten * ndl;
-                lightingAccum += light.color * (pointWeight * shadow * sceneGain);
+                if (!splitCamera)
+                    lightingAccum += light.color * (pointWeight * shadow * sceneGain);
                 if (light.skipLegacyShadow == 0.0)
                 {
                     float energy = dot(max(light.color * pointWeight, 0.0), luminance);
@@ -2630,8 +2663,8 @@ void RayGen()
                 // Only the auxiliary point fill has independent specular controls.
                 // Diffuse, map light energy, visibility and scene-light specular are unchanged.
                 bool cameraFill = (i == gCameraFillIndex);
-                float cameraScale = cameraFill ? gCameraSpecular.x : 1.0;
-                float cameraPower = cameraFill ? gCameraSpecular.y : 0.0;
+                float cameraScale = cameraFill ? gCameraSpecular.x : mapSpecScale;
+                float cameraPower = cameraFill ? gCameraSpecular.y : mapSpecPower;
                 if (cameraFill && gCameraSpecular.z > 0.5)
                 {
                     // CPU material classes 1..8. Unknowns are conservative; skeletal bits remain independent.
@@ -2653,7 +2686,7 @@ void RayGen()
                     cameraPower = power;
                 }
                 if (cameraScale > 0.0)
-                    specularAccum += ComputeSpecular(N, V, L, light.color, intensity * sceneGain, atten, shadow, baseAlbedo, metalSurface, cameraPower) * cameraScale;
+                    specularAccum += ComputeSpecular(N, V, L, light.color, intensity * sceneSpecGain, atten, shadow, baseAlbedo, metalSurface, cameraPower) * cameraScale;
             }
 )DXRHLSL",
 R"DXRHLSL(            else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
@@ -2679,7 +2712,7 @@ R"DXRHLSL(            else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
                     float ndl = saturate(dot(N, L));
                     float face = (light.twoSided != 0) ? abs(dot(light.normal, -L)) : saturate(dot(light.normal, -L));
                     rectDiffuseAccum += light.color * (intensity * ndl * face);
-                    rectSpecAccum += ComputeSpecular(N, V, L, light.color, intensity * face, 1.0, 1.0, baseAlbedo, metalSurface, 0.0);
+                    rectSpecAccum += ComputeSpecular(N, V, L, light.color, intensity * face, 1.0, 1.0, baseAlbedo, metalSurface, mapSpecPower) * mapSpecScale;
                 }
                 rectDiffuseAccum /= (float)lightSamples;
                 rectSpecAccum /= (float)lightSamples;
@@ -2692,7 +2725,7 @@ R"DXRHLSL(            else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
                     mapLightEnergy += dot(unshadowedDiffuse, luminance);
                     mapShadowLoss += dot(max(unshadowedDiffuse - shadowedDiffuse, 0.0), luminance);
                 }
-                specularAccum += rectSpecAccum * atten * shadow * sceneGain;
+                specularAccum += rectSpecAccum * atten * shadow * sceneSpecGain;
             }
         }
     }
@@ -3484,6 +3517,7 @@ bool glRaytracingLightingInit(void)
 	g_glRaytracingLighting.constants.sceneLightGain = 1.0f;
 	g_glRaytracingLighting.constants.cameraSpecular[0] = 1.0f;
 	g_glRaytracingLighting.constants.cameraSpecular[1] = 0.0f;
+	g_glRaytracingLighting.constants.cameraSpecular[3] = 0.0f;
 	g_glRaytracingLighting.constants.debugMode = 0u;
 	g_glRaytracingLighting.constants.effects = glRaytracingLightingDefaultEffectsOptions();
 	g_glRaytracingLighting.historyValid = 0;
@@ -3734,6 +3768,11 @@ void glRaytracingLightingSetCameraSpecular(float strength, float power, bool mat
 	g_glRaytracingLighting.constants.cameraSpecular[0] = glRaytracingClamp(strength, 0.0f, 1.0f);
 	g_glRaytracingLighting.constants.cameraSpecular[1] = power > 0.0f ? glRaytracingClamp(power, 2.0f, 256.0f) : 0.0f;
 	g_glRaytracingLighting.constants.cameraSpecular[2] = materialAware ? 1.0f : 0.0f;
+}
+
+void glRaytracingLightingSetIndependentMode(uint32_t mode)
+{
+	g_glRaytracingLighting.constants.cameraSpecular[3] = mode <= 2u ? (float)mode : 0.0f;
 }
 
 void glRaytracingLightingSetDebugMode(uint32_t mode)
