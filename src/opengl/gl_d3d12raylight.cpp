@@ -2371,7 +2371,7 @@ float ComputeCavity(uint2 pixel, float3 worldPos, float3 N)
     return 1.0 - cavity * 0.10;
 }
 
-float3 ComputeSpecular(float3 N, float3 V, float3 L, float3 lightColor, float intensity, float attenuation, float shadow, float3 baseAlbedo, bool metalSurface, float powerOverride)
+float3 ComputeSpecular(float3 N, float3 V, float3 L, float3 lightColor, float intensity, float attenuation, float shadow, float3 baseAlbedo, bool metalSurface, float powerOverride, bool boundedDielectric)
 {
     if (gEnableSpecular == 0 || gSpecularEnabled == 0 || gSpecularStrength <= 0.0)
         return 0.0;
@@ -2390,6 +2390,9 @@ float3 ComputeSpecular(float3 N, float3 V, float3 L, float3 lightColor, float in
     if (metalSurface)
         F0 = max(F0, 0.16);
     float3 fresnel = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
+    // Experimental dielectric response: never infer metallic F0 from bright stone.
+    if (boundedDielectric)
+        fresnel = (0.04 + 0.04 * pow(1.0 - VdotH, 5.0)).xxx;
     float energyNorm = (power + 8.0) * 0.125;
     return lightColor * (intensity * attenuation * shadow * NdotL) * fresnel * specPow * energyNorm * gSpecularStrength;
 }
@@ -2542,6 +2545,7 @@ void RayGen()
     // position-dependent camera diffuse and nonmetal camera highlights.
     bool independentFill = gCameraSpecular.w >= 0.5;
     bool classifiedMetal = metalSurface || materialClass == 5u || materialClass == 8u;
+    bool boundedDielectric = gCameraSpecular.w >= 2.5 && !classifiedMetal;
     float mapSpecScale = 1.0;
     float mapSpecPower = 0.0;
     if (gCameraSpecular.w >= 1.5 && !classifiedMetal)
@@ -2558,6 +2562,9 @@ void RayGen()
         }
     }
 
+    // Mode 4 isolates nonmetal scene specular without affecting metal or diffuse.
+    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
+        mapSpecScale = 0.0;
     float cavity = ComputeCavity(pixel, worldPos, N);
     float microShadow = lerp(0.90, 1.0, cavity);
     float3 albedo = lerp(baseAlbedo, baseAlbedo * cavity, 0.35) * microShadow;
@@ -2593,7 +2600,7 @@ void RayGen()
             float shadow = SunShadow(worldPos, N, pixel);
             debugShadow = min(debugShadow, shadow);
             lightingAccum += gSunColor.rgb * (gSunIntensity * ndl * shadow);
-            specularAccum += ComputeSpecular(N, V, L, gSunColor.rgb, gSunIntensity, 1.0, shadow, baseAlbedo, metalSurface, mapSpecPower) * mapSpecScale;
+            specularAccum += ComputeSpecular(N, V, L, gSunColor.rgb, gSunIntensity, 1.0, shadow, baseAlbedo, metalSurface, mapSpecPower, boundedDielectric) * mapSpecScale;
         }
     }
 
@@ -2657,11 +2664,11 @@ void RayGen()
                 }
                 else if (gDebugEffect == 8 && i == gCameraFillIndex)
                 {
-                    pointFillEnergy = dot(max(light.color * pointWeight, 0.0), luminance);
+)DXRHLSL",
+R"DXRHLSL(                    pointFillEnergy = dot(max(light.color * pointWeight, 0.0), luminance);
                     pointFillVisibility = shadow;
                 }
-)DXRHLSL",
-R"DXRHLSL(                // Only the auxiliary point fill has independent specular controls.
+                // Only the auxiliary point fill has independent specular controls.
                 // Diffuse, map light energy, visibility and scene-light specular are unchanged.
                 bool cameraFill = (i == gCameraFillIndex);
                 float cameraScale = cameraFill ? gCameraSpecular.x : mapSpecScale;
@@ -2687,7 +2694,7 @@ R"DXRHLSL(                // Only the auxiliary point fill has independent specu
                     cameraPower = power;
                 }
                 if (cameraScale > 0.0)
-                    specularAccum += ComputeSpecular(N, V, L, light.color, intensity * sceneSpecGain, atten, shadow, baseAlbedo, metalSurface, cameraPower) * cameraScale;
+                    specularAccum += ComputeSpecular(N, V, L, light.color, intensity * sceneSpecGain, atten, shadow, baseAlbedo, metalSurface, cameraPower, boundedDielectric && !cameraFill) * cameraScale;
             }
             else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
             {
@@ -2712,7 +2719,7 @@ R"DXRHLSL(                // Only the auxiliary point fill has independent specu
                     float ndl = saturate(dot(N, L));
                     float face = (light.twoSided != 0) ? abs(dot(light.normal, -L)) : saturate(dot(light.normal, -L));
                     rectDiffuseAccum += light.color * (intensity * ndl * face);
-                    rectSpecAccum += ComputeSpecular(N, V, L, light.color, intensity * face, 1.0, 1.0, baseAlbedo, metalSurface, mapSpecPower) * mapSpecScale;
+                    rectSpecAccum += ComputeSpecular(N, V, L, light.color, intensity * face, 1.0, 1.0, baseAlbedo, metalSurface, mapSpecPower, boundedDielectric) * mapSpecScale;
                 }
                 rectDiffuseAccum /= (float)lightSamples;
                 rectSpecAccum /= (float)lightSamples;
@@ -3772,7 +3779,7 @@ void glRaytracingLightingSetCameraSpecular(float strength, float power, bool mat
 
 void glRaytracingLightingSetIndependentMode(uint32_t mode)
 {
-	g_glRaytracingLighting.constants.cameraSpecular[3] = mode <= 2u ? (float)mode : 0.0f;
+	g_glRaytracingLighting.constants.cameraSpecular[3] = mode <= 4u ? (float)mode : 0.0f;
 }
 
 void glRaytracingLightingSetDebugMode(uint32_t mode)

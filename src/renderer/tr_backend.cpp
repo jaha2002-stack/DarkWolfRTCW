@@ -1397,7 +1397,7 @@ static void RB_RunRaytracedLightingPass(void)
 		r_dxrContactShadows && !r_dxrContactShadows->integer &&
 		!backEnd.refdef.p02LightCapture;
 	const int requestedIndependent = r_dxrIndependentLighting ? r_dxrIndependentLighting->integer : 0;
-	const uint32_t independent = allowIndependent && requestedIndependent >= 1 && requestedIndependent <= 2 ?
+	const uint32_t independent = allowIndependent && requestedIndependent >= 1 && requestedIndependent <= 4 ?
 		(uint32_t)requestedIndependent : 0u;
 	glRaytracingLightingSetIndependentMode(independent);
 	static int lastIndependent = -1;
