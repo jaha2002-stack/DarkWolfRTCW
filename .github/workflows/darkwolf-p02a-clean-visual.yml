@@ -1,0 +1,23 @@
+name: DarkWolf P02A Clean Visual Baseline
+on:
+  push:
+    branches: [research/p02a-clean-visual-baseline]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify source artifact and package without recompilation
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/package-p02a-clean-visual.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DarkWolf-IceBridge-P02A-Stable-DXR-Visual-Foundation-Clean-Visual-Baseline-Win64
+          path: dist/**
+          if-no-files-found: error
