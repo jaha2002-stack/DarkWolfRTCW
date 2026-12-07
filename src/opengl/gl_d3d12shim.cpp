@@ -1172,6 +1172,9 @@ struct GLState
 	ComPtr<ID3D12RootSignature> rootSig;
 	ComPtr<ID3D12RootSignature> postRootSig;
 	ComPtr<ID3D12PipelineState> postCopyPSO;
+	ComPtr<ID3D12PipelineState> postEdgeAAPSO[2];
+	UINT nativeEdgeAA = 0;
+	UINT nativeEdgeAALastSubmitted = UINT_MAX;
 	ComPtr<ID3D12PipelineState> postAdditivePSO;
 	ComPtr<ID3D12PipelineState> postDepthCopyPSO;
 
@@ -1184,6 +1187,7 @@ struct GLState
 	ComPtr<ID3DBlob> psUntexturedColorOnlyBlob;
 	ComPtr<ID3DBlob> postVsBlob;
 	ComPtr<ID3DBlob> postPsCopyBlob;
+	ComPtr<ID3DBlob> postPsEdgeAABlob[2];
 	ComPtr<ID3DBlob> postPsAddBlob;
 	ComPtr<ID3DBlob> postPsDepthCopyBlob;
 
@@ -1950,6 +1954,43 @@ VSOut VSMain(uint vid : SV_VertexID)
 float4 PSCopy(VSOut i) : SV_Target0
 {
     return gTex0.Sample(gSamp0, i.uv);
+}
+
+// Native-resolution directional luma edge filter (FXAA-style).
+// No temporal history, sharpening, or resolution reduction. Bounded blending
+// leaves low-contrast pixels untouched and avoids broad blur.
+float4 NativeEdgeAA(VSOut i, float absoluteThreshold, float relativeThreshold, float span, float blend)
+{
+    uint w,h;
+    gTex0.GetDimensions(w,h);
+    float2 px = 1.0 / float2(max(w,1u),max(h,1u));
+    float2 uv = i.uv;
+    float4 m = gTex0.SampleLevel(gSamp0,uv,0);
+    const float3 weights = float3(0.299,0.587,0.114);
+    float lm = dot(m.rgb,weights);
+    float nw = dot(gTex0.SampleLevel(gSamp0,uv+px*float2(-1,-1),0).rgb,weights);
+    float ne = dot(gTex0.SampleLevel(gSamp0,uv+px*float2(1,-1),0).rgb,weights);
+    float sw = dot(gTex0.SampleLevel(gSamp0,uv+px*float2(-1,1),0).rgb,weights);
+    float se = dot(gTex0.SampleLevel(gSamp0,uv+px*float2(1,1),0).rgb,weights);
+    float lo = min(lm,min(min(nw,ne),min(sw,se)));
+    float hi = max(lm,max(max(nw,ne),max(sw,se)));
+    float range = hi-lo;
+    [branch] if (range < max(absoluteThreshold,hi*relativeThreshold)) return m;
+    float2 dir = float2(-((nw+ne)-(sw+se)),(nw+sw)-(ne+se));
+    float reduce = max((nw+ne+sw+se)*0.03125,0.0078125);
+    dir = clamp(dir/(min(abs(dir.x),abs(dir.y))+reduce),-span,span)*px;
+    float3 a = 0.5*(gTex0.SampleLevel(gSamp0,uv-dir/6.0,0).rgb+
+                    gTex0.SampleLevel(gSamp0,uv+dir/6.0,0).rgb);
+    // The short directional pair limits texture softening.
+    return float4(lerp(m.rgb,a,blend),m.a);
+}
+float4 PSEdgeAAConservative(VSOut i) : SV_Target0
+{
+    return NativeEdgeAA(i,0.075,0.20,4.0,0.80);
+}
+float4 PSEdgeAABalanced(VSOut i) : SV_Target0
+{
+    return NativeEdgeAA(i,0.04,0.125,6.0,1.0);
 }
 
 float4 PSAdd(VSOut i) : SV_Target0
@@ -3719,7 +3760,20 @@ static void QD3D12_RunUpscalerOrBlit(QD3D12Window& w)
 
 	const float clearColor[4] = { 0, 0, 0, 1 };
 	cl->ClearRenderTargetView(CurrentBackBufferRTV(), clearColor, 0, nullptr);
-	QD3D12_PostFullscreenPass(cl, g_gl.postCopyPSO.Get(), upscaleInputSrv, CurrentBackBufferRTV(), outputViewport, outputScissor);
+	// Replace only the existing native-resolution DXR scene blit, before late
+	// transparency and HUD. Never filter menus/fallback raster or upscalers.
+	UINT aa = (!w.isPbuffer && g_gl.raytracedLightingReadyThisFrame &&
+		g_gl.upscalerBackend == QD3D12_UPSCALER_NONE &&
+		w.renderWidth == w.width && w.renderHeight == w.height) ? g_gl.nativeEdgeAA : 0u;
+	ID3D12PipelineState* pso = g_gl.postCopyPSO.Get();
+	if (aa && g_gl.postEdgeAAPSO[aa-1]) pso = g_gl.postEdgeAAPSO[aa-1].Get();
+	else aa = 0;
+	if (g_gl.nativeEdgeAALastSubmitted != aa) {
+		Com_Printf("P02A_EDGE_AA_SUBMITTED mode=%u render=%ux%u output=%ux%u\\n", aa,
+			w.renderWidth,w.renderHeight,w.width,w.height);
+		g_gl.nativeEdgeAALastSubmitted = aa;
+	}
+	QD3D12_PostFullscreenPass(cl, pso, upscaleInputSrv, CurrentBackBufferRTV(), outputViewport, outputScissor);
 }
 
 static void QD3D12_CreateDevice()
@@ -4230,6 +4284,8 @@ static void QD3D12_CompileShaders()
 	g_gl.psUntexturedColorOnlyBlob = CompileShaderVariant("PSMainUntexturedColorOnly", "ps_5_0");
 	g_gl.postVsBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "VSMain", "vs_5_0");
 	g_gl.postPsCopyBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSCopy", "ps_5_0");
+	g_gl.postPsEdgeAABlob[0] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSEdgeAAConservative", "ps_5_0");
+	g_gl.postPsEdgeAABlob[1] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSEdgeAABalanced", "ps_5_0");
 	g_gl.postPsAddBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSAdd", "ps_5_0");
 	g_gl.postPsDepthCopyBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSDepthCopy", "ps_5_0");
 }
@@ -4386,6 +4442,10 @@ static void QD3D12_CreatePSOs()
 	d.DepthStencilState.StencilEnable = FALSE;
 
 	QD3D12_CHECK(g_gl.device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_gl.postCopyPSO)));
+	for (UINT i = 0; i < 2; ++i) {
+		d.PS = { g_gl.postPsEdgeAABlob[i]->GetBufferPointer(), g_gl.postPsEdgeAABlob[i]->GetBufferSize() };
+		QD3D12_CHECK(g_gl.device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_gl.postEdgeAAPSO[i])));
+	}
 
 	d.PS = { g_gl.postPsAddBlob->GetBufferPointer(), g_gl.postPsAddBlob->GetBufferSize() };
 	d.BlendState.RenderTarget[0].BlendEnable = TRUE;
@@ -10496,6 +10556,11 @@ void APIENTRY glTextureSamplingModeui(GLuint mode, GLboolean audit)
 {
 	g_gl.textureUVMode = mode > 3 ? 2u : mode;
 	g_gl.textureAudit = audit != GL_FALSE;
+}
+
+void APIENTRY glNativeEdgeAAModeui(GLuint mode)
+{
+	g_gl.nativeEdgeAA = mode <= 2u ? mode : 0u;
 }
 
 void APIENTRY glTextureLODModeui(GLuint mode)
