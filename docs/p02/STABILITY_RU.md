@@ -1,2 +1,2 @@
-# P02B.3 — Original Lightmap Compatibility
-Same B2 assets. F1 reference, F2 eligible original BSP lightmaps. F3 captures A/B/A automatically; stay still until P02B_LIGHTMAP_COMPARE_DONE. Both keep original software look, native resolution, VSync, AA, DXR and exposure unchanged. Check 3–4 views (dark corridor/torch, wall/corner, outdoor snow/tower), door/NPC and UI in motion. F11 existing internal capture optional if visible defect; F12 final TGA. Exit and send one ZIP. F1 restores reference, no restart. No production promotion until acceptance.
+# B3 accepted original lightmaps
+Default lightmap1, VSync1, AA1, cap75. F1 diagnostic old lightmap path, F2 accepted path. F3 comparison returns F2. Run 48294245325 hardware accepted. No graphics source changes in promotion.
