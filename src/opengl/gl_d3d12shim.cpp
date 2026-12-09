@@ -296,6 +296,14 @@ QD3D12HangScope::~QD3D12HangScope()
 }
 
 static std::atomic<bool> g_p01Replay{ false };
+static std::atomic<bool> g_finalCaptureRequested{ false };
+static bool g_finalCapturePresentScope = false; // renderer thread only
+void QD3D12_RequestFinalCapture()
+{
+	g_finalCaptureRequested.store(true, std::memory_order_release);
+}
+static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, GLsizei height, std::vector<uint8_t>& outRGBA, bool finalCapture = false);
+static bool QD3D12_SaveP02CaptureImage(const char* name, UINT width, UINT height, const uint8_t* data, UINT pitch, int channel);
 
 void QD3D12_P01SetReplay(bool replay)
 {
@@ -1172,6 +1180,11 @@ struct GLState
 	ComPtr<ID3D12RootSignature> rootSig;
 	ComPtr<ID3D12RootSignature> postRootSig;
 	ComPtr<ID3D12PipelineState> postCopyPSO;
+	ComPtr<ID3D12PipelineState> postEdgeAAPSO[2];
+	ComPtr<ID3D12RootSignature> postGeometryAARootSig;
+	ComPtr<ID3D12PipelineState> postGeometryAAPSO[2];
+	UINT nativeEdgeAA = 0;
+	UINT nativeEdgeAALastSubmitted = UINT_MAX;
 	ComPtr<ID3D12PipelineState> postAdditivePSO;
 	ComPtr<ID3D12PipelineState> postDepthCopyPSO;
 
@@ -1184,6 +1197,8 @@ struct GLState
 	ComPtr<ID3DBlob> psUntexturedColorOnlyBlob;
 	ComPtr<ID3DBlob> postVsBlob;
 	ComPtr<ID3DBlob> postPsCopyBlob;
+	ComPtr<ID3DBlob> postPsEdgeAABlob[2];
+	ComPtr<ID3DBlob> postPsGeometryAABlob[2];
 	ComPtr<ID3DBlob> postPsAddBlob;
 	ComPtr<ID3DBlob> postPsDepthCopyBlob;
 
@@ -1926,6 +1941,8 @@ float4 PSMainUntexturedColorOnly(VSOut i) : SV_Target0
 
 static const char* kQD3D12PostHLSL = R"HLSL(
 Texture2D gTex0 : register(t0);
+Texture2D<float> gSceneDepth : register(t1);
+Texture2D<float4> gSceneNormal : register(t2);
 SamplerState gSamp0 : register(s0);
 
 struct VSOut
@@ -1950,6 +1967,131 @@ VSOut VSMain(uint vid : SV_VertexID)
 float4 PSCopy(VSOut i) : SV_Target0
 {
     return gTex0.Sample(gSamp0, i.uv);
+}
+
+// Native-resolution directional luma edge filter (FXAA-style).
+// No temporal history, sharpening, or resolution reduction. Bounded blending
+// leaves low-contrast pixels untouched and avoids broad blur.
+float4 NativeEdgeAA(VSOut i, float absoluteThreshold, float relativeThreshold, float span, float blend)
+{
+    uint w,h;
+    gTex0.GetDimensions(w,h);
+    float2 px = 1.0 / float2(max(w,1u),max(h,1u));
+    float2 uv = i.uv;
+    float4 m = gTex0.SampleLevel(gSamp0,uv,0);
+    const float3 weights = float3(0.299,0.587,0.114);
+    float lm = dot(m.rgb,weights);
+    float nw = dot(gTex0.SampleLevel(gSamp0,uv+px*float2(-1,-1),0).rgb,weights);
+    float ne = dot(gTex0.SampleLevel(gSamp0,uv+px*float2(1,-1),0).rgb,weights);
+    float sw = dot(gTex0.SampleLevel(gSamp0,uv+px*float2(-1,1),0).rgb,weights);
+    float se = dot(gTex0.SampleLevel(gSamp0,uv+px*float2(1,1),0).rgb,weights);
+    float lo = min(lm,min(min(nw,ne),min(sw,se)));
+    float hi = max(lm,max(max(nw,ne),max(sw,se)));
+    float range = hi-lo;
+    [branch] if (range < max(absoluteThreshold,hi*relativeThreshold)) return m;
+    float2 dir = float2(-((nw+ne)-(sw+se)),(nw+sw)-(ne+se));
+    float reduce = max((nw+ne+sw+se)*0.03125,0.0078125);
+    dir = clamp(dir/(min(abs(dir.x),abs(dir.y))+reduce),-span,span)*px;
+    float3 a = 0.5*(gTex0.SampleLevel(gSamp0,uv-dir/6.0,0).rgb+
+                    gTex0.SampleLevel(gSamp0,uv+dir/6.0,0).rgb);
+    // The short directional pair limits texture softening.
+    return float4(lerp(m.rgb,a,blend),m.a);
+}
+float4 PSEdgeAAConservative(VSOut i) : SV_Target0
+{
+    return NativeEdgeAA(i,0.075,0.20,4.0,0.80);
+}
+float4 PSEdgeAABalanced(VSOut i) : SV_Target0
+{
+    return NativeEdgeAA(i,0.04,0.125,6.0,1.0);
+}
+
+// Depth discontinuity detection in the existing native scene. Compare opposite
+// slopes to reject smoothly sloped planar surfaces; point loads never interpolate
+// across a depth boundary. Standard (not reversed) D3D depth, 1 is clear.
+float DepthJump(float z, float other, float opposite)
+{
+    float scale = max(1e-5, 0.0125 * max(1.0-z, 1.0-other));
+    float delta = other-z;
+    float slope = z-opposite;
+    float residual = abs(delta-slope);
+    // A genuine step must dominate the local opposite-side slope.
+    return (abs(delta) > max(scale, 2.0*abs(slope)) &&
+            residual > scale) ? abs(delta) : 0.0;
+}
+// World-normal discontinuities detect adjoining stone faces even when depth
+// is continuous. Reject gradual curvature and invalid normals.
+float NormalSimilarity(float3 a, float3 b)
+{
+    float aa = dot(a,a), bb = dot(b,b);
+    return aa > 0.25 && bb > 0.25 ? dot(a,b)*rsqrt(aa*bb) : -2.0;
+}
+float NormalJump(float3 c, float3 v, float3 opposite)
+{
+    float d = NormalSimilarity(c,v);
+    float same = NormalSimilarity(c,opposite);
+    return d >= -1.01 && d < 0.85 && same > 0.97 ? 1.0-d : 0.0;
+}
+float4 GeometryEdgeAA(VSOut i, bool debug)
+{
+    uint w,h;
+    gSceneDepth.GetDimensions(w,h);
+    int2 hi = int2(w,h)-1;
+    int2 p = clamp(int2(i.pos.xy),int2(0,0),hi);
+    int2 n = max(p-int2(0,1),int2(0,0));
+    int2 e = min(p+int2(1,0),hi);
+    int2 q = min(p+int2(0,1),hi);
+    int2 a = max(p-int2(1,0),int2(0,0));
+    float z = gSceneDepth.Load(int3(p,0));
+    float zn = gSceneDepth.Load(int3(n,0));
+    float ze = gSceneDepth.Load(int3(e,0));
+    float zs = gSceneDepth.Load(int3(q,0));
+    float zw = gSceneDepth.Load(int3(a,0));
+    float dn = DepthJump(z,zn,zs), de = DepthJump(z,ze,zw);
+    float ds = DepthJump(z,zs,zn), dw = DepthJump(z,zw,ze);
+    float3 nc = gSceneNormal.Load(int3(p,0)).xyz;
+    float3 nn = gSceneNormal.Load(int3(n,0)).xyz;
+    float3 ne = gSceneNormal.Load(int3(e,0)).xyz;
+    float3 ns = gSceneNormal.Load(int3(q,0)).xyz;
+    float3 nw = gSceneNormal.Load(int3(a,0)).xyz;
+    float jn = NormalJump(nc,nn,ns), je = NormalJump(nc,ne,nw);
+    float js = NormalJump(nc,ns,nn), jw = NormalJump(nc,nw,ne);
+    bool normalX = max(je,jw)>0.0, normalY = max(jn,js)>0.0;
+    bool depthX = max(de,dw)>0.0, depthY = max(dn,ds)>0.0;
+    bool east = normalX ? je>=jw : de>=dw;
+    bool north = normalY ? jn>=js : dn>=ds;
+    float3 nx = east ? ne : nw;
+    float3 ny = north ? nn : ns;
+    float zx = east ? ze : zw;
+    float zy = north ? zn : zs;
+    // Match the neighbouring surfaces across both axes, not only depth sign.
+    // This covers normal discontinuities at an almost continuous depth.
+    bool normalCorner = normalX && normalY && NormalSimilarity(nx,ny)>0.95;
+    bool depthCorner = depthX && depthY && (zx-z)*(zy-z)>0.0;
+    bool corner = normalCorner || depthCorner;
+    if (debug)
+        return float4(normalX || normalY ? 1.0 : 0.0,
+                      depthX || depthY ? 1.0 : 0.0,
+                      corner ? 1.0 : 0.0,1.0);
+    // V2.8 luma filter remains a comparison-quality fallback. Do not stack
+    // it with the corner filter; select the larger bounded local correction.
+    float4 base = NativeEdgeAA(i,0.04,0.125,6.0,1.0);
+    [branch] if (!corner) return base;
+    float4 center = gTex0.Load(int3(p,0));
+    float3 cx = gTex0.Load(int3(east ? e : a,0)).rgb;
+    float3 cy = gTex0.Load(int3(north ? n : q,0)).rgb;
+    float3 candidate = lerp(center.rgb,0.5*(cx+cy),0.35);
+    float3 d0 = base.rgb-center.rgb;
+    float3 d1 = candidate-center.rgb;
+    return float4(dot(d1,d1)>dot(d0,d0) ? candidate : base.rgb,center.a);
+}
+float4 PSGeometryEdgeAA(VSOut i) : SV_Target0
+{
+    return GeometryEdgeAA(i,false);
+}
+float4 PSGeometryEdgeMask(VSOut i) : SV_Target0
+{
+    return GeometryEdgeAA(i,true);
 }
 
 float4 PSAdd(VSOut i) : SV_Target0
@@ -3426,20 +3568,26 @@ static void QD3D12_PostFullscreenPass(ID3D12GraphicsCommandList* cl,
 	D3D12_GPU_DESCRIPTOR_HANDLE inputSrv,
 	D3D12_CPU_DESCRIPTOR_HANDLE outputRtv,
 	const D3D12_VIEWPORT& viewport,
-	const D3D12_RECT& scissor)
+	const D3D12_RECT& scissor,
+	D3D12_GPU_DESCRIPTOR_HANDLE geometryDepthSrv = {},
+	D3D12_GPU_DESCRIPTOR_HANDLE geometryNormalSrv = {})
 {
 	if (!cl || !pso)
 		return;
 
 	ID3D12DescriptorHeap* heaps[] = { g_gl.srvHeap.Get() };
 	cl->SetDescriptorHeaps(_countof(heaps), heaps);
-	cl->SetGraphicsRootSignature(g_gl.postRootSig.Get());
+	cl->SetGraphicsRootSignature(geometryDepthSrv.ptr ? g_gl.postGeometryAARootSig.Get() : g_gl.postRootSig.Get());
 	cl->SetPipelineState(pso);
 	cl->OMSetRenderTargets(1, &outputRtv, FALSE, nullptr);
 	cl->RSSetViewports(1, &viewport);
 	cl->RSSetScissorRects(1, &scissor);
 	cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	cl->SetGraphicsRootDescriptorTable(0, inputSrv);
+	if (geometryDepthSrv.ptr) {
+		cl->SetGraphicsRootDescriptorTable(1, geometryDepthSrv);
+		cl->SetGraphicsRootDescriptorTable(2, geometryNormalSrv);
+	}
 	cl->DrawInstanced(3, 1, 0, 0);
 }
 
@@ -3719,7 +3867,33 @@ static void QD3D12_RunUpscalerOrBlit(QD3D12Window& w)
 
 	const float clearColor[4] = { 0, 0, 0, 1 };
 	cl->ClearRenderTargetView(CurrentBackBufferRTV(), clearColor, 0, nullptr);
-	QD3D12_PostFullscreenPass(cl, g_gl.postCopyPSO.Get(), upscaleInputSrv, CurrentBackBufferRTV(), outputViewport, outputScissor);
+	// Replace only the existing native-resolution DXR scene blit, before late
+	// transparency and HUD. Never filter menus/fallback raster or upscalers.
+	UINT aa = (!w.isPbuffer && g_gl.raytracedLightingReadyThisFrame &&
+		g_gl.upscalerBackend == QD3D12_UPSCALER_NONE &&
+		w.renderWidth == w.width && w.renderHeight == w.height) ? g_gl.nativeEdgeAA : 0u;
+	ID3D12PipelineState* pso = g_gl.postCopyPSO.Get();
+	D3D12_GPU_DESCRIPTOR_HANDLE geometryDepthSrv{}, geometryNormalSrv{};
+	if (aa >= 3 && aa <= 4 && w.depthBuffer && w.depthSrvGpu.ptr &&
+		g_gl.postGeometryAAPSO[aa-3] && g_gl.postGeometryAARootSig &&
+		w.normalBuffers[w.frameIndex] && w.normalSrvGpu[w.frameIndex].ptr &&
+		w.depthState == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) {
+		pso = g_gl.postGeometryAAPSO[aa-3].Get();
+		geometryDepthSrv = w.depthSrvGpu;
+		QD3D12_TransitionResource(cl, w.normalBuffers[w.frameIndex].Get(), w.normalBufferState[w.frameIndex], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+		geometryNormalSrv = w.normalSrvGpu[w.frameIndex];
+	} else {
+		if (aa >= 3) aa = 2; // explicit fallback if geometry inputs are unavailable
+		if (aa && g_gl.postEdgeAAPSO[aa-1]) pso = g_gl.postEdgeAAPSO[aa-1].Get();
+		else aa = 0;
+	}
+	if (g_gl.nativeEdgeAALastSubmitted != aa) {
+		Com_Printf("P02A_EDGE_AA_SUBMITTED mode=%u frame=%llu render=%ux%u output=%ux%u\n", aa,
+			(unsigned long long)QD3D12_CurrentProfileStamp().frame,w.renderWidth,w.renderHeight,w.width,w.height);
+		g_gl.nativeEdgeAALastSubmitted = aa;
+	}
+	QD3D12_P01Sample("native_edge_aa_mode", double(aa));
+	QD3D12_PostFullscreenPass(cl, pso, upscaleInputSrv, CurrentBackBufferRTV(), outputViewport, outputScissor, geometryDepthSrv, geometryNormalSrv);
 }
 
 static void QD3D12_CreateDevice()
@@ -4119,7 +4293,7 @@ static ComPtr<ID3DBlob> CompileShaderVariant(const char* entry, const char* targ
 	return CompileShaderSourceVariant(kQuakeWrapperHLSL, entry, target);
 }
 
-static void QD3D12_CreatePostRootSignature()
+static void QD3D12_CreatePostRootSignature(bool geometry = false)
 {
 	D3D12_DESCRIPTOR_RANGE range{};
 	range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
@@ -4128,11 +4302,19 @@ static void QD3D12_CreatePostRootSignature()
 	range.RegisterSpace = 0;
 	range.OffsetInDescriptorsFromTableStart = 0;
 
-	D3D12_ROOT_PARAMETER param{};
-	param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-	param.DescriptorTable.NumDescriptorRanges = 1;
-	param.DescriptorTable.pDescriptorRanges = &range;
-	param.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+	D3D12_DESCRIPTOR_RANGE depthRange = range;
+	depthRange.BaseShaderRegister = 1;
+	D3D12_DESCRIPTOR_RANGE normalRange = range;
+	normalRange.BaseShaderRegister = 2;
+	D3D12_ROOT_PARAMETER params[3]{};
+	params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+	params[0].DescriptorTable.NumDescriptorRanges = 1;
+	params[0].DescriptorTable.pDescriptorRanges = &range;
+	params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+	params[1] = params[0];
+	params[1].DescriptorTable.pDescriptorRanges = &depthRange;
+	params[2] = params[0];
+	params[2].DescriptorTable.pDescriptorRanges = &normalRange;
 
 	D3D12_STATIC_SAMPLER_DESC samp{};
 	samp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -4145,8 +4327,8 @@ static void QD3D12_CreatePostRootSignature()
 	samp.MaxLOD = D3D12_FLOAT32_MAX;
 
 	D3D12_ROOT_SIGNATURE_DESC rsd{};
-	rsd.NumParameters = 1;
-	rsd.pParameters = &param;
+	rsd.NumParameters = geometry ? 3 : 1;
+	rsd.pParameters = params;
 	rsd.NumStaticSamplers = 1;
 	rsd.pStaticSamplers = &samp;
 	rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
@@ -4154,7 +4336,11 @@ static void QD3D12_CreatePostRootSignature()
 	ComPtr<ID3DBlob> sig;
 	ComPtr<ID3DBlob> err;
 	QD3D12_CHECK(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err));
-	QD3D12_CHECK(g_gl.device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&g_gl.postRootSig)));
+	if (geometry) {
+		QD3D12_CHECK(g_gl.device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&g_gl.postGeometryAARootSig)));
+	} else {
+		QD3D12_CHECK(g_gl.device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&g_gl.postRootSig)));
+	}
 }
 
 static void QD3D12_CreateRootSignature()
@@ -4216,6 +4402,7 @@ static void QD3D12_CreateRootSignature()
 	QD3D12_CHECK(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err));
 	QD3D12_CHECK(g_gl.device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&g_gl.rootSig)));
 	QD3D12_CreatePostRootSignature();
+	QD3D12_CreatePostRootSignature(true);
 }
 
 
@@ -4230,6 +4417,10 @@ static void QD3D12_CompileShaders()
 	g_gl.psUntexturedColorOnlyBlob = CompileShaderVariant("PSMainUntexturedColorOnly", "ps_5_0");
 	g_gl.postVsBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "VSMain", "vs_5_0");
 	g_gl.postPsCopyBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSCopy", "ps_5_0");
+	g_gl.postPsEdgeAABlob[0] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSEdgeAAConservative", "ps_5_0");
+	g_gl.postPsEdgeAABlob[1] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSEdgeAABalanced", "ps_5_0");
+	g_gl.postPsGeometryAABlob[0] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSGeometryEdgeAA", "ps_5_0");
+	g_gl.postPsGeometryAABlob[1] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSGeometryEdgeMask", "ps_5_0");
 	g_gl.postPsAddBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSAdd", "ps_5_0");
 	g_gl.postPsDepthCopyBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSDepthCopy", "ps_5_0");
 }
@@ -4386,7 +4577,17 @@ static void QD3D12_CreatePSOs()
 	d.DepthStencilState.StencilEnable = FALSE;
 
 	QD3D12_CHECK(g_gl.device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_gl.postCopyPSO)));
+	for (UINT i = 0; i < 2; ++i) {
+		d.PS = { g_gl.postPsEdgeAABlob[i]->GetBufferPointer(), g_gl.postPsEdgeAABlob[i]->GetBufferSize() };
+		QD3D12_CHECK(g_gl.device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_gl.postEdgeAAPSO[i])));
+	}
 
+	d.pRootSignature = g_gl.postGeometryAARootSig.Get();
+	for (UINT i = 0; i < 2; ++i) {
+		d.PS = { g_gl.postPsGeometryAABlob[i]->GetBufferPointer(), g_gl.postPsGeometryAABlob[i]->GetBufferSize() };
+		QD3D12_CHECK(g_gl.device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_gl.postGeometryAAPSO[i])));
+	}
+	d.pRootSignature = g_gl.postRootSig.Get();
 	d.PS = { g_gl.postPsAddBlob->GetBufferPointer(), g_gl.postPsAddBlob->GetBufferSize() };
 	d.BlendState.RenderTarget[0].BlendEnable = TRUE;
 	d.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
@@ -4876,6 +5077,7 @@ void QD3D12_ShutdownForQuake()
 	g_freeTextureSrvIndices.clear();
 	QD3D12_ClearDeviceContextHandles();
 	g_currentWindow = nullptr;
+	g_finalCaptureRequested.store(false, std::memory_order_release);
 	g_gl = GLState{};
 	Com_Printf("P02_LIFETIME renderer_shutdown complete\n");
 }
@@ -4978,6 +5180,23 @@ void QD3D12_EndFrame()
 		QD3D12_RunUpscalerOrBlit(w);
 	}
 
+	// Only on an explicit request in the normal swap path. Capture the actual
+	// final backbuffer after late draws, before transition to PRESENT.
+	if (g_finalCapturePresentScope && !w.isPbuffer && w.swapChain &&
+		g_finalCaptureRequested.exchange(false, std::memory_order_acq_rel)) {
+		std::vector<uint8_t> rgba;
+		const auto frame = (unsigned long long)QD3D12_CurrentProfileStamp().frame;
+		const UINT mode = g_gl.nativeEdgeAALastSubmitted;
+		char name[128];
+		snprintf(name, sizeof(name), "screenshots/final-%llu-f%llu-aa%u.tga",
+			(unsigned long long)GetTickCount64(), frame, mode);
+		const bool readOk = QD3D12_ReadFramebufferRegionRGBA8(0, 0, w.width, w.height, rgba, true);
+		const bool saved = readOk && rgba.size() == size_t(w.width)*w.height*4 &&
+			QD3D12_SaveP02CaptureImage(name, w.width, w.height, rgba.data(), w.width*4, -1);
+		Com_Printf("P02A_FINAL_CAPTURE frame=%llu requested=%u submitted=%u source=backbuffer size=%ux%u status=%s file=%s\n",
+			frame, g_gl.nativeEdgeAA, mode, w.width, w.height, saved ? "complete" : "failed", name);
+		QD3D12_P01Sample("final_capture_frame", 1.0);
+	}
 	QD3D12_TransitionResource(g_gl.cmdList.Get(), w.backBuffers[w.frameIndex].Get(), w.backBufferState[w.frameIndex], D3D12_RESOURCE_STATE_PRESENT);
 	w.profile.End(g_gl.cmdList.Get(), w.frameIndex);
 
@@ -5129,7 +5348,9 @@ void QD3D12_SwapBuffers(HDC hdc) {
 	if (g_gl.frameOpen && g_gl.frameOwner && g_gl.frameOwner != g_currentWindow)
 		QD3D12_SubmitOpenFrameNoPresentAndWait();
 
+	g_finalCapturePresentScope = true;
 	QD3D12_EndFrame();
+	g_finalCapturePresentScope = false;
 	QD3D12_Present();
 	QD3D12_CollectRetiredResources();
 	QD3D12_ResetFrameVertexArena();
@@ -5940,7 +6161,7 @@ static void QD3D12_PackRGBA8ToTextureFormat(const uint8_t* srcRGBA, int pixelCou
 	}
 }
 
-static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, GLsizei height, std::vector<uint8_t>& outRGBA)
+static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, GLsizei height, std::vector<uint8_t>& outRGBA, bool finalCapture)
 {
 	QD3D12HangScope watch("framebuffer readback");
 	outRGBA.clear();
@@ -5951,8 +6172,12 @@ static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, G
 	if (width <= 0 || height <= 0)
 		return false;
 
-	QD3D12_EnsureFrameOpen();
-	QD3D12_FlushQueuedBatches();
+	if (!finalCapture) {
+		QD3D12_EnsureFrameOpen();
+		QD3D12_FlushQueuedBatches();
+	} else if (!g_gl.frameOpen || g_gl.frameOwner != g_currentWindow) {
+		return false;
+	}
 
 	QD3D12Window& w = *g_currentWindow;
 
@@ -5962,7 +6187,7 @@ static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, G
 	UINT srcHeight = 0;
 
 	const bool wantNativeBuffer =
-		(g_gl.readBuffer == GL_FRONT) ||
+		finalCapture || (g_gl.readBuffer == GL_FRONT) ||
 		(g_gl.framePhase == QD3D12_FRAME_NATIVE_POST_UPSCALE) ||
 		g_gl.sceneResolvedThisFrame;
 
@@ -6066,7 +6291,8 @@ static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, G
 	FrameResources& fr = w.frames[w.frameIndex];
 	QD3D12_CHECK(fr.cmdAlloc->Reset());
 	QD3D12_CHECK(g_gl.cmdList->Reset(fr.cmdAlloc.Get(), nullptr));
-	QD3D12_BindTargetsForCurrentPhase(w);
+	if (!finalCapture)
+		QD3D12_BindTargetsForCurrentPhase(w);
 
 	return true;
 }
@@ -10496,6 +10722,11 @@ void APIENTRY glTextureSamplingModeui(GLuint mode, GLboolean audit)
 {
 	g_gl.textureUVMode = mode > 3 ? 2u : mode;
 	g_gl.textureAudit = audit != GL_FALSE;
+}
+
+void APIENTRY glNativeEdgeAAModeui(GLuint mode)
+{
+	g_gl.nativeEdgeAA = mode <= 4u ? mode : 0u;
 }
 
 void APIENTRY glTextureLODModeui(GLuint mode)
