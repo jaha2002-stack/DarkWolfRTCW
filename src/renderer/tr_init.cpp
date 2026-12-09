@@ -270,6 +270,7 @@ cvar_t  *r_dxrTextureMips;
 cvar_t  *r_dxrTextureAnisotropy;
 cvar_t  *r_dxrTextureUVMode;
 cvar_t  *r_dxrTextureLODMode;
+cvar_t  *r_dxrNativeEdgeAA;
 cvar_t  *r_dxrTextureAudit;
 cvar_t  *r_dxrRestoreRequestedMips;
 cvar_t  *r_dxrCutoutMips;
@@ -1067,6 +1068,7 @@ void R_Register( void ) {
 	r_dxrTextureAnisotropy = ri.Cvar_Get( "r_dxrTextureAnisotropy", "0", 0 );
 	r_dxrTextureUVMode = ri.Cvar_Get( "r_dxrTextureUVMode", "0", 0 );
 	r_dxrTextureLODMode = ri.Cvar_Get( "r_dxrTextureLODMode", "0", 0 );
+	r_dxrNativeEdgeAA = ri.Cvar_Get( "r_dxrNativeEdgeAA", "0", 0 );
 	r_dxrTextureAudit = ri.Cvar_Get( "r_dxrTextureAudit", "0", 0 );
 	r_dxrRestoreRequestedMips = ri.Cvar_Get( "r_dxrRestoreRequestedMips", "0", CVAR_LATCH );
 	r_dxrCutoutMips = ri.Cvar_Get( "r_dxrCutoutMips", "0", CVAR_LATCH );
@@ -1310,6 +1312,7 @@ void R_Register( void ) {
 	ri.Cmd_AddCommand( "modelist", R_ModeList_f );
 	ri.Cmd_AddCommand( "screenshot", R_ScreenShot_f );
 	ri.Cmd_AddCommand( "screenshotJPEG", R_ScreenShotJPEG_f );
+	ri.Cmd_AddCommand( "p02FinalCapture", QD3D12_RequestFinalCapture );
 	ri.Cmd_AddCommand( "p02LightCapture", R_P02LightCapture_f );
 	ri.Cmd_AddCommand( "gfxinfo", GfxInfo_f );
 	ri.Cmd_AddCommand( "taginfo", R_TagInfo_f );
@@ -1431,6 +1434,7 @@ void RE_Shutdown( qboolean destroyWindow ) {
 
 	ri.Cmd_RemoveCommand( "modellist" );
 	ri.Cmd_RemoveCommand( "screenshotJPEG" );
+	ri.Cmd_RemoveCommand( "p02FinalCapture" );
 	ri.Cmd_RemoveCommand( "p02LightCapture" );
 	ri.Cmd_RemoveCommand( "screenshot" );
 	ri.Cmd_RemoveCommand( "imagelist" );

@@ -296,6 +296,14 @@ QD3D12HangScope::~QD3D12HangScope()
 }
 
 static std::atomic<bool> g_p01Replay{ false };
+static std::atomic<bool> g_finalCaptureRequested{ false };
+static bool g_finalCapturePresentScope = false; // renderer thread only
+void QD3D12_RequestFinalCapture()
+{
+	g_finalCaptureRequested.store(true, std::memory_order_release);
+}
+static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, GLsizei height, std::vector<uint8_t>& outRGBA, bool finalCapture = false);
+static bool QD3D12_SaveP02CaptureImage(const char* name, UINT width, UINT height, const uint8_t* data, UINT pitch, int channel);
 
 void QD3D12_P01SetReplay(bool replay)
 {
@@ -1172,6 +1180,9 @@ struct GLState
 	ComPtr<ID3D12RootSignature> rootSig;
 	ComPtr<ID3D12RootSignature> postRootSig;
 	ComPtr<ID3D12PipelineState> postCopyPSO;
+	ComPtr<ID3D12PipelineState> postEdgeAAPSO[2];
+	UINT nativeEdgeAA = 0;
+	UINT nativeEdgeAALastSubmitted = UINT_MAX;
 	ComPtr<ID3D12PipelineState> postAdditivePSO;
 	ComPtr<ID3D12PipelineState> postDepthCopyPSO;
 
@@ -1184,6 +1195,7 @@ struct GLState
 	ComPtr<ID3DBlob> psUntexturedColorOnlyBlob;
 	ComPtr<ID3DBlob> postVsBlob;
 	ComPtr<ID3DBlob> postPsCopyBlob;
+	ComPtr<ID3DBlob> postPsEdgeAABlob[2];
 	ComPtr<ID3DBlob> postPsAddBlob;
 	ComPtr<ID3DBlob> postPsDepthCopyBlob;
 
@@ -1951,6 +1963,86 @@ float4 PSCopy(VSOut i) : SV_Target0
 {
     return gTex0.Sample(gSamp0, i.uv);
 }
+
+// Native-resolution directional luma edge filter (FXAA-style).
+// No temporal history, sharpening, or resolution reduction. Bounded blending
+// leaves low-contrast pixels untouched and avoids broad blur.
+// Directional luma-edge span reconstruction (spatial, not MSAA/SMAA).
+// Early exit for flat pixels; search along the edge, blend only across it.
+float SpanLuma(float3 c) { return dot(c,float3(0.299,0.587,0.114)); }
+float SpanSample(float2 uv) { return SpanLuma(gTex0.SampleLevel(gSamp0,uv,0).rgb); }
+float4 SpanEdgeAA(VSOut i, bool debug)
+{
+    uint w,h;
+    gTex0.GetDimensions(w,h);
+    float2 px = 1.0 / float2(max(w,1u),max(h,1u));
+    float2 uv = i.uv;
+    float4 c = gTex0.SampleLevel(gSamp0,uv,0);
+    float m = SpanLuma(c.rgb);
+    float n = SpanSample(uv+float2(0,-px.y));
+    float e = SpanSample(uv+float2(px.x,0));
+    float s = SpanSample(uv+float2(0,px.y));
+    float a = SpanSample(uv+float2(-px.x,0));
+    float lo = min(m,min(min(n,s),min(e,a)));
+    float hi = max(m,max(max(n,s),max(e,a)));
+    float range = hi-lo;
+    [branch] if (range < max(0.025,hi*0.10))
+        return debug ? float4(0,0,0,1) : c;
+    float nw = SpanSample(uv+px*float2(-1,-1));
+    float ne = SpanSample(uv+px*float2(1,-1));
+    float sw = SpanSample(uv+px*float2(-1,1));
+    float se = SpanSample(uv+px*float2(1,1));
+    float edgeH = abs(nw+sw-2*a)+2*abs(n+s-2*m)+abs(ne+se-2*e);
+    float edgeV = abs(nw+ne-2*n)+2*abs(a+e-2*m)+abs(sw+se-2*s);
+    bool horizontal = edgeH >= edgeV;
+    float neg = horizontal ? n : a;
+    float pos = horizontal ? s : e;
+    float gradNeg = abs(neg-m), gradPos = abs(pos-m);
+    bool negative = gradNeg >= gradPos;
+    float gradient = max(gradNeg,gradPos);
+    [branch] if (gradient < 0.0125) return debug ? float4(0,0,0,1) : c;
+    float midpoint = 0.5*(m+(negative ? neg : pos));
+    float2 normal = horizontal ? float2(0,px.y) : float2(px.x,0);
+    normal *= negative ? -1.0 : 1.0;
+    float2 tangent = horizontal ? float2(px.x,0) : float2(0,px.y);
+    float2 start = uv+normal*0.5;
+    float limit = gradient*0.25;
+    float dNeg=0.0,dPos=0.0,vNeg=0.0,vPos=0.0;
+    bool doneNeg=false,donePos=false;
+    // Dense near samples then bounded search for shallow staircases.
+    // No extrapolated coverage if neither endpoint was actually found.
+    [unroll] for (int k=0;k<7;++k) {
+        float dist = k<4 ? float(k+1) : (k==4 ? 6.0 : (k==5 ? 10.0 : 16.0));
+        if (!doneNeg) {
+            float2 q=start-tangent*dist;
+            vNeg=SpanSample(q)-midpoint;
+            dNeg=dist;
+            doneNeg=abs(vNeg)>=limit || any(q<px*0.5) || any(q>1.0-px*0.5);
+        }
+        if (!donePos) {
+            float2 q=start+tangent*dist;
+            vPos=SpanSample(q)-midpoint;
+            dPos=dist;
+            donePos=abs(vPos)>=limit || any(q<px*0.5) || any(q>1.0-px*0.5);
+        }
+    }
+    bool nearerNeg=dNeg<=dPos;
+    float endValue=nearerNeg ? vNeg : vPos;
+    bool found=nearerNeg ? doneNeg : donePos;
+    bool correctSide=(endValue<0.0)!=(m<midpoint);
+    float offset=(found && abs(endValue)>=limit && correctSide)
+        ? clamp(0.5-min(dNeg,dPos)/max(dNeg+dPos,1.0),0.0,0.45) : 0.0;
+    // Limited subpixel term: only strong isolated contrast; no global blur.
+    float avg=(2.0*(n+e+s+a)+nw+ne+sw+se)/12.0;
+    float sub=saturate(abs(avg-m)/max(range,1e-5));
+    sub=sub*sub*(3.0-2.0*sub);
+    offset=max(offset,0.12*sub*sub);
+    if (debug) return float4(offset>0.015 ? 0.0 : 0.2,
+        saturate(offset*2.2222),offset>0.015 ? saturate(offset*2.2222) : 0.0,1);
+    return float4(gTex0.SampleLevel(gSamp0,uv+normal*offset,0).rgb,c.a);
+}
+float4 PSEdgeAAConservative(VSOut i) : SV_Target0 { return SpanEdgeAA(i,false); }
+float4 PSEdgeAABalanced(VSOut i) : SV_Target0 { return SpanEdgeAA(i,true); }
 
 float4 PSAdd(VSOut i) : SV_Target0
 {
@@ -3719,7 +3811,22 @@ static void QD3D12_RunUpscalerOrBlit(QD3D12Window& w)
 
 	const float clearColor[4] = { 0, 0, 0, 1 };
 	cl->ClearRenderTargetView(CurrentBackBufferRTV(), clearColor, 0, nullptr);
-	QD3D12_PostFullscreenPass(cl, g_gl.postCopyPSO.Get(), upscaleInputSrv, CurrentBackBufferRTV(), outputViewport, outputScissor);
+	// Replace only the existing native-resolution DXR scene blit, before late
+	// transparency and HUD. Never filter menus/fallback raster or upscalers.
+	UINT aa = (!w.isPbuffer && g_gl.raytracedLightingReadyThisFrame &&
+		g_gl.upscalerBackend == QD3D12_UPSCALER_NONE &&
+		w.renderWidth == w.width && w.renderHeight == w.height) ? g_gl.nativeEdgeAA : 0u;
+	ID3D12PipelineState* pso = g_gl.postCopyPSO.Get();
+	if (aa && aa <= 2 && g_gl.postEdgeAAPSO[aa-1])
+		pso = g_gl.postEdgeAAPSO[aa-1].Get();
+	else aa = 0;
+	if (g_gl.nativeEdgeAALastSubmitted != aa) {
+		Com_Printf("P02A_EDGE_AA_SUBMITTED mode=%u frame=%llu render=%ux%u output=%ux%u\n", aa,
+			(unsigned long long)QD3D12_CurrentProfileStamp().frame,w.renderWidth,w.renderHeight,w.width,w.height);
+		g_gl.nativeEdgeAALastSubmitted = aa;
+	}
+	QD3D12_P01Sample("native_edge_aa_mode", double(aa));
+	QD3D12_PostFullscreenPass(cl, pso, upscaleInputSrv, CurrentBackBufferRTV(), outputViewport, outputScissor);
 }
 
 static void QD3D12_CreateDevice()
@@ -4230,6 +4337,8 @@ static void QD3D12_CompileShaders()
 	g_gl.psUntexturedColorOnlyBlob = CompileShaderVariant("PSMainUntexturedColorOnly", "ps_5_0");
 	g_gl.postVsBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "VSMain", "vs_5_0");
 	g_gl.postPsCopyBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSCopy", "ps_5_0");
+	g_gl.postPsEdgeAABlob[0] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSEdgeAAConservative", "ps_5_0");
+	g_gl.postPsEdgeAABlob[1] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSEdgeAABalanced", "ps_5_0");
 	g_gl.postPsAddBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSAdd", "ps_5_0");
 	g_gl.postPsDepthCopyBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSDepthCopy", "ps_5_0");
 }
@@ -4386,6 +4495,10 @@ static void QD3D12_CreatePSOs()
 	d.DepthStencilState.StencilEnable = FALSE;
 
 	QD3D12_CHECK(g_gl.device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_gl.postCopyPSO)));
+	for (UINT i = 0; i < 2; ++i) {
+		d.PS = { g_gl.postPsEdgeAABlob[i]->GetBufferPointer(), g_gl.postPsEdgeAABlob[i]->GetBufferSize() };
+		QD3D12_CHECK(g_gl.device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_gl.postEdgeAAPSO[i])));
+	}
 
 	d.PS = { g_gl.postPsAddBlob->GetBufferPointer(), g_gl.postPsAddBlob->GetBufferSize() };
 	d.BlendState.RenderTarget[0].BlendEnable = TRUE;
@@ -4876,6 +4989,7 @@ void QD3D12_ShutdownForQuake()
 	g_freeTextureSrvIndices.clear();
 	QD3D12_ClearDeviceContextHandles();
 	g_currentWindow = nullptr;
+	g_finalCaptureRequested.store(false, std::memory_order_release);
 	g_gl = GLState{};
 	Com_Printf("P02_LIFETIME renderer_shutdown complete\n");
 }
@@ -4978,6 +5092,23 @@ void QD3D12_EndFrame()
 		QD3D12_RunUpscalerOrBlit(w);
 	}
 
+	// Only on an explicit request in the normal swap path. Capture the actual
+	// final backbuffer after late draws, before transition to PRESENT.
+	if (g_finalCapturePresentScope && !w.isPbuffer && w.swapChain &&
+		g_finalCaptureRequested.exchange(false, std::memory_order_acq_rel)) {
+		std::vector<uint8_t> rgba;
+		const auto frame = (unsigned long long)QD3D12_CurrentProfileStamp().frame;
+		const UINT mode = g_gl.nativeEdgeAALastSubmitted;
+		char name[128];
+		snprintf(name, sizeof(name), "screenshots/final-%llu-f%llu-aa%u.tga",
+			(unsigned long long)GetTickCount64(), frame, mode);
+		const bool readOk = QD3D12_ReadFramebufferRegionRGBA8(0, 0, w.width, w.height, rgba, true);
+		const bool saved = readOk && rgba.size() == size_t(w.width)*w.height*4 &&
+			QD3D12_SaveP02CaptureImage(name, w.width, w.height, rgba.data(), w.width*4, -1);
+		Com_Printf("P02A_FINAL_CAPTURE frame=%llu requested=%u submitted=%u source=backbuffer size=%ux%u status=%s file=%s\n",
+			frame, g_gl.nativeEdgeAA, mode, w.width, w.height, saved ? "complete" : "failed", name);
+		QD3D12_P01Sample("final_capture_frame", 1.0);
+	}
 	QD3D12_TransitionResource(g_gl.cmdList.Get(), w.backBuffers[w.frameIndex].Get(), w.backBufferState[w.frameIndex], D3D12_RESOURCE_STATE_PRESENT);
 	w.profile.End(g_gl.cmdList.Get(), w.frameIndex);
 
@@ -5129,7 +5260,9 @@ void QD3D12_SwapBuffers(HDC hdc) {
 	if (g_gl.frameOpen && g_gl.frameOwner && g_gl.frameOwner != g_currentWindow)
 		QD3D12_SubmitOpenFrameNoPresentAndWait();
 
+	g_finalCapturePresentScope = true;
 	QD3D12_EndFrame();
+	g_finalCapturePresentScope = false;
 	QD3D12_Present();
 	QD3D12_CollectRetiredResources();
 	QD3D12_ResetFrameVertexArena();
@@ -5940,7 +6073,7 @@ static void QD3D12_PackRGBA8ToTextureFormat(const uint8_t* srcRGBA, int pixelCou
 	}
 }
 
-static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, GLsizei height, std::vector<uint8_t>& outRGBA)
+static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, GLsizei height, std::vector<uint8_t>& outRGBA, bool finalCapture)
 {
 	QD3D12HangScope watch("framebuffer readback");
 	outRGBA.clear();
@@ -5951,8 +6084,12 @@ static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, G
 	if (width <= 0 || height <= 0)
 		return false;
 
-	QD3D12_EnsureFrameOpen();
-	QD3D12_FlushQueuedBatches();
+	if (!finalCapture) {
+		QD3D12_EnsureFrameOpen();
+		QD3D12_FlushQueuedBatches();
+	} else if (!g_gl.frameOpen || g_gl.frameOwner != g_currentWindow) {
+		return false;
+	}
 
 	QD3D12Window& w = *g_currentWindow;
 
@@ -5962,7 +6099,7 @@ static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, G
 	UINT srcHeight = 0;
 
 	const bool wantNativeBuffer =
-		(g_gl.readBuffer == GL_FRONT) ||
+		finalCapture || (g_gl.readBuffer == GL_FRONT) ||
 		(g_gl.framePhase == QD3D12_FRAME_NATIVE_POST_UPSCALE) ||
 		g_gl.sceneResolvedThisFrame;
 
@@ -6066,7 +6203,8 @@ static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, G
 	FrameResources& fr = w.frames[w.frameIndex];
 	QD3D12_CHECK(fr.cmdAlloc->Reset());
 	QD3D12_CHECK(g_gl.cmdList->Reset(fr.cmdAlloc.Get(), nullptr));
-	QD3D12_BindTargetsForCurrentPhase(w);
+	if (!finalCapture)
+		QD3D12_BindTargetsForCurrentPhase(w);
 
 	return true;
 }
@@ -10496,6 +10634,11 @@ void APIENTRY glTextureSamplingModeui(GLuint mode, GLboolean audit)
 {
 	g_gl.textureUVMode = mode > 3 ? 2u : mode;
 	g_gl.textureAudit = audit != GL_FALSE;
+}
+
+void APIENTRY glNativeEdgeAAModeui(GLuint mode)
+{
+	g_gl.nativeEdgeAA = mode <= 2u ? mode : 0u;
 }
 
 void APIENTRY glTextureLODModeui(GLuint mode)
