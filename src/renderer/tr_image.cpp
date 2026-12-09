@@ -2140,6 +2140,8 @@ Loads any of the supported image types into a cannonical
 */
 void R_LoadImage( const char *name, byte **pic, int *width, int *height ) {
 	int len;
+	const char* resolved = name;
+	char auditAltName[MAX_QPATH];
 
 	*pic = NULL;
 	*width = 0;
@@ -2160,6 +2162,8 @@ void R_LoadImage( const char *name, byte **pic, int *width, int *height ) {
 			altname[len - 2] = 'p';
 			altname[len - 1] = 'g';
 			LoadJPG( altname, pic, width, height );
+			Q_strncpyz(auditAltName, altname, sizeof(auditAltName));
+			resolved = auditAltName;
 		}
 	} else if ( !Q_stricmp( name + len - 4, ".pcx" ) ) {
 		LoadPCX32( name, pic, width, height );
@@ -2168,6 +2172,9 @@ void R_LoadImage( const char *name, byte **pic, int *width, int *height ) {
 	} else if ( !Q_stricmp( name + len - 4, ".jpg" ) ) {
 		LoadJPG( name, pic, width, height );
 	}
+	if (r_dxrTextureAudit && r_dxrTextureAudit->integer)
+		ri.Printf(PRINT_ALL, "P02B_ASSET_DECODE logical=\"%s\" selected=\"%s\" status=%s size=%dx%d\n",
+			name, resolved, *pic ? "ok" : "missing_or_unsupported", *width, *height);
 }
 
 
@@ -2204,6 +2211,19 @@ image_t *R_FindImageFileExt( const char *name, qboolean mipmap, qboolean allowPi
 	//
 	for ( image = hashTable[hash]; image; image = image->next ) {
 		if ( !Q_stricmp( name, image->imgName ) ) {
+			// Bounded diagnostics: differences in requested/effective policies
+			// are evidence, not necessarily defects (mips may be intentionally disabled).
+			static unsigned auditCacheConflicts = 0;
+			if (r_dxrTextureAudit && r_dxrTextureAudit->integer && auditCacheConflicts < 256 &&
+				strcmp(name, "*white") && (image->mipmap != mipmap ||
+				image->allowPicmip != allowPicmip || image->characterMIP != characterMIP ||
+				image->wrapClampMode != glWrapClampMode)) {
+				++auditCacheConflicts;
+				ri.Printf(PRINT_ALL, "P02B_ASSET_REUSE id=%u name=\"%s\" requestedMip=%d effectiveMip=%d requestedPicmip=%d storedPicmip=%d requestedCharacter=%d storedCharacter=%d requestedWrap=0x%x storedWrap=0x%x\n",
+					(unsigned)image->texnum, name, (int)mipmap, (int)image->mipmap,
+					(int)allowPicmip,(int)image->allowPicmip,(int)characterMip,(int)image->characterMIP,
+					(unsigned)glWrapClampMode,(unsigned)image->wrapClampMode);
+			}
 			// the white image can be used with any set of parms, but other mismatches are errors
 			if ( strcmp( name, "*white" ) ) {
 				if ( image->mipmap != mipmap ) {
@@ -2226,6 +2246,8 @@ image_t *R_FindImageFileExt( const char *name, qboolean mipmap, qboolean allowPi
 	// Ridah, check the cache
 	// TTimo: suggests () around assignment used as truth value
 	if ( ( image = R_FindCachedImage( name, hash ) ) ) {
+		if (r_dxrTextureAudit && r_dxrTextureAudit->integer)
+			ri.Printf(PRINT_ALL, "P02B_ASSET_BACKUP_CACHE id=%u name=\"%s\"\n", (unsigned)image->texnum,name);
 		return image;
 	}
 	// done.

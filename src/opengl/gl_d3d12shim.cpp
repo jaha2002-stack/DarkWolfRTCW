@@ -6386,6 +6386,25 @@ static void FlushImmediate(GLenum mode, const GLVertex* src, size_t n)
 	TextureResource* tex1 = boundTextures[1];
 
 	BatchKey key = BuildCurrentBatchKey(mode, tex0, tex1, boundTextures);
+	// One record per resource/base upload and first observed unit. Upper mask
+	// bits are disjoint from the existing UV/AF audit (bits 0..5).
+	if (g_gl.textureAudit) {
+		for (UINT unit = 0; unit < QD3D12_MaxTextureUnits; ++unit) {
+			TextureResource* tex = boundTextures[unit];
+			const UINT bit = 1u << (16u + unit);
+			if (!tex || tex == &g_gl.whiteTexture || !tex->texture || !tex->gpuValid ||
+				(tex->samplingAuditMask & bit)) continue;
+			tex->samplingAuditMask |= bit;
+			const auto d = tex->texture->GetDesc();
+			Com_Printf("P02B_ASSET_GPU id=%u unit=%u srv=%u cpu=%dx%d gpu=%llux%u dxgi=%u mips=%u cpuMips=%u compressed=%u bytes=%llu min=0x%x mag=0x%x depth=%u blend=%u alpha=%u arb=%u af=%u uv=%u lodMode=%u\n",
+				(unsigned)g_gl.boundTexture[unit],unit,tex->srvIndex,tex->width,tex->height,
+				(unsigned long long)d.Width,d.Height,(unsigned)d.Format,(unsigned)d.MipLevels,
+				(unsigned)tex->mipData.size(),(unsigned)tex->compressed,(unsigned long long)tex->sysmem.size(),
+				(unsigned)tex->minFilter,(unsigned)tex->magFilter,(unsigned)g_gl.depthTest,(unsigned)g_gl.blend,
+				(unsigned)g_gl.alphaTest,(unsigned)key.useARBPrograms,unit==0?key.textureAnisotropy:0u,
+				key.textureUVMode,key.textureLODMode);
+		}
+	}
 	// Once per texture/mode/AF eligibility, record actual resident resource state.
 	// This is a prepared draw, not a claim of GPU execution.
 	if (g_gl.textureAudit && g_gl.depthTest && useTex0 && tex0 && tex0 != &g_gl.whiteTexture && tex0->texture)

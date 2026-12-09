@@ -259,6 +259,7 @@ typedef struct searchpath_s {
 
 static char fs_gamedir[MAX_OSPATH];         // this will be a single file name with no separators
 static cvar_t      *fs_debug;
+static cvar_t      *fs_p02AssetAudit;
 static cvar_t      *fs_homepath;
 static cvar_t      *fs_basepath;
 static cvar_t      *fs_basegame;
@@ -1112,6 +1113,15 @@ separate file or a ZIP file.
 */
 extern qboolean com_fullyInitialized;
 
+// Asset audit only: no new searches, no decompression or extra file reads.
+static bool FS_P02AuditAsset(const char* filename) {
+	if (!fs_p02AssetAudit || !fs_p02AssetAudit->integer || !filename) return false;
+	const char* ext = strrchr(filename, '.');
+	return ext && (!Q_stricmp(ext, ".tga") || !Q_stricmp(ext, ".jpg") ||
+		!Q_stricmp(ext, ".pcx") || !Q_stricmp(ext, ".bmp") ||
+		!Q_stricmp(ext, ".shader") || !Q_stricmp(ext, ".bsp"));
+}
+
 int FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueFILE ) {
 	searchpath_t    *search;
 	char            *netpath;
@@ -1279,6 +1289,10 @@ int FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueF
 						Com_Printf( "FS_FOpenFileRead: %s (found in '%s')\n",
 									filename, pak->pakFilename );
 					}
+					if (FS_P02AuditAsset(filename))
+						Com_Printf("P02B_ASSET_VFS file=\"%s\" origin=pk3 package=\"%s\" game=\"%s\" bytes=%lu crc32=%08lx pakChecksum=%08x\n",
+							filename, pak->pakBasename, pak->pakGamename,
+							(unsigned long)zfi->cur_file_info.uncompressed_size, (unsigned long)zfi->cur_file_info.crc, (unsigned)pak->checksum);
 					return zfi->cur_file_info.uncompressed_size;
 				}
 				pakFile = pakFile->next;
@@ -1338,7 +1352,15 @@ int FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueF
 				FS_CopyFile( netpath, copypath );
 			}
 
-			return FS_filelength( *file );
+			const int assetLength = FS_filelength(*file);
+			if (FS_P02AuditAsset(filename)) {
+				const char* root = !Q_stricmp(dir->path, fs_homepath->string) ? "home" :
+					!Q_stricmp(dir->path, fs_basepath->string) ? "base" :
+					!Q_stricmp(dir->path, fs_cdpath->string) ? "cd" : "other";
+				Com_Printf("P02B_ASSET_VFS file=\"%s\" origin=loose root=%s game=\"%s\" bytes=%d\n",
+					filename, root, dir->gamedir, assetLength);
+			}
+			return assetLength;
 		}
 	}
 
@@ -2895,6 +2917,7 @@ static void FS_Startup( const char *gameName ) {
 	Com_Printf( "----- FS_Startup -----\n" );
 
 	fs_debug = Cvar_Get( "fs_debug", "0", 0 );
+	fs_p02AssetAudit = Cvar_Get("fs_p02AssetAudit", "0", 0);
 	fs_copyfiles = Cvar_Get( "fs_copyfiles", "0", CVAR_INIT );
 	fs_cdpath = Cvar_Get( "fs_cdpath", Sys_DefaultCDPath(), CVAR_INIT );
 	fs_basepath = Cvar_Get( "fs_basepath", Sys_DefaultInstallPath(), CVAR_INIT );

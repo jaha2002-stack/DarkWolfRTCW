@@ -28,6 +28,7 @@ param(
     [switch]$SoakTelemetry,
     [switch]$HangDiagnostics,
     [switch]$PersistResolution,
+    [switch]$AssetInventory,
 
     [ValidateRange(0, 3600)]
     [int]$TimeoutSeconds = 0,
@@ -128,6 +129,31 @@ $files | Sort-Object FullName | ForEach-Object {
     '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $relative
 } | Set-Content -LiteralPath (Join-Path $evidence 'SHA256SUMS.txt') -Encoding utf8
 
+# Metadata-only inventory: never extract or include game assets.
+if ($AssetInventory) {
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $rows = @(
+            foreach ($pak in $pk3) {
+                $archive = [IO.Compression.ZipFile]::OpenRead($pak.FullName)
+                try {
+                    foreach ($entry in $archive.Entries) {
+                        if ($entry.FullName -match '\.(tga|jpg|jpeg|pcx|bmp|png|dds|shader|bsp)$') {
+                            [pscustomobject]@{ package=$pak.Name; path=$entry.FullName; bytes=$entry.Length; compressedBytes=$entry.CompressedLength }
+                        }
+                    }
+                } finally { $archive.Dispose() }
+            }
+        )
+        $rows | Export-Csv -LiteralPath (Join-Path $evidence 'pk3-asset-inventory.csv') -NoTypeInformation -Encoding UTF8
+        [ordered]@{status='complete';packages=$pk3.Count;entries=$rows.Count} | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $evidence 'asset-inventory-status.json') -Encoding UTF8
+    } catch {
+        [ordered]@{status='failed';message=$_.Exception.Message} | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $evidence 'asset-inventory-status.json') -Encoding UTF8
+        Write-Warning 'PK3 metadata inventory incomplete; runtime audit will continue.'
+    }
+}
 $hardware = [ordered]@{
     os = Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
     cpu = Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors
@@ -187,6 +213,7 @@ if ($PersistResolution) {
     }
 }
 
+if ($AssetInventory) { $launch.Arguments += ' +set fs_p02AssetAudit 1' }
 $telemetryPath = Join-Path $evidence 'timings.csv'
 if ($Telemetry) {
     $launch.EnvironmentVariables['DARKWOLF_P01_TELEMETRY'] = $telemetryPath
