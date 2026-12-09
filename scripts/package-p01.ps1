@@ -26,7 +26,7 @@ if ($Stage -eq 'P02') {
     $launcher = 'RUN_P02_STABILITY.bat'
     $runner = 'run-p02-windows.ps1'
     $guide = 'p02/STABILITY_RU.md'
-    $profiles += 'p02-stability.cfg'
+    $profiles += @('p02-stability.cfg','p02-aa-benchmark.cfg')
 }
 elseif ($debug) {
     $profiles += 'p01-diagnostics.cfg'
