@@ -217,7 +217,51 @@ R_BindAnimatedImage
 
 =================
 */
-static void R_BindAnimatedImage( textureBundle_t *bundle ) {
+// P02B.3: only restore a valid BSP lightmap on the explicit $lightmap
+// stage which the legacy parser replaced with white. Keep shader/cache
+// construction, stage order, combine, UVs, fog and special draws unchanged.
+static image_t *RB_P02BLightmapImage(textureBundle_t *bundle, bool allowRestore) {
+	image_t *original = bundle->image[0];
+	if (!allowRestore || !bundle->isLightmap || !tess.shader || !tr.world ||
+		(backEnd.refdef.rdflags & (RDF_NOWORLDMODEL | RDF_SNOOPERVIEW | RDF_SKYBOXPORTAL)))
+		return original;
+	const int mode = r_dwP02BLightmap && r_dwP02BLightmap->integer == 1 ? 1 : 0;
+	const int idx = tess.shader->lightmapIndex;
+	const bool valid = idx >= 0 && idx < MAX_LIGHTMAPS && idx < tr.numLightmaps &&
+		idx < tr.p02BspLightmapCount && tr.lightmaps[idx] &&
+		(!r_vertexLight || !r_vertexLight->integer) &&
+		glConfig.hardwareType != GLHW_PERMEDIA2;
+	const bool eligible = original == tr.whiteImage && tess.shader->explicitlyDefined &&
+		bundle->tcGen == TCGEN_LIGHTMAP && valid;
+	image_t *selected = mode && eligible ? tr.lightmaps[idx] : original;
+	// Bounded, one event per shader/mode/outcome on the current map.
+	if (r_dxrTextureAudit && r_dxrTextureAudit->integer) {
+		static char mapName[MAX_QPATH];
+		static unsigned seen[2][MAX_SHADERS];
+		if (Q_stricmp(mapName, tr.world->name)) {
+			Q_strncpyz(mapName, tr.world->name, sizeof(mapName));
+			memset(seen, 0, sizeof(seen));
+		}
+		const unsigned reason = eligible ? (mode ? 1u : 0u) :
+			(original == tr.whiteImage ? 2u : 3u);
+		const int sid = tess.shader->index;
+		if (sid >= 0 && sid < MAX_SHADERS && !(seen[mode][sid] & (1u << reason))) {
+			seen[mode][sid] |= 1u << reason;
+			const char *why = reason == 0 ? "explicit_white_reference" :
+				reason == 1 ? "restored_bsp" :
+				reason == 2 ? "white_ineligible" : "existing_nonwhite";
+			ri.Printf(PRINT_ALL, "P02B_LIGHTMAP_BIND mode=%d map=%s shader=\"%s\" index=%d count=%d tcGen=%d explicit=%d valid=%d original=\"%s\" selected=\"%s\" texnum=%u reason=%s\n",
+				mode, mapName,tess.shader->name,idx,tr.p02BspLightmapCount,
+				(int)bundle->tcGen,(int)tess.shader->explicitlyDefined,(int)valid,
+				original ? original->imgName : "<null>",
+				selected ? selected->imgName : "<null>",
+				selected ? (unsigned)selected->texnum : 0u,why);
+		}
+	}
+	return selected;
+}
+
+static void R_BindAnimatedImage( textureBundle_t *bundle, bool allowRestore = true ) {
 	int index;
 
 	if ( bundle->isVideoMap ) {
@@ -230,7 +274,7 @@ static void R_BindAnimatedImage( textureBundle_t *bundle ) {
 		if ( bundle->isLightmap && ( backEnd.refdef.rdflags & RDF_SNOOPERVIEW ) ) {
 			GL_Bind( tr.whiteImage );
 		} else {
-			GL_Bind( bundle->image[0] );
+			GL_Bind( RB_P02BLightmapImage(bundle, allowRestore) );
 		}
 		return;
 	}
@@ -572,7 +616,7 @@ static void ProjectDlightTexture( void ) {
 				for ( i = 0; i < dls->numUnfoggedPasses; i++ )
 				{
 					shaderStage_t *stage = dls->stages[i];
-					R_BindAnimatedImage( &dls->stages[i]->bundle[0] );
+					R_BindAnimatedImage( &dls->stages[i]->bundle[0], false );
 					GL_State( stage->stateBits | GLS_DEPTHFUNC_EQUAL );
 					R_DrawElements( numIndexes, hitIndexes );
 					backEnd.pc.c_totalIndexes += numIndexes;
@@ -596,7 +640,7 @@ static void ProjectDlightTexture( void ) {
 								glEnable( GL_TEXTURE_2D );
 							}
 
-							R_BindAnimatedImage( &dls->stages[i]->bundle[0] );
+							R_BindAnimatedImage( &dls->stages[i]->bundle[0], false );
 						}
 
 						// draw the elements

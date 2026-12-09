@@ -1,2 +1,2 @@
-# B2 — Accepted Present Sync
-RUN_P02_STABILITY.bat. VSync ON, native display choice and Edge Span AA ON by default. F3 toggles sync for comparison only. Accepted source Run 48286285635. No repeat of completed tests required; next P02B.2 test validates default startup. B1 rollback retained.
+# P02B.3 — Original Lightmap Compatibility
+Same B2 assets. F1 reference, F2 eligible original BSP lightmaps. F3 captures A/B/A automatically; stay still until P02B_LIGHTMAP_COMPARE_DONE. Both keep original software look, native resolution, VSync, AA, DXR and exposure unchanged. Check 3–4 views (dark corridor/torch, wall/corner, outdoor snow/tower), door/NPC and UI in motion. F11 existing internal capture optional if visible defect; F12 final TGA. Exit and send one ZIP. F1 restores reference, no restart. No production promotion until acceptance.

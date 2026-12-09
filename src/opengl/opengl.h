@@ -1545,6 +1545,7 @@ void APIENTRY glTextureSamplingModeui(GLuint mode, GLboolean audit);
 void APIENTRY glTextureLODModeui(GLuint mode);
 void APIENTRY glNativeEdgeAAModeui(GLuint mode);
 void APIENTRY glNativeEdgeAABenchmarkPhaseui(GLuint phase);
+void APIENTRY glP02BLightmapAuditModeui(GLuint mode);
 void QD3D12_RequestFinalCapture();
 
 void glUpdateBottomAccelStructure(bool opaque, uint32_t& meshHandle);

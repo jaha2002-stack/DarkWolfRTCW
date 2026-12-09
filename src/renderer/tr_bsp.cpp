@@ -147,6 +147,10 @@ static void R_LoadLightmaps( lump_t *l ) {
 	double sumIntensity = 0;
 
 	len = l->filelen;
+	tr.p02BspLightmapCount = len / ( LIGHTMAP_SIZE * LIGHTMAP_SIZE * 3 );
+	if (r_dxrTextureAudit && r_dxrTextureAudit->integer)
+		ri.Printf(PRINT_ALL, "P02B_LIGHTMAP_LUMP map=%s bytes=%d realCount=%d size=%d mapOverbright=%d rendererOverbright=%d\n",
+			s_worldData.name,len,tr.p02BspLightmapCount,LIGHTMAP_SIZE,r_mapOverBrightBits->integer,tr.overbrightBits);
 	if ( !len ) {
 		return;
 	}

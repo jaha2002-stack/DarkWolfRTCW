@@ -2324,6 +2324,7 @@ void RB_ExecuteRenderCommands( const void *data ) {
 		(!r_dxrDebugMode || !r_dxrDebugMode->integer) && (!r_dxrDebugEffect || !r_dxrDebugEffect->integer) ?
 		(GLuint)r_dxrNativeEdgeAA->integer : 0u);
 	glNativeEdgeAABenchmarkPhaseui(r_dxrAABenchPhase && r_dxrAABenchPhase->integer > 0 ? (GLuint)r_dxrAABenchPhase->integer : 0u);
+	glP02BLightmapAuditModeui(r_dwP02BLightmap && r_dwP02BLightmap->integer == 1 ? 1u : 0u);
 
 	while ( 1 ) {
 		switch ( *(const int *)data ) {

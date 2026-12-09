@@ -1,8 +1,8 @@
-name: DarkWolf P02B B2 Accepted Present Sync
+name: DarkWolf P02B.3 Original Lightmap AB
 
 on:
   push:
-    branches: [production/p02b-b2-present-sync]
+    branches: [research/p02b-3-original-lightmap-ab]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -50,7 +50,7 @@ jobs:
           $src = [IO.File]::ReadAllText((Join-Path $PWD 'src/opengl/gl_d3d12shim.cpp'))
           $m = [regex]::Match($src, '(?s)kQuakeWrapperHLSL\s*=\s*R"HLSL\((.*?)\)HLSL"')
           if (!$m.Success) { throw 'Fixed-function HLSL extraction failed' }
-          $hlsl = Join-Path $env:RUNNER_TEMP 'p02b-b2-sampling.hlsl'
+          $hlsl = Join-Path $env:RUNNER_TEMP 'p02b-3-sampling.hlsl'
           [IO.File]::WriteAllText($hlsl, $m.Groups[1].Value)
           $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter fxc.exe -Recurse | Where-Object { $_.Directory.Name -eq 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
           if (!$fxc) { throw 'Windows SDK FXC not found' }
@@ -61,7 +61,7 @@ jobs:
           }
           $post = [regex]::Match($src, '(?s)kQD3D12PostHLSL\s*=\s*R"HLSL\((.*?)\)HLSL"')
           if (!$post.Success) { throw 'Post HLSL extraction failed' }
-          $postFile = Join-Path $env:RUNNER_TEMP 'p02b-b2-post.hlsl'
+          $postFile = Join-Path $env:RUNNER_TEMP 'p02b-3-post.hlsl'
           [IO.File]::WriteAllText($postFile, $post.Groups[1].Value)
           foreach ($entry in @('PSCopy','PSEdgeAAConservative','PSEdgeAABalanced','PSAdd','PSDepthCopy')) {
             & $fxc.FullName /nologo /T ps_5_0 /E $entry /Fo (Join-Path $env:RUNNER_TEMP "$entry.cso") $postFile
@@ -76,6 +76,6 @@ jobs:
       - name: Upload test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02A-B2-Present-Sync-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02A-P02B-3-Lightmap-AB-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
