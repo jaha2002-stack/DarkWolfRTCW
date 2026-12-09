@@ -1172,6 +1172,10 @@ struct GLState
 	ComPtr<ID3D12RootSignature> rootSig;
 	ComPtr<ID3D12RootSignature> postRootSig;
 	ComPtr<ID3D12PipelineState> postCopyPSO;
+	ComPtr<ID3D12PipelineState> postOutputProbePSO;
+	UINT nativeEdgeAA = 0;
+	UINT outputProbeSubmitted = 0;
+	UINT outputProbeLast = UINT_MAX;
 	ComPtr<ID3D12PipelineState> postAdditivePSO;
 	ComPtr<ID3D12PipelineState> postDepthCopyPSO;
 
@@ -1184,6 +1188,7 @@ struct GLState
 	ComPtr<ID3DBlob> psUntexturedColorOnlyBlob;
 	ComPtr<ID3DBlob> postVsBlob;
 	ComPtr<ID3DBlob> postPsCopyBlob;
+	ComPtr<ID3DBlob> postPsOutputProbeBlob;
 	ComPtr<ID3DBlob> postPsAddBlob;
 	ComPtr<ID3DBlob> postPsDepthCopyBlob;
 
@@ -1950,6 +1955,12 @@ VSOut VSMain(uint vid : SV_VertexID)
 float4 PSCopy(VSOut i) : SV_Target0
 {
     return gTex0.Sample(gSamp0, i.uv);
+}
+
+// Diagnostic only: unequivocal full-screen color, independent of textures.
+float4 PSOutputProbe(VSOut i) : SV_Target0
+{
+    return float4(1.0,0.0,1.0,1.0);
 }
 
 float4 PSAdd(VSOut i) : SV_Target0
@@ -3719,7 +3730,22 @@ static void QD3D12_RunUpscalerOrBlit(QD3D12Window& w)
 
 	const float clearColor[4] = { 0, 0, 0, 1 };
 	cl->ClearRenderTargetView(CurrentBackBufferRTV(), clearColor, 0, nullptr);
-	QD3D12_PostFullscreenPass(cl, g_gl.postCopyPSO.Get(), upscaleInputSrv, CurrentBackBufferRTV(), outputViewport, outputScissor);
+	// No production AA modification. Diagnose native scene output only.
+	const UINT probe = (!w.isPbuffer && g_gl.raytracedLightingReadyThisFrame &&
+		g_gl.upscalerBackend == QD3D12_UPSCALER_NONE &&
+		w.renderWidth == w.width && w.renderHeight == w.height) ? g_gl.nativeEdgeAA : 0u;
+	g_gl.outputProbeSubmitted = probe;
+	if (probe != g_gl.outputProbeLast) {
+		Com_Printf("P02A_OUTPUT_PROBE mode=%u frame=%llu render=%ux%u output=%ux%u\n", probe,
+			(unsigned long long)QD3D12_CurrentProfileStamp().frame,w.renderWidth,w.renderHeight,w.width,w.height);
+		g_gl.outputProbeLast = probe;
+	}
+	QD3D12_P01Sample("native_edge_aa_mode", double(probe));
+	QD3D12_PostFullscreenPass(cl, probe == 1 ? g_gl.postOutputProbePSO.Get() : g_gl.postCopyPSO.Get(), upscaleInputSrv, CurrentBackBufferRTV(), outputViewport, outputScissor);
+	if (probe == 2) {
+		const float cyan[4] = { 0, 1, 1, 1 };
+		cl->ClearRenderTargetView(CurrentBackBufferRTV(), cyan, 0, nullptr);
+	}
 }
 
 static void QD3D12_CreateDevice()
@@ -4230,6 +4256,7 @@ static void QD3D12_CompileShaders()
 	g_gl.psUntexturedColorOnlyBlob = CompileShaderVariant("PSMainUntexturedColorOnly", "ps_5_0");
 	g_gl.postVsBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "VSMain", "vs_5_0");
 	g_gl.postPsCopyBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSCopy", "ps_5_0");
+	g_gl.postPsOutputProbeBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSOutputProbe", "ps_5_0");
 	g_gl.postPsAddBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSAdd", "ps_5_0");
 	g_gl.postPsDepthCopyBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSDepthCopy", "ps_5_0");
 }
@@ -4386,6 +4413,8 @@ static void QD3D12_CreatePSOs()
 	d.DepthStencilState.StencilEnable = FALSE;
 
 	QD3D12_CHECK(g_gl.device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_gl.postCopyPSO)));
+	d.PS = { g_gl.postPsOutputProbeBlob->GetBufferPointer(), g_gl.postPsOutputProbeBlob->GetBufferSize() };
+	QD3D12_CHECK(g_gl.device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_gl.postOutputProbePSO)));
 
 	d.PS = { g_gl.postPsAddBlob->GetBufferPointer(), g_gl.postPsAddBlob->GetBufferSize() };
 	d.BlendState.RenderTarget[0].BlendEnable = TRUE;
@@ -4913,6 +4942,7 @@ void QD3D12_BeginFrame()
 	g_gl.framePhase = QD3D12_FRAME_LOW_RES;
 	g_gl.sceneResolvedThisFrame = false;
 	g_gl.raytracedLightingReadyThisFrame = false;
+	g_gl.outputProbeSubmitted = 0;
 	QD3D12_UpdateViewportState();
 
 	FrameResources& fr = w.frames[w.frameIndex];
@@ -4978,6 +5008,13 @@ void QD3D12_EndFrame()
 		QD3D12_RunUpscalerOrBlit(w);
 	}
 
+	// A small marker after all late draws, immediately before present.
+	if (!w.isPbuffer && g_gl.outputProbeSubmitted != 0) {
+		const float green[4] = { 0, 1, 0, 1 };
+		D3D12_RECT mark = { 0, 0, LONG((std::min)(w.width, 96u)), LONG((std::min)(w.height, 24u)) };
+		QD3D12_TransitionResource(g_gl.cmdList.Get(), w.backBuffers[w.frameIndex].Get(), w.backBufferState[w.frameIndex], D3D12_RESOURCE_STATE_RENDER_TARGET);
+		g_gl.cmdList->ClearRenderTargetView(CurrentBackBufferRTV(), green, 1, &mark);
+	}
 	QD3D12_TransitionResource(g_gl.cmdList.Get(), w.backBuffers[w.frameIndex].Get(), w.backBufferState[w.frameIndex], D3D12_RESOURCE_STATE_PRESENT);
 	w.profile.End(g_gl.cmdList.Get(), w.frameIndex);
 
@@ -5983,6 +6020,10 @@ static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, G
 
 	if (!srcResource || !trackedState || srcWidth == 0 || srcHeight == 0)
 		return false;
+	if (width >= 640 && height >= 480)
+		Com_Printf("P02A_OUTPUT_READBACK frame=%llu requested=%u submitted=%u source=%s phase=%u resolved=%u size=%ux%u\n",
+			(unsigned long long)QD3D12_CurrentProfileStamp().frame,g_gl.nativeEdgeAA,g_gl.outputProbeSubmitted,
+			wantNativeBuffer ? "backbuffer" : "sceneColor",unsigned(g_gl.framePhase),unsigned(g_gl.sceneResolvedThisFrame),srcWidth,srcHeight);
 
 	if (x < 0 || y < 0 || (UINT)(x + width) > srcWidth || (UINT)(y + height) > srcHeight)
 		return false;
@@ -10496,6 +10537,11 @@ void APIENTRY glTextureSamplingModeui(GLuint mode, GLboolean audit)
 {
 	g_gl.textureUVMode = mode > 3 ? 2u : mode;
 	g_gl.textureAudit = audit != GL_FALSE;
+}
+
+void APIENTRY glNativeEdgeAAModeui(GLuint mode)
+{
+	g_gl.nativeEdgeAA = mode <= 2u ? mode : 0u;
 }
 
 void APIENTRY glTextureLODModeui(GLuint mode)
