@@ -2221,7 +2221,7 @@ image_t *R_FindImageFileExt( const char *name, qboolean mipmap, qboolean allowPi
 				++auditCacheConflicts;
 				ri.Printf(PRINT_ALL, "P02B_ASSET_REUSE id=%u name=\"%s\" requestedMip=%d effectiveMip=%d requestedPicmip=%d storedPicmip=%d requestedCharacter=%d storedCharacter=%d requestedWrap=0x%x storedWrap=0x%x\n",
 					(unsigned)image->texnum, name, (int)mipmap, (int)image->mipmap,
-					(int)allowPicmip,(int)image->allowPicmip,(int)characterMip,(int)image->characterMIP,
+					(int)allowPicmip,(int)image->allowPicmip,(int)characterMIP,(int)image->characterMIP,
 					(unsigned)glWrapClampMode,(unsigned)image->wrapClampMode);
 			}
 			// the white image can be used with any set of parms, but other mismatches are errors
