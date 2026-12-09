@@ -27,6 +27,7 @@ param(
     [switch]$Dred,
     [switch]$SoakTelemetry,
     [switch]$HangDiagnostics,
+    [switch]$PersistResolution,
 
     [ValidateRange(0, 3600)]
     [int]$TimeoutSeconds = 0,
@@ -154,6 +155,38 @@ if ($DemoPath) {
     $launch.EnvironmentVariables['DARKWOLF_P01_REPLAY'] = '1'
 }
 
+
+function Test-P02DisplayChoice($Choice) {
+    foreach ($key in @('r_mode','r_customwidth','r_customheight','r_fullscreen')) {
+        if (!$Choice.Contains($key) -or [string]$Choice[$key] -notmatch '^-?\d{1,5}$') { return $false }
+    }
+    return ([int]$Choice['r_mode'] -in @(-1,0,1) -and
+        [int]$Choice['r_fullscreen'] -in @(0,1) -and
+        [int]$Choice['r_customwidth'] -ge 320 -and [int]$Choice['r_customwidth'] -le 16384 -and
+        [int]$Choice['r_customheight'] -ge 200 -and [int]$Choice['r_customheight'] -le 16384)
+}
+if ($PersistResolution) {
+    if ($DemoPath -or $CaptureDemo) { throw 'Display persistence requires interactive P02.' }
+    $displayPath = Join-Path $root 'p02-display.json'
+    $displayChoice = [ordered]@{r_mode=-1;r_customwidth=1920;r_customheight=1080;r_fullscreen=1}
+    if (Test-Path -LiteralPath $displayPath -PathType Leaf) {
+        try {
+            $loaded = Get-Content -LiteralPath $displayPath -Raw | ConvertFrom-Json
+            $candidate = [ordered]@{}
+            foreach ($key in @('r_mode','r_customwidth','r_customheight','r_fullscreen')) {
+                $property = $loaded.PSObject.Properties[$key]
+                if ($null -ne $property) { $candidate[$key] = $property.Value }
+            }
+            if (!(Test-P02DisplayChoice $candidate)) { throw 'Invalid display choice' }
+            $displayChoice = $candidate
+        } catch { Write-Warning 'Invalid p02-display.json; using default 1080p fullscreen.' }
+    }
+    $displayChoice | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'display-start.json') -Encoding utf8
+    foreach ($key in @('r_mode','r_customwidth','r_customheight','r_fullscreen')) {
+        $launch.Arguments += (' +set {0} {1}' -f $key, [int]$displayChoice[$key])
+    }
+}
+
 $telemetryPath = Join-Path $evidence 'timings.csv'
 if ($Telemetry) {
     $launch.EnvironmentVariables['DARKWOLF_P01_TELEMETRY'] = $telemetryPath
@@ -258,6 +291,27 @@ finally {
         }
     }
 
+    if ($PersistResolution) {
+        $savedChoice = [ordered]@{}
+        $config = Join-Path $homePath 'main/wolfconfig.cfg'
+        if (Test-Path -LiteralPath $config -PathType Leaf) {
+            foreach ($line in Get-Content -LiteralPath $config) {
+                if ($line -match '^\s*seta\s+(r_mode|r_customwidth|r_customheight|r_fullscreen)\s+"(-?\d{1,5})"\s*$') {
+                    $savedChoice[$Matches[1].ToLowerInvariant()] = [int]$Matches[2]
+                }
+            }
+        }
+        $validChoice = Test-P02DisplayChoice $savedChoice
+        $persisted = $false
+        if ($validChoice -and $null -ne $exitCode -and $exitCode -eq 0 -and !$timedOut) {
+            try {
+                $savedChoice | ConvertTo-Json | Set-Content -LiteralPath $displayPath -Encoding utf8
+                $persisted = $true
+            } catch { Write-Warning "Could not persist display selection: $_" }
+        }
+        [ordered]@{choice=$savedChoice;valid=$validChoice;persisted=$persisted} |
+            ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidence 'display-end.json') -Encoding utf8
+    }
     $screenshots = Join-Path $homePath 'main/screenshots'
     if (Test-Path -LiteralPath $screenshots -PathType Container) {
         Copy-Item -LiteralPath $screenshots -Destination $evidence -Recurse

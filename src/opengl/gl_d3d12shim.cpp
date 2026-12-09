@@ -5142,6 +5142,18 @@ static void QD3D12_P01ReportWindow(const QD3D12Window& w)
 	if (now < g_gl.nextProfileReport)
 		return;
 	g_gl.nextProfileReport = now + 1000;
+	if (!w.isPbuffer && w.swapChain && w.backBuffers[w.frameIndex] && w.sceneColorBuffers[w.frameIndex]) {
+		RECT client = {};
+		GetClientRect(w.hwnd, &client);
+		const auto bb = w.backBuffers[w.frameIndex]->GetDesc();
+		const auto scene = w.sceneColorBuffers[w.frameIndex]->GetDesc();
+		Com_Printf("P02B_RES_FRAME frame=%llu client=%ldx%ld render=%ux%u output=%ux%u scene=%llux%u backbuffer=%llux%u viewport=%.0fx%.0f upscaler=%u aa=%u dxr=%u\n",
+			(unsigned long long)w.profileFrame, client.right-client.left, client.bottom-client.top,
+			w.renderWidth,w.renderHeight,w.width,w.height,
+			(unsigned long long)scene.Width,scene.Height,(unsigned long long)bb.Width,bb.Height,
+			w.viewport.Width,w.viewport.Height,(unsigned)g_gl.upscalerBackend,
+			g_gl.nativeEdgeAALastSubmitted,g_gl.raytracedLightingReadyThisFrame ? 1u : 0u);
+	}
 	if (g_gl.textureAudit)
 	{
 		for (UINT m = 0; m < 3; ++m)

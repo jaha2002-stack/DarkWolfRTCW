@@ -856,6 +856,14 @@ static rserr_t GLW_SetMode( const char *drivername,
 
 	// NOTE: this is overridden later on standalone 3Dfx drivers
 	glConfig.isFullscreen = cdsFullscreen;
+	RECT clientRect = {}, windowRect = {};
+	GetClientRect(g_wv.hWnd, &clientRect);
+	GetWindowRect(g_wv.hWnd, &windowRect);
+	ri.Printf(PRINT_ALL, "P02B_RES_WINDOW mode=%d requested=%dx%d fullscreen_cvar=%d fullscreen_actual=%d client=%ldx%ld window=%ldx%ld display=%lux%lu hz=%d\n",
+		mode, glConfig.vidWidth, glConfig.vidHeight, r_fullscreen->integer, (int)glw_state.cdsFullscreen,
+		clientRect.right-clientRect.left, clientRect.bottom-clientRect.top,
+		windowRect.right-windowRect.left, windowRect.bottom-windowRect.top,
+		(unsigned long)dm.dmPelsWidth, (unsigned long)dm.dmPelsHeight, glConfig.displayFrequency);
 
 	return RSERR_OK;
 }
