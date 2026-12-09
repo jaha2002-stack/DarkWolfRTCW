@@ -2577,6 +2577,11 @@ void R_SetColorMappings( void ) {
 		}
 		s_intensitytable[i] = j;
 	}
+	if (r_dxrTextureAudit && r_dxrTextureAudit->integer)
+		ri.Printf(PRINT_ALL, "P02B_GAMMA_CPU gamma=%.4f intensity=%.4f overbrightRequested=%d overbrightActual=%d mapOverbright=%d hwGamma=%d fullscreen=%d LUT0=%u LUT64=%u LUT128=%u LUT192=%u LUT255=%u\n",
+			r_gamma->value,r_intensity->value,r_overBrightBits->integer,tr.overbrightBits,
+			r_mapOverBrightBits->integer,(int)glConfig.deviceSupportsGamma,(int)glConfig.isFullscreen,
+			(unsigned)s_gammatable[0],(unsigned)s_gammatable[64],(unsigned)s_gammatable[128],(unsigned)s_gammatable[192],(unsigned)s_gammatable[255]);
 }
 
 /*

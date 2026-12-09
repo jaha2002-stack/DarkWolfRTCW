@@ -1,2 +1,2 @@
-# B3 accepted original lightmaps
-Default lightmap1, VSync1, AA1, cap75. F1 diagnostic old lightmap path, F2 accepted path. F3 comparison returns F2. Run 48294245325 hardware accepted. No graphics source changes in promotion.
+# P02B.4A Gamma/Transfer Audit
+F1 normal accepted B3; F2 one diagnostic capture; F3 automatic normal/probe/normal TGA (one frame of test grid), stand still until P02B_GAMMA_COMPARE_DONE. Press F3 once at a stable view; F12 on snow/stone and dark corridor, check image/75 FPS, quit and send ZIP. Lightmaps=1, AA=1, VSync=1 throughout; no color changes. Probe results automatically compared to 192 expected channels. F11 optional legacy internal capture only when requested. No repeat of Lightmap/AA tests.

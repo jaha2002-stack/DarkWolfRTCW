@@ -39,3 +39,6 @@ Run 48287939274 (4d310e3c4705ab4053bf05968b426f68d99ec6f4). Owner reports minima
 
 ## P02B.3 acceptance
 Owner accepted F2 in Run 48294245325. 24 final captures, 8 A/B/A, 28 restored_bsp events, 42 actual lightmaps. DEF-006 snow/tower overbrightness visually resolved on tested views; remaining color pipeline issues not closed. B3 default lightmap1. Strict performance parity not proven by capped mixed-scene logs. TP-03 explicit restoration accepted on tested scope; TP-06 composed sceneColor remains and is carried to P02B.6.
+
+## P02B.4A initial audit
+TP-05/06/15: code audit confirms byte-space legacy raster/texture sampling, conditional CPU gamma, UNORM scene and final targets, FP16 DXR intermediate and pre-output UNORM conversion. Not a proof of unintended double gamma on any individual asset. Preserve B3 visual baseline, validate diagnostic transfer/readback; any B variant requires confirmed defect. Full linear path depends on independent albedo (P02B.6). Mip generation separately P02B.5A.

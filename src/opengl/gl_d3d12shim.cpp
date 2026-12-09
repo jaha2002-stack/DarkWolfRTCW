@@ -300,6 +300,7 @@ static std::atomic<bool> g_p01Replay{ false };
 // Atomic storage is independent of renderer restart and shared context state.
 static std::atomic<UINT> g_presentSyncInterval{ 0 };
 static UINT g_p02BLightmapAuditMode = 0; // render command thread
+static UINT g_p02BGammaAuditMode = 0; // explicit diagnostic capture only
 void QD3D12_SetPresentSyncInterval(UINT interval)
 {
 	g_presentSyncInterval.store(interval, std::memory_order_relaxed);
@@ -1189,6 +1190,7 @@ struct GLState
 	ComPtr<ID3D12RootSignature> postRootSig;
 	ComPtr<ID3D12PipelineState> postCopyPSO;
 	ComPtr<ID3D12PipelineState> postEdgeAAPSO[2];
+	ComPtr<ID3D12PipelineState> postGammaAuditPSO;
 	UINT nativeEdgeAA = 0;
 	UINT nativeEdgeAALastSubmitted = UINT_MAX;
 	UINT aaBenchmarkPhase = 0;
@@ -1207,6 +1209,7 @@ struct GLState
 	ComPtr<ID3DBlob> postVsBlob;
 	ComPtr<ID3DBlob> postPsCopyBlob;
 	ComPtr<ID3DBlob> postPsEdgeAABlob[2];
+	ComPtr<ID3DBlob> postPsGammaAuditBlob;
 	ComPtr<ID3DBlob> postPsAddBlob;
 	ComPtr<ID3DBlob> postPsDepthCopyBlob;
 
@@ -2054,6 +2057,23 @@ float4 SpanEdgeAA(VSOut i, bool debug)
 }
 float4 PSEdgeAAConservative(VSOut i) : SV_Target0 { return SpanEdgeAA(i,false); }
 float4 PSEdgeAABalanced(VSOut i) : SV_Target0 { return SpanEdgeAA(i,true); }
+
+// Diagnostic only: exact IEC sRGB transfer, never applied to gameplay.
+float AuditDecode(float c) { return c <= 0.04045 ? c/12.92 : pow((c+0.055)/1.055,2.4); }
+float AuditEncode(float c) { return c <= 0.0031308 ? 12.92*c : 1.055*pow(c,1.0/2.4)-0.055; }
+float4 PSGammaAudit(VSOut i) : SV_Target0
+{
+    const float values[8]={0.0,0.0031308,0.04045,0.18,0.5,0.75,0.9,1.0};
+    uint col=min((uint)(saturate(i.uv.x)*8.0),7u);
+    uint row=min((uint)(saturate(i.uv.y)*6.0),5u);
+    float x=values[col];
+    if(row==0) return float4(x.xxx,1.0);
+    if(row==1) return float4(AuditDecode(x).xxx,1.0);
+    if(row==2) return float4(AuditEncode(x).xxx,1.0);
+    if(row==3) return float4(AuditEncode(AuditDecode(x)),AuditDecode(AuditEncode(x)),x,x);
+    if(row==4) return float4(lerp(0.2,0.8,x),AuditEncode(lerp(AuditDecode(0.2),AuditDecode(0.8),x)),x,x);
+    return float4(x*0.5,AuditEncode(AuditDecode(x)*AuditDecode(0.5)),x,1.0);
+}
 
 float4 PSAdd(VSOut i) : SV_Target0
 {
@@ -4353,6 +4373,7 @@ static void QD3D12_CompileShaders()
 	g_gl.postPsCopyBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSCopy", "ps_5_0");
 	g_gl.postPsEdgeAABlob[0] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSEdgeAAConservative", "ps_5_0");
 	g_gl.postPsEdgeAABlob[1] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSEdgeAABalanced", "ps_5_0");
+	g_gl.postPsGammaAuditBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSGammaAudit", "ps_5_0");
 	g_gl.postPsAddBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSAdd", "ps_5_0");
 	g_gl.postPsDepthCopyBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSDepthCopy", "ps_5_0");
 }
@@ -4513,6 +4534,9 @@ static void QD3D12_CreatePSOs()
 		d.PS = { g_gl.postPsEdgeAABlob[i]->GetBufferPointer(), g_gl.postPsEdgeAABlob[i]->GetBufferSize() };
 		QD3D12_CHECK(g_gl.device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_gl.postEdgeAAPSO[i])));
 	}
+
+	d.PS = { g_gl.postPsGammaAuditBlob->GetBufferPointer(), g_gl.postPsGammaAuditBlob->GetBufferSize() };
+	QD3D12_CHECK(g_gl.device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_gl.postGammaAuditPSO)));
 
 	d.PS = { g_gl.postPsAddBlob->GetBufferPointer(), g_gl.postPsAddBlob->GetBufferSize() };
 	d.BlendState.RenderTarget[0].BlendEnable = TRUE;
@@ -5074,6 +5098,40 @@ void QD3D12_BeginFrame()
 	g_gl.frameOwner = &w;
 }
 
+// Independent CPU-generated UNORM expectations; tolerate one code value
+// for floating-point/rounding. Readback is top-down RGBA.
+static void QD3D12_CheckGammaAudit(const std::vector<uint8_t>& rgba, UINT w, UINT h)
+{
+	static const uint8_t expected[6][8][4] = {
+		{{0,0,0,255},{1,1,1,255},{10,10,10,255},{46,46,46,255},{128,128,128,255},{191,191,191,255},{230,230,230,255},{255,255,255,255}},
+		{{0,0,0,255},{0,0,0,255},{1,1,1,255},{7,7,7,255},{55,55,55,255},{133,133,133,255},{201,201,201,255},{255,255,255,255}},
+		{{0,0,0,255},{10,10,10,255},{57,57,57,255},{118,118,118,255},{188,188,188,255},{225,225,225,255},{243,243,243,255},{255,255,255,255}},
+		{{0,0,0,0},{1,1,1,1},{10,10,10,10},{46,46,46,46},{128,128,128,128},{191,191,191,191},{230,229,230,230},{255,255,255,255}},
+		{{51,51,0,0},{51,52,1,1},{57,67,10,10},{79,103,46,46},{128,153,128,128},{166,181,191,191},{189,195,230,230},{204,204,255,255}},
+		{{0,0,0,255},{0,0,1,255},{5,2,10,255},{23,17,46,255},{64,60,128,255},{96,94,191,255},{115,114,230,255},{128,128,255,255}}
+	};
+	if (w < 16 || h < 12 || rgba.size() != size_t(w)*h*4) {
+		Com_Printf("P02B_GAMMA_GPU status=invalid_readback\n");
+		return;
+	}
+	UINT failures=0, maxError=0;
+	for (UINT r=0;r<6;++r) for (UINT c=0;c<8;++c) {
+		const UINT x=(2*c+1)*w/16, y=(2*r+1)*h/12;
+		const uint8_t* p=rgba.data()+(size_t(y)*w+x)*4;
+		for (UINT k=0;k<4;++k) {
+			const UINT error=UINT(abs(int(p[k])-int(expected[r][c][k])));
+			if (error>1) ++failures;
+			if (error>maxError) maxError=error;
+		}
+		Com_Printf("P02B_GAMMA_PATCH row=%u col=%u rgba=%u,%u,%u,%u expected=%u,%u,%u,%u\n",
+			r,c,(unsigned)p[0],(unsigned)p[1],(unsigned)p[2],(unsigned)p[3],
+			(unsigned)expected[r][c][0],(unsigned)expected[r][c][1],
+			(unsigned)expected[r][c][2],(unsigned)expected[r][c][3]);
+	}
+	Com_Printf("P02B_GAMMA_GPU status=%s channels=192 failures=%u maxError=%u\n",
+		failures ? "fail" : "pass",failures,maxError);
+}
+
 void QD3D12_EndFrame()
 {
 	QD3D12HangScope watch("raster end frame");
@@ -5112,13 +5170,27 @@ void QD3D12_EndFrame()
 	// final backbuffer after late draws, before transition to PRESENT.
 	if (g_finalCapturePresentScope && !w.isPbuffer && w.swapChain &&
 		g_finalCaptureRequested.exchange(false, std::memory_order_acq_rel)) {
+		// Only an explicit diagnostic capture paints the test grid. Normal
+		// frames retain the accepted B3 rendering and original AA.
+		const bool gammaProbe = g_p02BGammaAuditMode == 1 && g_gl.postGammaAuditPSO &&
+			w.sceneColorSrvGpu[w.frameIndex].ptr && w.backBuffers[w.frameIndex];
+		if (gammaProbe) {
+			D3D12_VIEWPORT vp = {0.0f,0.0f,float(w.width),float(w.height),0.0f,1.0f};
+			D3D12_RECT sc = {0,0,LONG(w.width),LONG(w.height)};
+			QD3D12_TransitionResource(g_gl.cmdList.Get(), w.backBuffers[w.frameIndex].Get(),
+				w.backBufferState[w.frameIndex], D3D12_RESOURCE_STATE_RENDER_TARGET);
+			QD3D12_PostFullscreenPass(g_gl.cmdList.Get(),g_gl.postGammaAuditPSO.Get(),
+				w.sceneColorSrvGpu[w.frameIndex],CurrentBackBufferRTV(),vp,sc);
+		}
 		std::vector<uint8_t> rgba;
 		const auto frame = (unsigned long long)QD3D12_CurrentProfileStamp().frame;
 		const UINT mode = g_gl.nativeEdgeAALastSubmitted;
 		char name[128];
-		snprintf(name, sizeof(name), "screenshots/final-%ux%u-%llu-f%llu-aa%u-lm%u.tga",
-			w.width, w.height, (unsigned long long)GetTickCount64(), frame, mode, g_p02BLightmapAuditMode);
+		snprintf(name, sizeof(name), "screenshots/final-%ux%u-%llu-f%llu-aa%u-lm%u-gamma%u.tga",
+			w.width, w.height, (unsigned long long)GetTickCount64(), frame, mode, g_p02BLightmapAuditMode, gammaProbe ? 1u : 0u);
 		const bool readOk = QD3D12_ReadFramebufferRegionRGBA8(0, 0, w.width, w.height, rgba, true);
+		if (gammaProbe) QD3D12_CheckGammaAudit(rgba,w.width,w.height);
+		else if (g_p02BGammaAuditMode == 1) Com_Printf("P02B_GAMMA_GPU status=probe_unavailable\n");
 		const bool saved = readOk && rgba.size() == size_t(w.width)*w.height*4 &&
 			QD3D12_SaveP02CaptureImage(name, w.width, w.height, rgba.data(), w.width*4, -1);
 		Com_Printf("P02A_FINAL_CAPTURE frame=%llu requested=%u submitted=%u source=backbuffer size=%ux%u status=%s file=%s\n",
@@ -10700,6 +10772,11 @@ void APIENTRY glTextureSamplingModeui(GLuint mode, GLboolean audit)
 {
 	g_gl.textureUVMode = mode > 3 ? 2u : mode;
 	g_gl.textureAudit = audit != GL_FALSE;
+}
+
+void APIENTRY glP02BGammaAuditModeui(GLuint mode)
+{
+	g_p02BGammaAuditMode = mode == 1u ? 1u : 0u;
 }
 
 void APIENTRY glP02BLightmapAuditModeui(GLuint mode)
