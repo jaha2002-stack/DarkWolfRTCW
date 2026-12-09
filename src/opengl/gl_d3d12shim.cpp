@@ -296,6 +296,13 @@ QD3D12HangScope::~QD3D12HangScope()
 }
 
 static std::atomic<bool> g_p01Replay{ false };
+// WGL compatibility state. Default retains the accepted immediate-present path.
+// Atomic storage is independent of renderer restart and shared context state.
+static std::atomic<UINT> g_presentSyncInterval{ 0 };
+void QD3D12_SetPresentSyncInterval(UINT interval)
+{
+	g_presentSyncInterval.store(interval, std::memory_order_relaxed);
+}
 static std::atomic<bool> g_finalCaptureRequested{ false };
 static bool g_finalCapturePresentScope = false; // renderer thread only
 void QD3D12_RequestFinalCapture()
@@ -5226,7 +5233,15 @@ void QD3D12_Present()
 		LARGE_INTEGER before = {}, after = {};
 		if (profile)
 			QueryPerformanceCounter(&before);
-		QD3D12_CHECK(w.swapChain->Present(0, DXGI_PRESENT_ALLOW_TEARING));
+		const UINT interval = g_presentSyncInterval.load(std::memory_order_relaxed);
+		const UINT presentFlags = interval == 0 ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+		static UINT lastInterval = UINT_MAX;
+		if (lastInterval != interval) {
+			Com_Printf("P02B_PRESENT_SYNC interval=%u flags=0x%x frame=%llu\n",
+				interval,presentFlags,(unsigned long long)w.profileFrame);
+			lastInterval = interval;
+		}
+		QD3D12_CHECK(w.swapChain->Present(interval, presentFlags));
 
 		if (profile)
 		{
@@ -5247,6 +5262,7 @@ void QD3D12_Present()
 				QD3D12_P01Sample("aa_bench_native_dxr", g_gl.aaBenchmarkNativeDxrFrame ? 1.0 : 0.0);
 				QD3D12_P01Sample("aa_bench_actual_mode", double(g_gl.aaBenchmarkActualMode));
 			}
+			QD3D12_P01Sample("present_sync_interval", double(interval));
 			QD3D12_P01Sample("present_cpu_ms", (after.QuadPart - before.QuadPart) * scale);
 			const bool replay = g_p01Replay.load(std::memory_order_relaxed);
 			if (w.previousPresentTick && w.previousPresentReplay == replay)

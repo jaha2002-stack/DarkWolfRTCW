@@ -155,8 +155,13 @@ BOOL WINAPI qd3d12_wglSetPixelFormat(HDC hdc, int format, const PIXELFORMATDESCR
     return 0;
 }
 
+extern void QD3D12_SetPresentSyncInterval(UINT interval);
 BOOL WINAPI qd3d12_wglSwapIntervalEXT(int interval) {
-    (void)interval;
+    if (interval < 0 || interval > 4) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    QD3D12_SetPresentSyncInterval(static_cast<UINT>(interval));
     return TRUE;
 }
 
