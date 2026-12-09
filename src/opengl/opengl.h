@@ -1543,6 +1543,7 @@ void APIENTRY glGeometryFlagf(GLfloat flag);
 void APIENTRY glTextureAnisotropyui(GLuint level);
 void APIENTRY glTextureSamplingModeui(GLuint mode, GLboolean audit);
 void APIENTRY glTextureLODModeui(GLuint mode);
+void APIENTRY glSoftwareLookBypassui(GLuint mode);
 void APIENTRY glNativeEdgeAAModeui(GLuint mode);
 void APIENTRY glNativeEdgeAABenchmarkPhaseui(GLuint phase);
 void QD3D12_RequestFinalCapture();

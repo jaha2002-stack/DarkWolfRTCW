@@ -2320,6 +2320,7 @@ void RB_ExecuteRenderCommands( const void *data ) {
 	glTextureSamplingModeui(r_dxrTextureUVMode && r_dxrTextureUVMode->integer > 0 ? (GLuint)r_dxrTextureUVMode->integer : 0u,
 		r_dxrTextureAudit && r_dxrTextureAudit->integer ? GL_TRUE : GL_FALSE);
 	glTextureLODModeui(r_dxrTextureLODMode && r_dxrTextureLODMode->integer > 0 ? (GLuint)r_dxrTextureLODMode->integer : 0u);
+	glSoftwareLookBypassui(r_dwP02BSoftwareLook && r_dwP02BSoftwareLook->integer == 1 ? 1u : 0u);
 	glNativeEdgeAAModeui(r_dxrNativeEdgeAA && r_dxrNativeEdgeAA->integer > 0 &&
 		(!r_dxrDebugMode || !r_dxrDebugMode->integer) && (!r_dxrDebugEffect || !r_dxrDebugEffect->integer) ?
 		(GLuint)r_dxrNativeEdgeAA->integer : 0u);

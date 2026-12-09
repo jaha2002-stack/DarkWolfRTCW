@@ -575,7 +575,7 @@ struct DrawConstants
 	float invRenderSize[2];
 	float jitterPixels[2];
 	float prevJitterPixels[2];
-	float _motionPad[4]; // x: AF, y: UV mode, z: gradient scale (0 = unchanged); ARB layout preserved
+	float _motionPad[4]; // x: AF, y: UV mode, z: gradient scale, w: software look bypass; ARB layout preserved
 
 	float texComb0RGB[4];
 	float texComb0Alpha[4];
@@ -699,6 +699,7 @@ struct BatchKey
 	UINT textureAnisotropy = 0;
 	UINT textureUVMode = 0;
 	UINT textureLODMode = 0;
+	UINT softwareLookBypass = 0;
 	float texEnvMode0 = 0.0f;
 	float texEnvMode1 = 0.0f;
 
@@ -767,6 +768,7 @@ static bool BatchKeyEquals(const BatchKey& a, const BatchKey& b)
 		a.textureAnisotropy == b.textureAnisotropy &&
 		a.textureUVMode == b.textureUVMode &&
 		a.textureLODMode == b.textureLODMode &&
+		a.softwareLookBypass == b.softwareLookBypass &&
 		a.texEnvMode0 == b.texEnvMode0 &&
 		a.texEnvMode1 == b.texEnvMode1 &&
 		a.colorWriteMask == b.colorWriteMask &&
@@ -1148,6 +1150,7 @@ struct GLState
 	UINT textureAnisotropy = 0;
 	UINT textureUVMode = 0;
 	UINT textureLODMode = 0;
+	UINT softwareLookBypass = 0;
 	bool textureAudit = false;
 	UINT64 lodDraws[3] = {};
 	UINT64 samplingDraws[3][2] = {};
@@ -1845,7 +1848,9 @@ float4 BuildTexturedColor(VSOut i)
                                    gTexComb1RGB, gTexComb1Alpha, gTexComb1Operand, gTexEnvColor1);
     }
 
-    outColor.xyz = ApplySoftwareRendererLook(outColor.xyz);
+    // A (0): exact legacy look. B (1): bypass only this RGB operation.
+    [branch] if (gMotionPad.w < 0.5)
+        outColor.xyz = ApplySoftwareRendererLook(outColor.xyz);
     outColor = ApplyFog(outColor, i.fogCoord);
 
     return outColor;
@@ -2509,6 +2514,9 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
 	// AF eligibility was checked above; require the accepted clean UV mode.
 	if (key.textureAnisotropy && key.textureUVMode == 2)
 		key.textureLODMode = g_gl.textureLODMode;
+	// ARB programs have their own color path; do not modify their constants.
+	if (!key.useARBPrograms)
+		key.softwareLookBypass = g_gl.softwareLookBypass;
 	key.texEnvMode0 = MapTexEnvMode(g_gl.texEnvMode[0]);
 	key.texEnvMode1 = MapTexEnvMode(g_gl.texEnvMode[1]);
 	QD3D12_FillTexCombineKey(key, 0);
@@ -5115,8 +5123,8 @@ void QD3D12_EndFrame()
 		const auto frame = (unsigned long long)QD3D12_CurrentProfileStamp().frame;
 		const UINT mode = g_gl.nativeEdgeAALastSubmitted;
 		char name[128];
-		snprintf(name, sizeof(name), "screenshots/final-%ux%u-%llu-f%llu-aa%u.tga",
-			w.width, w.height, (unsigned long long)GetTickCount64(), frame, mode);
+		snprintf(name, sizeof(name), "screenshots/final-%ux%u-%llu-f%llu-aa%u-look%u.tga",
+			w.width, w.height, (unsigned long long)GetTickCount64(), frame, mode, g_gl.softwareLookBypass);
 		const bool readOk = QD3D12_ReadFramebufferRegionRGBA8(0, 0, w.width, w.height, rgba, true);
 		const bool saved = readOk && rgba.size() == size_t(w.width)*w.height*4 &&
 			QD3D12_SaveP02CaptureImage(name, w.width, w.height, rgba.data(), w.width*4, -1);
@@ -5262,6 +5270,7 @@ void QD3D12_Present()
 				QD3D12_P01Sample("aa_bench_native_dxr", g_gl.aaBenchmarkNativeDxrFrame ? 1.0 : 0.0);
 				QD3D12_P01Sample("aa_bench_actual_mode", double(g_gl.aaBenchmarkActualMode));
 			}
+			QD3D12_P01Sample("software_look_bypass", double(g_gl.softwareLookBypass));
 			QD3D12_P01Sample("present_sync_interval", double(interval));
 			QD3D12_P01Sample("present_cpu_ms", (after.QuadPart - before.QuadPart) * scale);
 			const bool replay = g_p01Replay.load(std::memory_order_relaxed);
@@ -6794,6 +6803,7 @@ static void QD3D12_FlushQueuedBatches()
 		// 2^(-0.25) and 2^(+0.25): equivalent gradient-footprint bias.
 		dc->_motionPad[2] = batch.key.textureLODMode == 1 ? 0.840896415f :
 			batch.key.textureLODMode == 2 ? 1.189207115f : 0.0f;
+		dc->_motionPad[3] = (float)batch.key.softwareLookBypass;
 		dc->texEnvMode0 = batch.key.texEnvMode0;
 		dc->texEnvMode1 = batch.key.texEnvMode1;
 		memcpy(dc->texComb0RGB, batch.key.texComb0RGB, sizeof(dc->texComb0RGB));
@@ -10708,6 +10718,14 @@ void APIENTRY glNativeEdgeAABenchmarkPhaseui(GLuint phase)
 void APIENTRY glNativeEdgeAAModeui(GLuint mode)
 {
 	g_gl.nativeEdgeAA = mode <= 2u ? mode : 0u;
+}
+
+void APIENTRY glSoftwareLookBypassui(GLuint mode)
+{
+	const UINT selected = mode == 1u ? 1u : 0u;
+	if (g_gl.softwareLookBypass != selected)
+		Com_Printf("P02B_SOFTWARE_LOOK mode=%u (0=legacy,1=bypass)\n", selected);
+	g_gl.softwareLookBypass = selected;
 }
 
 void APIENTRY glTextureLODModeui(GLuint mode)
