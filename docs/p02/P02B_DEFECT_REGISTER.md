@@ -39,3 +39,6 @@ Run 48287939274 (4d310e3c4705ab4053bf05968b426f68d99ec6f4). Owner reports minima
 
 ## P02B.3 acceptance
 Owner accepted F2 in Run 48294245325. 24 final captures, 8 A/B/A, 28 restored_bsp events, 42 actual lightmaps. DEF-006 snow/tower overbrightness visually resolved on tested views; remaining color pipeline issues not closed. B3 default lightmap1. Strict performance parity not proven by capped mixed-scene logs. TP-03 explicit restoration accepted on tested scope; TP-06 composed sceneColor remains and is carried to P02B.6.
+
+## P02B.4A closure and P02B.5A
+Run 48305766017 diagnostic only, 14/14 reference probes reported pass (192 channels each, max error1); no specific incorrect transfer proven, no P02B.4B change. Full color semantics and independent albedo remain P02B.6. B3 protected Run 48305270173. P02B.5A isolates requested opaque NPOT chain coverage and clamp kernel address correction; legacy repeat POT and accepted cutout remain unchanged. No change to alpha filtering, compression, AF, LOD, shaders or gamma. Coverage and visual benefit require hardware evidence.

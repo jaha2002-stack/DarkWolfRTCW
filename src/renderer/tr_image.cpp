@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "tr_local.h"
+#include "dw_p02b_mip_quality.h"
 
 /*
  * Include file for users of JPEG library.
@@ -739,7 +740,7 @@ static void Upload32(   unsigned *data,
 						qboolean lightMap,
 						int *format,
 						int *pUploadWidth, int *pUploadHeight,
-						qboolean noCompress, bool cutoutMips ) {
+						qboolean noCompress, bool cutoutMips, bool qualityMips, bool clampMips ) {
 	int samples;
 	int scaled_width, scaled_height;
 	unsigned    *scaledBuffer = NULL;
@@ -935,6 +936,11 @@ static void Upload32(   unsigned *data,
 		while ( scaled_width > 1 || scaled_height > 1 )
 		{
 			if (cutoutMips) R_P02ACutoutMip((byte*)scaledBuffer, scaled_width, scaled_height);
+			else if (qualityMips) {
+				if (!dwmip::reduce((byte*)scaledBuffer, scaled_width, scaled_height,
+					clampMips && !r_simpleMipMaps->integer))
+					ri.Error(ERR_DROP, "P02B mip dimensions invalid");
+			}
 			else R_MipMap( (byte *)scaledBuffer, scaled_width, scaled_height );
 			scaled_width >>= 1;
 			scaled_height >>= 1;
@@ -1069,6 +1075,43 @@ image_t *R_CreateImageExt( const char *name, const byte *pic, int width, int hei
 		cutoutMips = covered && uncovered;
 		if (cutoutMips) mipmap = qtrue;
 	}
+	// B: restore only requested opaque NPOT world/model chains and correct
+	// clamp addressing on already eligible opaque chains. Preserve level zero,
+	// repeat POT, accepted cutout path, UI, explicit no-mip and all resized paths.
+	const bool qualityMode = r_dwP02BMipQuality && r_dwP02BMipQuality->integer == 1;
+	const bool validSize = dwmip::levels(width,height) > 0;
+	const bool npot = !dwmip::pot(width) || !dwmip::pot(height);
+	const bool worldImage = !Q_stricmpn(name,"textures/",9);
+	const bool modelImage = !Q_stricmpn(name,"models/",7);
+	const bool skyImage = strstr(name,"skies") || strstr(name,"sky/");
+	const bool protectedClass = isLightmap || skyImage || (!worldImage && !modelImage) ||
+		!Q_stricmpn(name,"textures/effects/",17) || !Q_stricmpn(name,"textures/gfx/",13) ||
+		!Q_stricmpn(name,"textures/ui/",12) || !Q_stricmpn(name,"textures/alpha/",15) ||
+		!Q_stricmpn(name,"textures/decals/",16) || strstr(name,"_normal") ||
+		strstr(name,"_roughness") || strstr(name,"_metallic") || strstr(name,"_mask") ||
+		strstr(name,"_specular");
+	const bool noResize = validSize && width <= glConfig.maxTextureSize && height <= glConfig.maxTextureSize &&
+		!r_picmip->integer && !r_picmip2->integer && !r_lowMemTextureSize->integer;
+	bool opaque = validSize;
+	if (opaque) for (int p=0;p<width*height;++p) if(pic[4*p+3]!=255){opaque=false;break;}
+	const bool eligible = requestedMip && !protectedClass && opaque && noResize &&
+		!cutoutMips && r_dxrTextureMips && r_dxrTextureMips->integer &&
+		r_dxrRestoreRequestedMips && r_dxrRestoreRequestedMips->integer;
+	const bool clampMips = glWrapClampMode != GL_REPEAT;
+	const bool qualityMips = qualityMode && eligible &&
+		(npot || (mipmap && clampMips && !r_simpleMipMaps->integer));
+	if (qualityMips) mipmap=qtrue;
+	if (r_dxrTextureAudit && r_dxrTextureAudit->integer) {
+		const char* kind = isLightmap?"lightmap":skyImage?"sky":worldImage?"world":modelImage?"model":"other";
+		const char* reason = qualityMips?(npot?"npot_area":"clamp_kernel"):
+			cutoutMips?"accepted_cutout":mipmap?"accepted_legacy":
+			!requestedMip?"not_requested":protectedClass?"protected_class":
+			!validSize?"size_limit":!opaque?"alpha_not_eligible":
+			!noResize?"resize_policy":npot?"npot_reference":"policy_disabled";
+		ri.Printf(PRINT_ALL,"P02B_MIP_POLICY mode=%d id=%u name=\"%s\" class=%s source=%dx%d requested=%d enabled=%d opaque=%d wrap=0x%x reason=%s\n",
+			(int)qualityMode,(unsigned)image->texnum,name,kind,width,height,
+			(int)requestedMip,(int)mipmap,(int)opaque,(unsigned)glWrapClampMode,reason);
+	}
 	image->mipmap = mipmap;
 	image->allowPicmip = allowPicmip;
 
@@ -1100,7 +1143,7 @@ image_t *R_CreateImageExt( const char *name, const byte *pic, int width, int hei
 			  &image->internalFormat,
 			  &image->uploadWidth,
 			  &image->uploadHeight,
-			  noCompress, cutoutMips );
+			  noCompress, cutoutMips, qualityMips, clampMips );
 	if ( r_dxrTextureAudit && r_dxrTextureAudit->integer ) {
 		ri.Printf( PRINT_ALL, "P02A_TEXTURE_SOURCE id=%u name=%s source=%dx%d upload=%dx%d requested=%d enabled=%d lightmap=%d\n",
 			(unsigned)image->texnum, image->imgName, image->width, image->height,

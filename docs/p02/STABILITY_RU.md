@@ -1,2 +1,2 @@
-# B3 accepted original lightmaps
-Default lightmap1, VSync1, AA1, cap75. F1 diagnostic old lightmap path, F2 accepted path. F3 comparison returns F2. Run 48294245325 hardware accepted. No graphics source changes in promotion.
+# P02B.5A — Universal Mipmap Coverage & Quality
+A=F1 accepted B3, B=F2 requested opaque NPOT and POT clamp mip improvements; renderer restarts to rebuild CPU/GPU resources. F8 save, F3 capture reference, F2 restart, F9 if needed to restore view, F3 capture B. Compare distance/oblique angles, stone/wood/roof, models and foliage, near detail, seams, FPS. F1 optionally returns to A. No other settings change; VSync, Lightmaps, AA, alpha cutout, AF16 and LOD unchanged. F12 still JPEG + final TGA. One ZIP, mode tagged timing and captures, per-image policy and GPU chain results. No new assets. No gamma-aware mips until separate A/B if warranted.

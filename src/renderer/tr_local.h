@@ -1344,6 +1344,7 @@ extern cvar_t  *r_dxrNativeEdgeAA;
 extern cvar_t  *r_dxrAABenchPhase;
 extern cvar_t  *r_dxrTextureAudit;
 extern cvar_t  *r_dxrRestoreRequestedMips;
+extern cvar_t  *r_dwP02BMipQuality;
 extern cvar_t  *r_dxrCutoutMips;
 
 extern cvar_t  *r_showImages;

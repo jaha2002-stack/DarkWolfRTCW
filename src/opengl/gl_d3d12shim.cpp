@@ -300,6 +300,7 @@ static std::atomic<bool> g_p01Replay{ false };
 // Atomic storage is independent of renderer restart and shared context state.
 static std::atomic<UINT> g_presentSyncInterval{ 0 };
 static UINT g_p02BLightmapAuditMode = 0; // render command thread
+static UINT g_p02BMipAuditMode = 0;
 void QD3D12_SetPresentSyncInterval(UINT interval)
 {
 	g_presentSyncInterval.store(interval, std::memory_order_relaxed);
@@ -5116,8 +5117,8 @@ void QD3D12_EndFrame()
 		const auto frame = (unsigned long long)QD3D12_CurrentProfileStamp().frame;
 		const UINT mode = g_gl.nativeEdgeAALastSubmitted;
 		char name[128];
-		snprintf(name, sizeof(name), "screenshots/final-%ux%u-%llu-f%llu-aa%u-lm%u.tga",
-			w.width, w.height, (unsigned long long)GetTickCount64(), frame, mode, g_p02BLightmapAuditMode);
+		snprintf(name, sizeof(name), "screenshots/final-%ux%u-%llu-f%llu-aa%u-lm%u-mip%u.tga",
+			w.width, w.height, (unsigned long long)GetTickCount64(), frame, mode, g_p02BLightmapAuditMode, g_p02BMipAuditMode);
 		const bool readOk = QD3D12_ReadFramebufferRegionRGBA8(0, 0, w.width, w.height, rgba, true);
 		const bool saved = readOk && rgba.size() == size_t(w.width)*w.height*4 &&
 			QD3D12_SaveP02CaptureImage(name, w.width, w.height, rgba.data(), w.width*4, -1);
@@ -5264,6 +5265,7 @@ void QD3D12_Present()
 				QD3D12_P01Sample("aa_bench_actual_mode", double(g_gl.aaBenchmarkActualMode));
 			}
 			QD3D12_P01Sample("p02b_lightmap_mode", double(g_p02BLightmapAuditMode));
+			QD3D12_P01Sample("p02b_mip_mode", double(g_p02BMipAuditMode));
 			QD3D12_P01Sample("present_sync_interval", double(interval));
 			QD3D12_P01Sample("present_cpu_ms", (after.QuadPart - before.QuadPart) * scale);
 			const bool replay = g_p01Replay.load(std::memory_order_relaxed);
@@ -6414,6 +6416,17 @@ static void FlushImmediate(GLenum mode, const GLVertex* src, size_t n)
 				(tex->samplingAuditMask & bit)) continue;
 			tex->samplingAuditMask |= bit;
 			const auto d = tex->texture->GetDesc();
+			UINT expectedLevels=1;
+			for(int mw=tex->width,mh=tex->height;mw>1||mh>1;){
+				mw=(std::max)(1,mw/2);mh=(std::max)(1,mh/2);++expectedLevels;
+			}
+			const UINT cpuComplete=QD3D12_CompleteTextureMipLevels(*tex);
+			const char* mipReason=d.MipLevels==expectedLevels?"complete":
+				tex->mipData.empty()?"no_cpu_levels":cpuComplete==1?"partial_or_unsupported":"gpu_mismatch";
+			Com_Printf("P02B_MIP_GPU mode=%u id=%u unit=%u size=%dx%d expected=%u cpuLevels=%u complete=%u gpuLevels=%u reason=%s min=0x%x arb=%u blend=%u alpha=%u\n",
+				g_p02BMipAuditMode,(unsigned)g_gl.boundTexture[unit],unit,tex->width,tex->height,
+				expectedLevels,(unsigned)tex->mipData.size()+1,cpuComplete,(unsigned)d.MipLevels,mipReason,
+				(unsigned)tex->minFilter,(unsigned)key.useARBPrograms,(unsigned)g_gl.blend,(unsigned)g_gl.alphaTest);
 			Com_Printf("P02B_ASSET_GPU id=%u unit=%u srv=%u cpu=%dx%d gpu=%llux%u dxgi=%u mips=%u cpuMips=%u compressed=%u bytes=%llu min=0x%x mag=0x%x depth=%u blend=%u alpha=%u arb=%u af=%u uv=%u lodMode=%u\n",
 				(unsigned)g_gl.boundTexture[unit],unit,tex->srvIndex,tex->width,tex->height,
 				(unsigned long long)d.Width,d.Height,(unsigned)d.Format,(unsigned)d.MipLevels,
@@ -10700,6 +10713,11 @@ void APIENTRY glTextureSamplingModeui(GLuint mode, GLboolean audit)
 {
 	g_gl.textureUVMode = mode > 3 ? 2u : mode;
 	g_gl.textureAudit = audit != GL_FALSE;
+}
+
+void APIENTRY glP02BMipAuditModeui(GLuint mode)
+{
+	g_p02BMipAuditMode = mode == 1u ? 1u : 0u;
 }
 
 void APIENTRY glP02BLightmapAuditModeui(GLuint mode)
