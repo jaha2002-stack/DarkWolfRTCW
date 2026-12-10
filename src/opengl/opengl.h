@@ -1547,6 +1547,9 @@ void APIENTRY glNativeEdgeAAModeui(GLuint mode);
 void APIENTRY glNativeEdgeAABenchmarkPhaseui(GLuint phase);
 void APIENTRY glP02BLightmapAuditModeui(GLuint mode);
 void QD3D12_RequestFinalCapture();
+bool QD3D12_IsFinalCaptureRequested();
+void APIENTRY glP02BaseSemanticui(GLuint semantic);
+void APIENTRY glP02IndependentAlbedoui(GLuint mode);
 
 void glUpdateBottomAccelStructure(bool opaque, uint32_t& meshHandle);
 void glUpdateTopLevelAceelStructure(uint32_t mesh, float* transform, uint32_t& topLevelHandle);
@@ -1746,6 +1749,9 @@ typedef struct glRaytracingLightingPassDesc_s
 {
 	ID3D12Resource* albedoTexture;
 	DXGI_FORMAT     albedoFormat;
+	// Optional FP16 scene-linear source, alpha = validity. Legacy remains t1.
+	ID3D12Resource* independentAlbedoTexture;
+	ID3D12Resource* referenceMaterialTexture;
 
 	ID3D12Resource* depthTexture;
 	DXGI_FORMAT     depthFormat;

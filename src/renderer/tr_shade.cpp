@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 // tr_shade.c
 
 #include "tr_local.h"
+#include "../opengl/dw_p02b_color_contract.h"
 
 /*
 
@@ -403,6 +404,100 @@ t0 = most upstream according to spec
 t1 = most downstream according to spec
 ===================
 */
+ // Explicit material provenance, never infer lightmap from texture unit number.
+ // Only simple final depth-writing base stages; unsupported stages stay invalid.
+ // Source identity is distinct from a claim of physically calibrated albedo.
+ // Exclusion diagnostics describe actual renderer stages, not guessed asset names.
+ // Whole-material contract, not a per-map whitelist. 4=base, 3=overlay.
+ static bool RB_P02TerrainColor(const shaderStage_t* st) {
+     if(!st || st->isDetail || st->bundle[1].image[0] ||
+        (st->rgbGen!=CGEN_VERTEX && st->rgbGen!=CGEN_EXACT_VERTEX))return false;
+     const auto& a=st->bundle[0];
+     return a.image[0] && !a.isLightmap && !a.vertexLightmap && !a.isVideoMap &&
+        a.numImageAnimations<=1 && a.tcGen==TCGEN_TEXTURE &&
+        DW_P02SourceEligible(a.image[0]->p02ColorRole,a.image[0]->p02UploadFlags);
+ }
+ static GLuint RB_P02TerrainSemantic(int stage,const char*& reason){
+     reason="terrain_unproven";
+     if(tess.shader->sort!=SS_OPAQUE || tess.shader->isSky || tess.shader->polygonOffset ||
+        backEnd.viewParms.isPortal || (backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SNOOPERVIEW|RDF_SKYBOXPORTAL)) ||
+        r_lightmap->integer || !backEnd.currentEntity || backEnd.currentEntity->e.fadeStartTime)return 0;
+     const int count=tess.shader->numUnfoggedPasses;
+     if(count<2||count>3||stage>=count)return 0;
+     const auto* base=tess.xstages[0];
+     if(!RB_P02TerrainColor(base) || base->stateBits!=GLS_DEPTHMASK_TRUE)return 0;
+     int overlay=-1;
+     for(int i=1;i<count;++i){
+         const auto* x=tess.xstages[i];if(!x)return 0;
+         if(i==1 && RB_P02TerrainColor(x) &&
+            x->stateBits==(GLS_SRCBLEND_SRC_ALPHA|GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA) &&
+            (x->alphaGen==AGEN_VERTEX || x->alphaGen==AGEN_ONE_MINUS_VERTEX)){
+             overlay=i;continue;
+         }
+         const auto& a=x->bundle[0];
+         if(i==count-1 && !x->isDetail && !x->bundle[1].image[0] &&
+            a.image[0] && !a.isLightmap && !a.isVideoMap && a.numImageAnimations<=1 &&
+            a.tcGen==TCGEN_TEXTURE && x->rgbGen==CGEN_IDENTITY &&
+            DW_P02PathPrefix(a.image[0]->imgName,"textures/skies2/clouds") &&
+            x->stateBits==(GLS_SRCBLEND_DST_COLOR|GLS_DSTBLEND_ZERO))continue;
+         return 0;
+     }
+     if(stage==0){reason="terrain_base";return 4;}
+     if(stage==overlay){reason="terrain_overlay";return 3;}
+     reason="terrain_cloud_excluded";return 0;
+ }
+ static GLuint RB_P02BaseSemantic(const shaderStage_t* st,int stage)
+ {
+     auto reject=[&](const char* reason)->GLuint{
+         if(QD3D12_IsFinalCaptureRequested() && st && tess.shader){
+             const auto& a=st->bundle[0];const auto& b=st->bundle[1];
+             ri.Printf(PRINT_ALL,"P02B6_STAGE reason=%s shader=%s stage=%d passes=%d sort=%g rgbGen=%d state=0x%x tcGen=%d tex0=%s tex1=%s role=%u flags=%u\n",
+                 reason,tess.shader->name,stage,tess.shader->numUnfoggedPasses,tess.shader->sort,(int)st->rgbGen,st->stateBits,(int)a.tcGen,
+                 a.image[0]?a.image[0]->imgName:"none",b.image[0]?b.image[0]->imgName:"none",
+                 a.image[0]?a.image[0]->p02ColorRole:0u,a.image[0]?a.image[0]->p02UploadFlags:0u);
+         }
+         return 0;
+     };
+     if(!st || !tess.shader)return reject("missing_stage");
+     if(DW_P02PathPrefix(tess.shader->name,"textures/terrain/") && tess.shader->numUnfoggedPasses>1){
+         const char* reason=nullptr;const GLuint semantic=RB_P02TerrainSemantic(stage,reason);
+         if(QD3D12_IsFinalCaptureRequested())ri.Printf(PRINT_ALL,"P02B6_TERRAIN reason=%s shader=%s stage=%d semantic=%u alphaGen=%d state=0x%x tex0=%s\n",reason,tess.shader->name,stage,semantic,(int)st->alphaGen,st->stateBits,st->bundle[0].image[0]?st->bundle[0].image[0]->imgName:"none");
+         if(semantic)return semantic;
+         return reject(reason);
+     }
+     if(stage!=0)return reject("secondary_stage");
+     if(tess.shader->isSky || tess.shader->polygonOffset)return reject("sky_or_decal");
+     if(tess.shader->sort!=SS_OPAQUE && !(tess.shader->sort==SS_SEE_THROUGH && (st->stateBits&GLS_ATEST_BITS)))return reject("late_or_blended_sort");
+     if(backEnd.viewParms.isPortal || (backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SNOOPERVIEW|RDF_SKYBOXPORTAL)) || r_lightmap->integer)return reject("special_view");
+     if((st->stateBits&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS)) || !(st->stateBits&GLS_DEPTHMASK_TRUE) || st->isDetail)return reject("blend_depth_detail");
+     switch(st->rgbGen){
+         case CGEN_IDENTITY:case CGEN_IDENTITY_LIGHTING:case CGEN_LIGHTING_DIFFUSE:
+         case CGEN_VERTEX:case CGEN_EXACT_VERTEX:break;
+         default:return reject("intrinsic_tint_or_emission_unknown");
+     }
+     const textureBundle_t& a=st->bundle[0];const textureBundle_t& b=st->bundle[1];
+     if(!a.image[0] || a.isLightmap || a.vertexLightmap || a.isVideoMap || a.tcGen!=TCGEN_TEXTURE)return reject("nonbase_or_special_uv");
+     const int frames=a.numImageAnimations>1?a.numImageAnimations:1;
+     if(frames>MAX_IMAGE_ANIMATIONS)return reject("animation_bounds");
+     for(int k=0;k<frames;++k) if(!a.image[k] || !DW_P02SourceEligible(a.image[k]->p02ColorRole,a.image[k]->p02UploadFlags))return reject("role_or_upload_transform");
+     const bool lm=b.image[0] && b.isLightmap && !b.isVideoMap && b.numImageAnimations<=1 &&
+         b.tcGen==TCGEN_LIGHTMAP && tess.shader->multitextureEnv==GL_MODULATE;
+     if(b.image[0]&&!lm)return reject("secondary_not_lightmap");
+     if(tess.shader->numUnfoggedPasses>1){
+         if(lm || tess.shader->numUnfoggedPasses!=2)return reject("complex_multistage");
+         const shaderStage_t* next=tess.xstages[1];
+         if(!next || !next->bundle[0].image[0] || !next->bundle[0].isLightmap ||
+            next->bundle[0].tcGen!=TCGEN_LIGHTMAP || next->bundle[0].isVideoMap ||
+            next->bundle[1].image[0] || (next->stateBits&(GLS_DEPTHMASK_TRUE|GLS_ATEST_BITS)) ||
+            !(next->stateBits&GLS_DEPTHFUNC_EQUAL))return reject("unproven_lightmap_pass");
+         const unsigned blend=next->stateBits&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS);
+         if(blend!=(GLS_SRCBLEND_DST_COLOR|GLS_DSTBLEND_ZERO) &&
+            blend!=(GLS_SRCBLEND_ZERO|GLS_DSTBLEND_SRC_COLOR))return reject("lightmap_blend");
+     }
+     if(QD3D12_IsFinalCaptureRequested())ri.Printf(PRINT_ALL,"P02B6_STAGE reason=eligible shader=%s stage=%d tex0=%s role=%u flags=%u alphaTest=0x%x alphaGen=%d\n",tess.shader->name,stage,a.image[0]->imgName,a.image[0]->p02ColorRole,a.image[0]->p02UploadFlags,st->stateBits&GLS_ATEST_BITS,(int)st->alphaGen);
+     return lm?2u:1u;
+ }
+
 static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 	shaderStage_t   *pStage;
 
@@ -450,7 +545,9 @@ static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 
 	R_BindAnimatedImage( &pStage->bundle[1] );
 
+	glP02BaseSemanticui(RB_P02BaseSemantic(pStage,stage));
 	R_DrawElements( input->numIndexes, input->indexes );
+	glP02BaseSemanticui(0);
 
 	//
 	// disable texturing on TEXTURE1, then select TEXTURE0
@@ -1281,7 +1378,9 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input ) {
 			//
 			// draw
 			//
+			glP02BaseSemanticui(RB_P02BaseSemantic(pStage,stage));
 			R_DrawElements( input->numIndexes, input->indexes );
+			glP02BaseSemanticui(0);
 		}
 		// allow skipping out to show just lightmaps during development
 		if ( r_lightmap->integer && ( pStage->bundle[0].isLightmap || pStage->bundle[1].isLightmap || pStage->bundle[0].vertexLightmap ) ) {
@@ -1461,7 +1560,9 @@ void RB_StageIteratorVertexLitTexture( void ) {
 	//
 	R_BindAnimatedImage( &tess.xstages[0]->bundle[0] );
 	GL_State( tess.xstages[0]->stateBits );
+	glP02BaseSemanticui(RB_P02BaseSemantic(tess.xstages[0],0));
 	R_DrawElements( input->numIndexes, input->indexes );
+	glP02BaseSemanticui(0);
 
 	//
 	// now do any dynamic lighting needed
@@ -1568,7 +1669,9 @@ void RB_StageIteratorLightmappedMultitexture( void ) {
 		GLimp_LogComment( "glLockArraysEXT\n" );
 	}
 
+	glP02BaseSemanticui(RB_P02BaseSemantic(tess.xstages[0],0));
 	R_DrawElements( input->numIndexes, input->indexes );
+	glP02BaseSemanticui(0);
 
 	//
 	// disable texturing on TEXTURE1, then select TEXTURE0
