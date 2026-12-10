@@ -133,6 +133,7 @@ typedef struct image_s {
 	int hash;           // for fast building of the backupHash
 
 	struct image_s* next;
+	struct image_s* p02CutoutSource;
 } image_t;
 
 //===============================================================================
@@ -315,6 +316,7 @@ typedef struct {
 
 typedef struct {
 	image_t         *image[MAX_IMAGE_ANIMATIONS];
+	image_t         *p02CutoutVariant;
 	int numImageAnimations;
 	float imageAnimationSpeed;
 
@@ -1345,6 +1347,7 @@ extern cvar_t  *r_dxrAABenchPhase;
 extern cvar_t  *r_dxrTextureAudit;
 extern cvar_t  *r_dxrRestoreRequestedMips;
 extern cvar_t  *r_dxrCutoutMips;
+extern cvar_t  *r_dwP02BCutout;
 
 extern cvar_t  *r_showImages;
 extern cvar_t  *r_debugSort;
@@ -1479,6 +1482,7 @@ model_t     *R_AllocModel( void );
 void        R_Init( void );
 image_t     *R_FindImageFile( const char *name, qboolean mipmap, qboolean allowPicmip, int glWrapClampMode );
 image_t     *R_FindImageFileExt( const char *name, qboolean mipmap, qboolean allowPicmip, qboolean characterMip, int glWrapClampMode ); //----(SA)	added
+image_t *R_P02BCutoutVariant(image_t *source, qboolean characterMip);
 
 image_t     *R_CreateImage( const char *name, const byte *pic, int width, int height, qboolean mipmap
 							, qboolean allowPicmip, int wrapClampMode );

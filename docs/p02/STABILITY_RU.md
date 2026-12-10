@@ -1,2 +1,2 @@
-# B3 accepted original lightmaps
-Default lightmap1, VSync1, AA1, cap75. F1 diagnostic old lightmap path, F2 accepted path. F3 comparison returns F2. Run 48294245325 hardware accepted. No graphics source changes in promotion.
+# P02B.5C.1 — Cutout Edge RGB
+F1 = accepted B3 texture path; F2 = isolated color padding on existing eligible GE128 mip chains; F3 = A/B/A, F12 backup. No restart. Prior non-mipped variants are excluded. Test close and distant foliage, wire fences, grilles, observe motion and halos, repeat identical camera. Quit normally and send ZIP. Capture log P02B_CUTOUT_CAPTURE_DRAW identifies submitted SRV/texture IDs; it is not proof of visible pixel coverage. Additional texture variants are resident in both modes: compare VRAM with B3. No promotion without visual improvement and performance acceptance.

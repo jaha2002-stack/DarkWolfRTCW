@@ -300,6 +300,7 @@ static std::atomic<bool> g_p01Replay{ false };
 // Atomic storage is independent of renderer restart and shared context state.
 static std::atomic<UINT> g_presentSyncInterval{ 0 };
 static UINT g_p02BLightmapAuditMode = 0; // render command thread
+static UINT g_p02BCutoutMode=0;
 void QD3D12_SetPresentSyncInterval(UINT interval)
 {
 	g_presentSyncInterval.store(interval, std::memory_order_relaxed);
@@ -308,6 +309,7 @@ static std::atomic<bool> g_finalCaptureRequested{ false };
 static bool g_finalCapturePresentScope = false; // renderer thread only
 void QD3D12_RequestFinalCapture()
 {
+	Com_Printf("P02B_CAPTURE_REQUEST accepted\n");
 	g_finalCaptureRequested.store(true, std::memory_order_release);
 }
 static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, GLsizei height, std::vector<uint8_t>& outRGBA, bool finalCapture = false);
@@ -1150,6 +1152,7 @@ struct GLState
 	UINT textureUVMode = 0;
 	UINT textureLODMode = 0;
 	bool textureAudit = false;
+	UINT cutoutSubmittedBySrv[QD3D12_MaxTextures] = {};
 	UINT64 lodDraws[3] = {};
 	UINT64 samplingDraws[3][2] = {};
 	UINT64 samplingNoDepthDraws[2] = {};
@@ -5116,8 +5119,17 @@ void QD3D12_EndFrame()
 		const auto frame = (unsigned long long)QD3D12_CurrentProfileStamp().frame;
 		const UINT mode = g_gl.nativeEdgeAALastSubmitted;
 		char name[128];
-		snprintf(name, sizeof(name), "screenshots/final-%ux%u-%llu-f%llu-aa%u-lm%u.tga",
-			w.width, w.height, (unsigned long long)GetTickCount64(), frame, mode, g_p02BLightmapAuditMode);
+		snprintf(name, sizeof(name), "screenshots/final-%ux%u-%llu-f%llu-aa%u-lm%u-cut%u.tga",
+			w.width, w.height, (unsigned long long)GetTickCount64(), frame, mode, g_p02BLightmapAuditMode,g_p02BCutoutMode);
+		if (g_gl.textureAudit) {
+			for (const auto& entry : g_gl.textures) {
+				const auto& tex = entry.second;
+				if (tex.srvIndex >= QD3D12_MaxTextures || !g_gl.cutoutSubmittedBySrv[tex.srvIndex]) continue;
+				const UINT mipCount = tex.texture ? (UINT)tex.texture->GetDesc().MipLevels : 0u;
+				Com_Printf("P02B_CUTOUT_CAPTURE_DRAW frame=%llu mode=%u id=%u srv=%u mips=%u draws=%u\n",
+					frame,g_p02BCutoutMode,(unsigned)entry.first,tex.srvIndex,mipCount,g_gl.cutoutSubmittedBySrv[tex.srvIndex]);
+			}
+		}
 		const bool readOk = QD3D12_ReadFramebufferRegionRGBA8(0, 0, w.width, w.height, rgba, true);
 		const bool saved = readOk && rgba.size() == size_t(w.width)*w.height*4 &&
 			QD3D12_SaveP02CaptureImage(name, w.width, w.height, rgba.data(), w.width*4, -1);
@@ -5125,6 +5137,7 @@ void QD3D12_EndFrame()
 			frame, g_gl.nativeEdgeAA, mode, w.width, w.height, saved ? "complete" : "failed", name);
 		QD3D12_P01Sample("final_capture_frame", 1.0);
 	}
+	if (g_gl.textureAudit) memset(g_gl.cutoutSubmittedBySrv,0,sizeof(g_gl.cutoutSubmittedBySrv));
 	QD3D12_TransitionResource(g_gl.cmdList.Get(), w.backBuffers[w.frameIndex].Get(), w.backBufferState[w.frameIndex], D3D12_RESOURCE_STATE_PRESENT);
 	w.profile.End(g_gl.cmdList.Get(), w.frameIndex);
 
@@ -5264,6 +5277,7 @@ void QD3D12_Present()
 				QD3D12_P01Sample("aa_bench_actual_mode", double(g_gl.aaBenchmarkActualMode));
 			}
 			QD3D12_P01Sample("p02b_lightmap_mode", double(g_p02BLightmapAuditMode));
+			QD3D12_P01Sample("p02b_cutout_mode",double(g_p02BCutoutMode));
 			QD3D12_P01Sample("present_sync_interval", double(interval));
 			QD3D12_P01Sample("present_cpu_ms", (after.QuadPart - before.QuadPart) * scale);
 			const bool replay = g_p01Replay.load(std::memory_order_relaxed);
@@ -6925,6 +6939,10 @@ static void QD3D12_FlushQueuedBatches()
 
 		g_gl.cmdList->IASetVertexBuffers(0, 1, &vbv);
 		g_gl.cmdList->DrawInstanced((UINT)count, 1, 0, 0);
+		if (g_gl.textureAudit && !batch.key.useARBPrograms &&
+			batch.key.pipeline == PIPE_ALPHA_TEST_TEX && batch.key.useTex0 > 0.5f &&
+			batch.key.tex0SrvIndex < QD3D12_MaxTextures)
+			++g_gl.cutoutSubmittedBySrv[batch.key.tex0SrvIndex];
 		if (g_gl.textureAudit && !batch.key.useARBPrograms && batch.key.depthTest && batch.key.useTex0 > 0.5f)
 			++g_gl.samplingDraws[batch.key.textureUVMode][batch.key.textureAnisotropy ? 1 : 0];
 		if (g_gl.textureAudit && !batch.key.useARBPrograms && !batch.key.depthTest &&
@@ -10700,6 +10718,13 @@ void APIENTRY glTextureSamplingModeui(GLuint mode, GLboolean audit)
 {
 	g_gl.textureUVMode = mode > 3 ? 2u : mode;
 	g_gl.textureAudit = audit != GL_FALSE;
+}
+
+void APIENTRY glP02BCutoutModeui(GLuint mode)
+{
+	const UINT next=mode==1u?1u:0u;
+	if(next!=g_p02BCutoutMode) Com_Printf("P02B_CUTOUT_MODE mode=%u\n",next);
+	g_p02BCutoutMode=next;
 }
 
 void APIENTRY glP02BLightmapAuditModeui(GLuint mode)
