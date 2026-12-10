@@ -1,2 +1,2 @@
-# B3 accepted original lightmaps
-Default lightmap1, VSync1, AA1, cap75. F1 diagnostic old lightmap path, F2 accepted path. F3 comparison returns F2. Run 48294245325 hardware accepted. No graphics source changes in promotion.
+# P02B.6B — Material Coverage & Color Space Validation
+F1/F2/F3/F12 capture independent source, raw validity, conservative safe mask, CPU 8-bit linear preview (assumed sRGB; not a display image), legacy raster and final. B3 visual lighting unchanged; no A/B mode. Test outdoor/foliage, snow, stone, wood, metal, NPC, Escape1/Escape2 and map changes. ARB depth writers invalidate safe frame mask conservatively; unsupported roles remain fallback. No actual HDR/PBR or GPU sRGB conversion; legacy filtering and source encoding still require separate validation. Exclude diagnostic stalls from normal FPS.

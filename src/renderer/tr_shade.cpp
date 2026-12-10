@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 // tr_shade.c
 
 #include "tr_local.h"
+#include "../opengl/dw_p02b_color_contract.h"
 
 /*
 
@@ -403,6 +404,47 @@ t0 = most upstream according to spec
 t1 = most downstream according to spec
 ===================
 */
+ // Explicit material provenance, never infer lightmap from texture unit number.
+ // Only simple final depth-writing base stages; unsupported stages stay invalid.
+ // Source identity is distinct from a claim of physically calibrated albedo.
+ static GLuint RB_P02BaseSemantic(const shaderStage_t* st,int stage)
+ {
+     if(!st || !tess.shader || stage!=0 || tess.shader->isSky || tess.shader->polygonOffset ||
+        (tess.shader->sort!=SS_OPAQUE && !(tess.shader->sort==SS_SEE_THROUGH && (st->stateBits&GLS_ATEST_BITS))) ||
+        backEnd.viewParms.isPortal || (backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SNOOPERVIEW|RDF_SKYBOXPORTAL)) ||
+        r_lightmap->integer || (st->stateBits&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS)) ||
+        !(st->stateBits&GLS_DEPTHMASK_TRUE) || st->isDetail) return 0;
+     // Entity/constant/wave/fog color can be intrinsic tint or emission; do not
+     // remove it speculatively. Vertex/exact-vertex is source candidate only.
+     switch(st->rgbGen){
+         case CGEN_IDENTITY:case CGEN_IDENTITY_LIGHTING:case CGEN_LIGHTING_DIFFUSE:
+         case CGEN_VERTEX:case CGEN_EXACT_VERTEX:break;
+         default:return 0;
+     }
+     const textureBundle_t& a=st->bundle[0];const textureBundle_t& b=st->bundle[1];
+     if(!a.image[0] || a.isLightmap || a.vertexLightmap || a.isVideoMap || a.tcGen!=TCGEN_TEXTURE)return 0;
+     const int frames=a.numImageAnimations>1?a.numImageAnimations:1;
+     if(frames>MAX_IMAGE_ANIMATIONS)return 0;
+     for(int k=0;k<frames;++k) if(!a.image[k] || !DW_P02SourceEligible(a.image[k]->p02ColorRole,a.image[k]->p02UploadFlags))return 0;
+     const bool lm=b.image[0] && b.isLightmap && !b.isVideoMap && b.numImageAnimations<=1 &&
+         b.tcGen==TCGEN_LIGHTMAP && tess.shader->multitextureEnv==GL_MODULATE;
+     if(b.image[0]&&!lm)return 0;
+     // Only recognize a separate baked-light pass if it is a depth-equal,
+     // non-depth-writing pure multiplicative lightmap. No generic layer guesses.
+     if(tess.shader->numUnfoggedPasses>1){
+         if(lm || tess.shader->numUnfoggedPasses!=2)return 0;
+         const shaderStage_t* next=tess.xstages[1];
+         if(!next || !next->bundle[0].image[0] || !next->bundle[0].isLightmap ||
+            next->bundle[0].tcGen!=TCGEN_LIGHTMAP || next->bundle[0].isVideoMap ||
+            next->bundle[1].image[0] || (next->stateBits&(GLS_DEPTHMASK_TRUE|GLS_ATEST_BITS)) ||
+            !(next->stateBits&GLS_DEPTHFUNC_EQUAL))return 0;
+         const unsigned blend=next->stateBits&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS);
+         if(blend!=(GLS_SRCBLEND_DST_COLOR|GLS_DSTBLEND_ZERO) &&
+            blend!=(GLS_SRCBLEND_ZERO|GLS_DSTBLEND_SRC_COLOR))return 0;
+     }
+     return lm?2u:1u;
+ }
+
 static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 	shaderStage_t   *pStage;
 
@@ -450,7 +492,9 @@ static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 
 	R_BindAnimatedImage( &pStage->bundle[1] );
 
+	glP02BaseSemanticui(RB_P02BaseSemantic(pStage,stage));
 	R_DrawElements( input->numIndexes, input->indexes );
+	glP02BaseSemanticui(0);
 
 	//
 	// disable texturing on TEXTURE1, then select TEXTURE0
@@ -1281,7 +1325,9 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input ) {
 			//
 			// draw
 			//
+			glP02BaseSemanticui(RB_P02BaseSemantic(pStage,stage));
 			R_DrawElements( input->numIndexes, input->indexes );
+			glP02BaseSemanticui(0);
 		}
 		// allow skipping out to show just lightmaps during development
 		if ( r_lightmap->integer && ( pStage->bundle[0].isLightmap || pStage->bundle[1].isLightmap || pStage->bundle[0].vertexLightmap ) ) {
@@ -1461,7 +1507,9 @@ void RB_StageIteratorVertexLitTexture( void ) {
 	//
 	R_BindAnimatedImage( &tess.xstages[0]->bundle[0] );
 	GL_State( tess.xstages[0]->stateBits );
+	glP02BaseSemanticui(RB_P02BaseSemantic(tess.xstages[0],0));
 	R_DrawElements( input->numIndexes, input->indexes );
+	glP02BaseSemanticui(0);
 
 	//
 	// now do any dynamic lighting needed
@@ -1568,7 +1616,9 @@ void RB_StageIteratorLightmappedMultitexture( void ) {
 		GLimp_LogComment( "glLockArraysEXT\n" );
 	}
 
+	glP02BaseSemanticui(RB_P02BaseSemantic(tess.xstages[0],0));
 	R_DrawElements( input->numIndexes, input->indexes );
+	glP02BaseSemanticui(0);
 
 	//
 	// disable texturing on TEXTURE1, then select TEXTURE0

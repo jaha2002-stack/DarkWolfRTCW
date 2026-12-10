@@ -1,0 +1,17 @@
+#include "../src/opengl/dw_p02b_color_contract.h"
+#include <cstdlib>
+#include <cstdio>
+static void ck(bool x,const char* msg){if(!x){std::fprintf(stderr,"FAIL %s\n",msg);std::exit(1);}}
+int main(){
+ ck(std::abs(DW_P02SRGBToLinear(0.5)-0.21404114048223255)<1e-10,"midgray");
+ ck(std::abs(DW_P02SRGBToLinear(0.04045)-0.00313080495356)<1e-10,"threshold");
+ double prev=-1;
+ for(int i=0;i<256;++i){double x=i/255.0;double y=DW_P02SRGBToLinear(x);ck(y>=prev,"monotonic");prev=y;ck(std::abs(DW_P02LinearToSRGB(y)-x)<1e-6,"8bit roundtrip");}
+ ck(DW_P02LinearPreview(0)==0&&DW_P02LinearPreview(255)==255&&DW_P02LinearPreview(128)==55,"preview values");
+ ck(DW_P02SourceEligible(DW_P02ColorCandidate,0),"raw color");
+ ck(DW_P02SourceEligible(DW_P02ColorCandidate,DW_P02LegacyMips),"legacy mip metadata");
+ for(unsigned r=0;r<5;++r) if(r!=DW_P02ColorCandidate)ck(!DW_P02SourceEligible(r,0),"noncolor");
+ ck(!DW_P02SourceEligible(DW_P02ColorCandidate,DW_P02GammaChanged),"gamma fallback");
+ ck(!DW_P02SourceEligible(DW_P02ColorCandidate,DW_P02Resized),"resize fallback");
+ std::puts("P02B6 COLOR CONTRACT PASS: transfer, roundtrip, role and gamma fallback");
+}
