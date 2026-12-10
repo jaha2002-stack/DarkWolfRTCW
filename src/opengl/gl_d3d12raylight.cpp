@@ -24,6 +24,7 @@ extern void __cdecl Com_Printf(const char* fmt, ...);
 #include <stdarg.h>
 #include <assert.h>
 #include "gl_d3d12fence.h"
+#include "dw_p02b_color_contract.h"
 
 #pragma comment(lib, "dxcompiler.lib")
 #pragma comment(lib, "d3dcompiler.lib")
@@ -1814,10 +1815,12 @@ struct glRaytracingLightingConstants_t
 	uint32_t cameraFillIndex;
 	float sceneLightGain;
 	float cameraSpecular[4]; // strength, power override, material-aware flag, independent mode
+	uint32_t independentAlbedo;
+	uint32_t independentAlbedoPad[3];
 };
 
 static_assert(sizeof(glRaytracingEffectsOptions_t) == 256, "DXR Lab effects constants must stay cbuffer-compatible");
-static_assert(sizeof(glRaytracingLightingConstants_t) == 496, "DXR Lab lighting constants layout changed");
+static_assert(sizeof(glRaytracingLightingConstants_t) == 512, "DXR Lab lighting constants layout changed");
 
 static const uint32_t GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY = GL_RAYTRACING_MAX_LIGHTS + 1;
 static_assert(GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY == 257, "DXR light buffer must match the shader loop limit");
@@ -1840,6 +1843,7 @@ struct glRaytracingLightingState_t
 	glRaytracingBuffer_t constantBuffer;
 	glRaytracingBuffer_t resolveConstantBuffer;
 	glRaytracingBuffer_t lightBuffer;
+	glRaytracingBuffer_t hdrReadback;
 
 	ComPtr<ID3D12Resource> labRawTexture;
 	ComPtr<ID3D12Resource> labHistoryTexture;
@@ -1881,7 +1885,7 @@ struct glRaytracingLightingState_t
 };
 
 static glRaytracingLightingState_t g_glRaytracingLighting;
-static const UINT GL_RAYTRACING_LAB_DESCRIPTORS_PER_PASS = 9;
+static const UINT GL_RAYTRACING_LAB_DESCRIPTORS_PER_PASS = 11;
 static const UINT GL_RAYTRACING_LAB_PASS_COUNT = 2;
 static const char* const g_glRaytracingLightingHlslParts[] =
 {
@@ -2002,6 +2006,8 @@ cbuffer LightingCB : register(b0)
     uint     gCameraFillIndex;
     float    gSceneLightGain;
     float4   gCameraSpecular;
+    uint     gIndependentAlbedo;
+    uint3    gIndependentAlbedoPad;
 };
 
 StructuredBuffer<Light> gLights : register(t0);
@@ -2012,6 +2018,8 @@ Texture2D<float4>       gPositionTex     : register(t4);
 RaytracingAccelerationStructure gSceneBVH : register(t5);
 Texture2D<float4>       gRawLightingTex  : register(t6);
 Texture2D<float4>       gHistoryTex      : register(t7);
+Texture2D<float4>       gIndependentAlbedoTex : register(t8);
+Texture2D<float4>       gBakedRadianceTex : register(t9);
 RWTexture2D<float4>     gOutputTex       : register(u0);
 
 static const uint GL_RAYTRACING_LIGHT_TYPE_POINT = 0;
@@ -2371,7 +2379,7 @@ float ComputeCavity(uint2 pixel, float3 worldPos, float3 N)
     return 1.0 - cavity * 0.10;
 }
 
-float3 ComputeSpecular(float3 N, float3 V, float3 L, float3 lightColor, float intensity, float attenuation, float shadow, float3 baseAlbedo, bool metalSurface, float powerOverride, bool boundedDielectric)
+float3 ComputeSpecular(float3 N, float3 V, float3 L, float3 lightColor, float intensity, float attenuation, float shadow, float3 baseAlbedo, bool metalSurface, float powerOverride, bool boundedDielectric, bool linearMaterial)
 {
     if (gEnableSpecular == 0 || gSpecularEnabled == 0 || gSpecularStrength <= 0.0)
         return 0.0;
@@ -2389,6 +2397,8 @@ float3 ComputeSpecular(float3 N, float3 V, float3 L, float3 lightColor, float in
     float3 F0 = lerp(dielectricF0, baseAlbedo, metalHint);
     if (metalSurface)
         F0 = max(F0, 0.16);
+    // Explicit classification for linear material, not brightness heuristic.
+    if(linearMaterial)F0=metalSurface?clamp(baseAlbedo,0.04,1.0):dielectricF0;
     float3 fresnel = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
     // Experimental dielectric response: never infer metallic F0 from bright stone.
     if (boundedDielectric)
@@ -2420,14 +2430,78 @@ float3 ApplyOutputPost(float3 color)
 
 bool NeedsResolvePass()
 {
-    return gDenoiserEnabled != 0 || gTemporalEnabled != 0 || gTonemapMode != 0 ||
+    return gIndependentAlbedo!=0 || gDenoiserEnabled != 0 || gTemporalEnabled != 0 || gTonemapMode != 0 ||
         gBloomStrength > 0.0 || abs(gSaturation - 1.0) > 0.001 ||
         abs(gContrast - 1.0) > 0.001 || abs(gOutputGamma - 1.0) > 0.001;
 }
 
+// Scene-linear opaque HDR path; transfer functions are applied only at
+// the boundary. Legacy fallback is separately decoded and round-tripped.
+float P02EncodeLinear(float x){
+    x=max(x,0.0);
+    return x<=0.0031308?12.92*x:1.055*pow(x,1.0/2.4)-0.055;
+}
+float3 P02EncodeLinearRGB(float3 x){
+    return float3(P02EncodeLinear(x.r),P02EncodeLinear(x.g),P02EncodeLinear(x.b));
+}
+)DXRHLSL",
+R"DXRHLSL(float P02DecodeCode(float x){
+    x=max(x,0.0);
+    return x<=0.04045?x/12.92:pow((x+0.055)/1.055,2.4);
+}
+float3 P02DecodeRGB(float3 x){
+    return float3(P02DecodeCode(x.r),P02DecodeCode(x.g),P02DecodeCode(x.b));
+}
+// Same accepted raster look, applied to the reconstructed material and
+// original modulation product. No new saturation, contrast or tint setting.
+float3 P02AcceptedLook(float3 c){
+    c=saturate(c);
+    float luma0=dot(c,float3(0.299,0.587,0.114));
+    float3 tinted=c*float3(1.01,1.00,0.995);
+    float luma1=dot(tinted,float3(0.299,0.587,0.114));
+    tinted=lerp(luma1.xxx,tinted,1.10);
+    float luma2=dot(tinted,float3(0.299,0.587,0.114));
+    if(luma2>0.0001)tinted*=luma0/luma2;
+    return saturate(tinted);
+}
+// Calibrate the nonlinear legacy light response as nonnegative incremental
+// linear energies. The light coefficients are artistic gains, not watts;
+// no extra Lambert 1/pi and no blanket removal of persistent emitters.
+// A single baked baseline, one diffuse increment, one specular increment.
+float3 P02CalibratedRadiance(float3 baseCode,float3 lighting,float3 specular,
+                             float cavityFactor,float visibility,float legacyWeight){
+    float rtWeight=1.0-saturate(legacyWeight);
+    float3 base=baseCode*(saturate(legacyWeight)*visibility);
+    float3 local=baseCode*max(lighting,0.0)*(rtWeight*cavityFactor);
+    float3 spec=max(specular,0.0)*rtWeight;
+    float3 bakedEnergy=P02DecodeRGB(base);
+    float3 localEnergy=max(P02DecodeRGB(base+local)-bakedEnergy,0.0);
+    float3 specEnergy=max(P02DecodeRGB(base+local+spec)-P02DecodeRGB(base+local),0.0);
+    float3 floorEnergy=P02DecodeRGB(base+baseCode*(rtWeight*0.15));
+    return max(bakedEnergy+localEnergy+specEnergy,floorEnergy);
+}
+// Exposure is mapped from the legacy code gain into a power-law linear
+// gain. Shoulder starts near SDR white, not at ordinary midtones. Mode 2
+// isolates calibration from tone mapping using a diagnostic SDR clip.
+float3 P02HDRToSDR(float3 radiance){
+    float3 c=max(radiance,0.0)*pow(max(gExposure,0.001),2.4);
+    if(gIndependentAlbedo==2)return P02EncodeLinearRGB(saturate(c));
+    float peak=max(c.r,max(c.g,c.b));
+    if(peak>0.95){
+        float mapped=0.95+0.05*(peak-0.95)/(peak-0.90);
+        c*=mapped/peak;
+    }
+    return P02EncodeLinearRGB(c);
+}
 float4 ResolveLabPixel(uint2 pixel)
 {
     float4 centerSample = gRawLightingTex.Load(int3(pixel, 0));
+    if(gIndependentAlbedo!=0){
+        // Raw FP16 alpha identifies genuinely scene-linear pixels. Fallback
+        // pixels are reversible display-code proxies, excluded from HDR tone map.
+        float3 sdr=centerSample.a==1.0?P02HDRToSDR(centerSample.rgb):ApplyOutputPost(P02EncodeLinearRGB(centerSample.rgb));
+        return float4(sdr,gAlbedoTex.Load(int3(pixel,0)).a);
+    }
     float centerDepth = gDepthTex.Load(int3(pixel, 0));
     if (centerDepth <= 0.0 || centerDepth >= 1.0)
         return float4(ApplyOutputPost(centerSample.rgb), centerSample.a);
@@ -2528,7 +2602,7 @@ void RayGen()
     if (depthSample <= 0.0 || depthSample >= 1.0)
     {
         float3 background = NeedsResolvePass() ? albedoSample.rgb : ApplyOutputPost(albedoSample.rgb);
-        gOutputTex[pixel] = (gDebugEffect == 8) ? 0.0 : float4(background, albedoSample.a);
+        gOutputTex[pixel] = (gDebugEffect == 8) ? 0.0 : (gIndependentAlbedo!=0?float4(P02DecodeRGB(background),0.0):float4(background, albedoSample.a));
         return;
     }
 
@@ -2583,8 +2657,19 @@ void RayGen()
     }
 
     // Mode 4 isolates nonmetal scene specular without affecting metal or diffuse.
-    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
+)DXRHLSL",
+R"DXRHLSL(    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
         mapSpecScale = 0.0;
+    bool hdrPixel=false;
+    float3 materialAlbedo=baseAlbedo,calibratedBase=baseAlbedo;
+    [branch] if(gIndependentAlbedo!=0 && geoFlag!=GEOMETRY_FLAG_UNLIT){
+        float4 source=gIndependentAlbedoTex.Load(int3(pixel,0));
+        float4 bake=gBakedRadianceTex.Load(int3(pixel,0));
+        hdrPixel=source.a==1.0 && (bake.a==1.0||bake.a==2.0) &&
+            all(isfinite(source.rgb)) && all(source.rgb>=0.0) && all(source.rgb<=1.001) &&
+            all(isfinite(bake.rgb)) && all(bake.rgb>=0.0);
+        if(hdrPixel){materialAlbedo=source.rgb;calibratedBase=P02AcceptedLook(bake.rgb);}
+    }
     float cavity = ComputeCavity(pixel, worldPos, N);
     float microShadow = lerp(0.90, 1.0, cavity);
     float3 albedo = lerp(baseAlbedo, baseAlbedo * cavity, 0.35) * microShadow;
@@ -2620,7 +2705,7 @@ void RayGen()
             float shadow = SunShadow(worldPos, N, pixel);
             debugShadow = min(debugShadow, shadow);
             lightingAccum += gSunColor.rgb * (gSunIntensity * ndl * shadow);
-            specularAccum += ComputeSpecular(N, V, L, gSunColor.rgb, gSunIntensity, 1.0, shadow, baseAlbedo, metalSurface, mapSpecPower, boundedDielectric) * mapSpecScale;
+            specularAccum += ComputeSpecular(N, V, L, gSunColor.rgb, gSunIntensity, 1.0, shadow, calibratedBase, metalSurface, mapSpecPower, boundedDielectric,false) * mapSpecScale;
         }
     }
 
@@ -2675,8 +2760,11 @@ R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
                     shadow = PointLightShadow(worldPos, N, light, toCenter, dist, pixel, mask, pointLightBlockers);
                 debugShadow = min(debugShadow, shadow);
                 float pointWeight = intensity * atten * ndl;
-                if (!splitCamera)
-                    lightingAccum += light.color * (pointWeight * shadow * sceneGain);
+                if (!splitCamera){
+                    float3 contribution=light.color*(pointWeight*shadow*sceneGain);
+                    lightingAccum+=contribution;
+
+                }
                 if (light.skipLegacyShadow == 0.0)
                 {
                     float energy = dot(max(light.color * pointWeight, 0.0), luminance);
@@ -2714,7 +2802,7 @@ R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
                     cameraPower = power;
                 }
                 if (cameraScale > 0.0)
-                    specularAccum += ComputeSpecular(N, V, L, light.color, intensity * sceneSpecGain, atten, shadow, baseAlbedo, metalSurface, cameraPower, boundedDielectric && !cameraFill) * cameraScale;
+                    specularAccum += ComputeSpecular(N, V, L, light.color, intensity * sceneSpecGain, atten, shadow, calibratedBase, metalSurface, cameraPower, boundedDielectric && !cameraFill,false) * cameraScale;
             }
             else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
             {
@@ -2739,7 +2827,7 @@ R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
                     float ndl = saturate(dot(N, L));
                     float face = (light.twoSided != 0) ? abs(dot(light.normal, -L)) : saturate(dot(light.normal, -L));
                     rectDiffuseAccum += light.color * (intensity * ndl * face);
-                    rectSpecAccum += ComputeSpecular(N, V, L, light.color, intensity * face, 1.0, 1.0, baseAlbedo, metalSurface, mapSpecPower, boundedDielectric) * mapSpecScale;
+                    rectSpecAccum += ComputeSpecular(N, V, L, light.color, intensity * face, 1.0, 1.0, calibratedBase, metalSurface, mapSpecPower, boundedDielectric,false) * mapSpecScale;
                 }
                 rectDiffuseAccum /= (float)lightSamples;
                 rectSpecAccum /= (float)lightSamples;
@@ -2782,7 +2870,7 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
         specularAccum *= 1.05;
     }
     float3 reflection = ComputeReflection(worldPos, N, V, pixel);
-    float3 gi = ComputeGI(worldPos, N, baseAlbedo, pixel);
+    float3 gi = ComputeGI(worldPos, N, materialAlbedo, pixel);
 
     float3 finalColor;
     if (geoFlag == GEOMETRY_FLAG_UNLIT)
@@ -2791,7 +2879,23 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
     }
     else
     {
-        float3 rtLitColor = albedo * lightingAccum + specularAccum + reflection + gi;
+        if(hdrPixel){
+            float cavityFactor=lerp(1.0,cavity,0.35)*microShadow;
+            float3 radiance=P02CalibratedRadiance(calibratedBase,lightingAccum,
+                specularAccum,cavityFactor,mapVisibility,gLegacyBlend);
+            // GI/reflection/sun/sky are gated until their own overlap contract.
+            if(all(isfinite(radiance))){
+                gOutputTex[pixel]=float4(clamp(radiance,0.0,65504.0),1.0);
+                return;
+            }
+            // A nonfinite candidate must never pollute the linear target.
+            // Recompute via the reference baked color; unsafe extreme data
+            // receives no auxiliary specular in this exceptional path.
+            gOutputTex[pixel]=float4(P02DecodeRGB(baseAlbedo),0.0);
+            return;
+        }
+        float3 diffuse = albedo * lightingAccum;
+        float3 rtLitColor = diffuse + specularAccum + reflection + gi;
         rtLitColor = max(rtLitColor, baseAlbedo * 0.15);
         // Preserve the original blend ratio and the already-shadowed RT term.
         // Apply only the local map-light occlusion to the baked contribution.
@@ -2829,7 +2933,7 @@ R"DXRHLSL(            finalColor = (ao * skyVisibility).xxx;
 
     if (!NeedsResolvePass())
         finalColor = ApplyOutputPost(finalColor);
-    gOutputTex[pixel] = float4(finalColor, albedoSample.a);
+    gOutputTex[pixel] = gIndependentAlbedo!=0?float4(min(P02DecodeRGB(finalColor),65504.0),0.0):float4(finalColor, albedoSample.a);
 })DXRHLSL",
 };
 
@@ -2936,7 +3040,7 @@ static int glRaytracingLightingCreateRootSignatures(void)
 		D3D12_DESCRIPTOR_RANGE ranges[2] = {};
 
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-		ranges[0].NumDescriptors = 8;
+		ranges[0].NumDescriptors = 10;
 		ranges[0].BaseShaderRegister = 0;
 		ranges[0].RegisterSpace = 0;
 		ranges[0].OffsetInDescriptorsFromTableStart = 0;
@@ -3351,12 +3455,22 @@ static void glRaytracingLightingCreatePerPassDescriptors(
 		historyTexture, &lightingSrv,
 		glRaytracingOffsetCpu(base, g_glRaytracingLighting.descriptorStride, descriptorBase + 7));
 
+	D3D12_SHADER_RESOURCE_VIEW_DESC independentSrv = {};
+	independentSrv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	independentSrv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
+	independentSrv.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+	independentSrv.Texture2D.MipLevels=1;
+	g_glRaytracingCmd.device->CreateShaderResourceView(
+		g_glRaytracingLighting.constants.independentAlbedo ? pass->independentAlbedoTexture : nullptr,
+		&independentSrv,glRaytracingOffsetCpu(base,g_glRaytracingLighting.descriptorStride,descriptorBase+8));
+	independentSrv.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+	g_glRaytracingCmd.device->CreateShaderResourceView(g_glRaytracingLighting.constants.independentAlbedo?pass->bakedRadianceTexture:nullptr,&independentSrv,glRaytracingOffsetCpu(base,g_glRaytracingLighting.descriptorStride,descriptorBase+9));
 	D3D12_UNORDERED_ACCESS_VIEW_DESC outputUav = {};
 	outputUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 	outputUav.Format = pass->outputFormat;
 	g_glRaytracingCmd.device->CreateUnorderedAccessView(
 		outputTexture, nullptr, &outputUav,
-		glRaytracingOffsetCpu(base, g_glRaytracingLighting.descriptorStride, descriptorBase + 8));
+		glRaytracingOffsetCpu(base, g_glRaytracingLighting.descriptorStride, descriptorBase + 10));
 }
 
 static ComPtr<ID3D12Resource> glRaytracingLightingCreateLabTexture(
@@ -3815,6 +3929,33 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	if (!g_glRaytracingLighting.initialized || !pass)
 		return false;
 
+	// First integration is deliberately limited to non-temporal, non-spatial
+	// filtering and per-frame dispatch. Other modes retain the reference path.
+	const auto& currentEffects=g_glRaytracingLighting.constants.effects;
+	uint32_t independentMode=0;
+	const char* integrationGate="reference_or_untrusted";
+	if(pass->independentAlbedoTexture && pass->bakedRadianceTexture && !diagnostic){
+		const auto desc=pass->independentAlbedoTexture->GetDesc();
+		const auto rawDesc=pass->bakedRadianceTexture->GetDesc();
+		integrationGate="incompatible_resolve_or_dispatch";
+		if(!currentEffects.denoiserEnabled && !currentEffects.temporalEnabled &&
+           !currentEffects.giEnabled && !currentEffects.reflectionsEnabled && !currentEffects.skyEnabled && !currentEffects.sunEnabled &&
+           !currentEffects.tonemapMode && currentEffects.bloomStrength<=0.0f &&
+           fabsf(currentEffects.saturation-1.0f)<0.001f && fabsf(currentEffects.contrast-1.0f)<0.001f &&
+           fabsf(currentEffects.outputGamma-1.0f)<0.001f &&
+           !g_glRaytracingLighting.constants.debugMode && !currentEffects.debugEffect &&
+           pass->outputFormat==DXGI_FORMAT_R16G16B16A16_FLOAT &&
+		   g_glRaytracingCleanVisualPerformance.dispatchInterval==1 &&
+		   desc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT &&
+		   desc.Width==pass->width && desc.Height==pass->height && rawDesc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT && rawDesc.Width==pass->width && rawDesc.Height==pass->height){
+			independentMode=pass->p02HDRMode==2?2u:1u;integrationGate=independentMode==2?"calibration_clip":"calibrated_linear_hdr";
+		}
+	}
+	const uint32_t previousMode=g_glRaytracingLighting.constants.independentAlbedo;
+	if(previousMode!=independentMode && !diagnostic)glRaytracingLightingInvalidateOutput();
+	g_glRaytracingLighting.constants.independentAlbedo=independentMode;
+	if(!diagnostic && (previousMode!=independentMode || QD3D12_IsFinalCaptureRequested()))
+		Com_Printf("P02B6D1_DXR active=%u gate=%s previous=%u bakedCodeSeparate=1 hdrFP16=1\n",independentMode,integrationGate,previousMode);
 	// Re-use the previous full-resolution DXR lighting texture on optional
 	// interval frames. No low-resolution upscale or block composite is used.
 	if (!diagnostic && pass->outputTexture != g_glRaytracingCleanVisualLastOutput)
@@ -3847,7 +3988,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 
 	const glRaytracingEffectsOptions_t& effects = g_glRaytracingLighting.constants.effects;
 	const bool needsResolve =
-		effects.denoiserEnabled != 0 ||
+		independentMode!=0 || effects.denoiserEnabled != 0 ||
 		effects.temporalEnabled != 0 ||
 		effects.tonemapMode != 0 ||
 		effects.bloomStrength > 0.0f ||
@@ -3945,7 +4086,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 		glRaytracingOffsetGpu(gpuBase, g_glRaytracingLighting.descriptorStride, 0));
 	g_glRaytracingCmd.cmdList->SetComputeRootDescriptorTable(
 		1,
-		glRaytracingOffsetGpu(gpuBase, g_glRaytracingLighting.descriptorStride, 8));
+		glRaytracingOffsetGpu(gpuBase, g_glRaytracingLighting.descriptorStride, 10));
 	g_glRaytracingCmd.cmdList->SetComputeRootConstantBufferView(
 		2,
 		g_glRaytracingLighting.constantBuffer.gpuVA);
@@ -3959,6 +4100,24 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
 	uav.UAV.pResource = primaryOutput;
 	g_glRaytracingCmd.cmdList->ResourceBarrier(1, &uav);
+
+    // Capture only: inspect the actual FP16 radiance before SDR conversion.
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT hdrFp{};UINT64 hdrBytes=0;bool hdrCaptured=false;
+    if(independentMode && QD3D12_IsFinalCaptureRequested()){
+        auto& lighting=g_glRaytracingLighting;
+        const auto desc=primaryOutput->GetDesc();
+        g_glRaytracingCmd.device->GetCopyableFootprints(&desc,0,1,0,&hdrFp,nullptr,nullptr,&hdrBytes);
+        if(lighting.hdrReadback.size<hdrBytes)
+            lighting.hdrReadback=glRaytracingCreateBuffer(g_glRaytracingCmd.device.Get(),hdrBytes,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_FLAG_NONE);
+        if(lighting.hdrReadback.resource){
+            glRaytracingTransition(g_glRaytracingCmd.cmdList.Get(),primaryOutput,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+            D3D12_TEXTURE_COPY_LOCATION from{},to{};from.pResource=primaryOutput;from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            to.pResource=lighting.hdrReadback.resource.Get();to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;to.PlacedFootprint=hdrFp;
+            g_glRaytracingCmd.cmdList->CopyTextureRegion(&to,0,0,0,&from,nullptr);
+            glRaytracingTransition(g_glRaytracingCmd.cmdList.Get(),primaryOutput,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            hdrCaptured=true;
+        }else Com_Printf("P02B6D_HDR status=readback_unavailable\n");
+    }
 
 	if (needsResolve)
 	{
@@ -3981,7 +4140,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 			glRaytracingOffsetGpu(gpuBase, g_glRaytracingLighting.descriptorStride, resolveBase));
 		g_glRaytracingCmd.cmdList->SetComputeRootDescriptorTable(
 			1,
-			glRaytracingOffsetGpu(gpuBase, g_glRaytracingLighting.descriptorStride, resolveBase + 8));
+			glRaytracingOffsetGpu(gpuBase, g_glRaytracingLighting.descriptorStride, resolveBase + 10));
 		g_glRaytracingCmd.cmdList->SetComputeRootConstantBufferView(
 			2,
 			g_glRaytracingLighting.resolveConstantBuffer.gpuVA);
@@ -4076,9 +4235,31 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	// The DXR and compatibility renderer command lists use the same D3D12
 	// queue. Queue submission order provides the GPU dependency; an immediate
 	// CPU fence wait only serializes every frame and destroys performance.
-	if (!g_glRaytracingCleanVisualPerformance.asyncSubmit &&
+	if ((!g_glRaytracingCleanVisualPerformance.asyncSubmit || hdrCaptured) &&
 		!glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "lighting list"))
 		return false;
+    if(hdrCaptured){
+        auto* res=g_glRaytracingLighting.hdrReadback.resource.Get();void* ptr=nullptr;
+        const D3D12_RANGE read={0,(SIZE_T)hdrBytes};
+        if(SUCCEEDED(res->Map(0,&read,&ptr))){
+            UINT64 linear=0,fallback=0,overOne=0,invalid=0;float peak=0.0f;double sumLuma=0,sumChroma=0;
+            for(UINT y=0;y<pass->height;++y)for(UINT x=0;x<pass->width;++x){
+                const auto* q=(const uint16_t*)((const uint8_t*)ptr+hdrFp.Offset+size_t(y)*hdrFp.Footprint.RowPitch+8*x);
+                const float flag=DW_P02Half(q[3]);
+                if(flag==0.0f){++fallback;continue;}
+                if(flag!=1.0f){++invalid;continue;}
+                ++linear;float pixelPeak=0;bool valid=true;
+                for(unsigned k=0;k<3;++k){const float value=DW_P02Half(q[k]);if(!std::isfinite(value)||value<0.0f)valid=false;else pixelPeak=(std::max)(pixelPeak,value);}
+                if(!valid)++invalid;else {if(pixelPeak>1.0f)++overOne;peak=(std::max)(peak,pixelPeak);
+                    const float rr=DW_P02Half(q[0]),gg=DW_P02Half(q[1]),bb=DW_P02Half(q[2]);
+                    sumLuma+=0.2126*rr+0.7152*gg+0.0722*bb;
+                    sumChroma+=pixelPeak-(std::min)(rr,(std::min)(gg,bb));}
+            }
+            const D3D12_RANGE noWrites={};res->Unmap(0,&noWrites);
+            Com_Printf("P02B6D1_HDR frame=%llu pixels=%llu linear=%llu fallback=%llu overOne=%llu invalid=%llu peak=%g meanLuma=%g meanChroma=%g outputMode=%u status=%s\n",
+                QD3D12_CurrentProfileStamp().frame,(unsigned long long)((UINT64)pass->width*pass->height),(unsigned long long)linear,(unsigned long long)fallback,(unsigned long long)overOne,(unsigned long long)invalid,peak,linear?sumLuma/linear:0.0,linear?sumChroma/linear:0.0,independentMode,invalid?"fail":"sampled");
+        }else Com_Printf("P02B6D_HDR status=map_failed\n");
+    }
 
 	if (!diagnostic && !g_glRaytracingCmd.loggedFirstDispatch && (QD3D12_P00DiagnosticsEnabled() || QD3D12_P01Enabled()))
 	{
