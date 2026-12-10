@@ -1814,10 +1814,12 @@ struct glRaytracingLightingConstants_t
 	uint32_t cameraFillIndex;
 	float sceneLightGain;
 	float cameraSpecular[4]; // strength, power override, material-aware flag, independent mode
+	uint32_t independentAlbedo;
+	uint32_t independentAlbedoPad[3];
 };
 
 static_assert(sizeof(glRaytracingEffectsOptions_t) == 256, "DXR Lab effects constants must stay cbuffer-compatible");
-static_assert(sizeof(glRaytracingLightingConstants_t) == 496, "DXR Lab lighting constants layout changed");
+static_assert(sizeof(glRaytracingLightingConstants_t) == 512, "DXR Lab lighting constants layout changed");
 
 static const uint32_t GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY = GL_RAYTRACING_MAX_LIGHTS + 1;
 static_assert(GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY == 257, "DXR light buffer must match the shader loop limit");
@@ -1881,7 +1883,7 @@ struct glRaytracingLightingState_t
 };
 
 static glRaytracingLightingState_t g_glRaytracingLighting;
-static const UINT GL_RAYTRACING_LAB_DESCRIPTORS_PER_PASS = 9;
+static const UINT GL_RAYTRACING_LAB_DESCRIPTORS_PER_PASS = 10;
 static const UINT GL_RAYTRACING_LAB_PASS_COUNT = 2;
 static const char* const g_glRaytracingLightingHlslParts[] =
 {
@@ -2002,6 +2004,8 @@ cbuffer LightingCB : register(b0)
     uint     gCameraFillIndex;
     float    gSceneLightGain;
     float4   gCameraSpecular;
+    uint     gIndependentAlbedo;
+    uint3    gIndependentAlbedoPad;
 };
 
 StructuredBuffer<Light> gLights : register(t0);
@@ -2012,6 +2016,7 @@ Texture2D<float4>       gPositionTex     : register(t4);
 RaytracingAccelerationStructure gSceneBVH : register(t5);
 Texture2D<float4>       gRawLightingTex  : register(t6);
 Texture2D<float4>       gHistoryTex      : register(t7);
+Texture2D<float4>       gIndependentAlbedoTex : register(t8);
 RWTexture2D<float4>     gOutputTex       : register(u0);
 
 static const uint GL_RAYTRACING_LIGHT_TYPE_POINT = 0;
@@ -2425,6 +2430,17 @@ bool NeedsResolvePass()
         abs(gContrast - 1.0) > 0.001 || abs(gOutputGamma - 1.0) > 0.001;
 }
 
+// Temporary compatibility bridge, not the final HDR/PBR pipeline.
+// Encode ONLY the new linear diffuse term before mixing with legacy
+// code-value lighting. Specular, GI, reflection, baked contribution and
+// output postprocessing retain their accepted domains.
+float P02EncodeLinear(float x){
+    x=max(x,0.0);
+    return x<=0.0031308?12.92*x:1.055*pow(x,1.0/2.4)-0.055;
+}
+float3 P02EncodeLinearRGB(float3 x){
+    return float3(P02EncodeLinear(x.r),P02EncodeLinear(x.g),P02EncodeLinear(x.b));
+}
 float4 ResolveLabPixel(uint2 pixel)
 {
     float4 centerSample = gRawLightingTex.Load(int3(pixel, 0));
@@ -2791,7 +2807,18 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
     }
     else
     {
-        float3 rtLitColor = albedo * lightingAccum + specularAccum + reflection + gi;
+        float3 diffuse = albedo * lightingAccum;
+        [branch] if(gIndependentAlbedo!=0){
+            float4 independent = gIndependentAlbedoTex.Load(int3(pixel,0));
+            // Alpha is binary ownership, never opacity. Do not relight
+            // unknown/invalid pixels using a guessed color.
+            if(independent.a==1.0 && all(isfinite(independent.rgb)) &&
+               all(independent.rgb>=0.0) && all(independent.rgb<=1.001)){
+                float3 linearDiffuse=lerp(independent.rgb,independent.rgb*cavity,0.35)*microShadow*max(lightingAccum,0.0);
+                diffuse=P02EncodeLinearRGB(linearDiffuse);
+            }
+        }
+        float3 rtLitColor = diffuse + specularAccum + reflection + gi;
         rtLitColor = max(rtLitColor, baseAlbedo * 0.15);
         // Preserve the original blend ratio and the already-shadowed RT term.
         // Apply only the local map-light occlusion to the baked contribution.
@@ -2936,7 +2963,7 @@ static int glRaytracingLightingCreateRootSignatures(void)
 		D3D12_DESCRIPTOR_RANGE ranges[2] = {};
 
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-		ranges[0].NumDescriptors = 8;
+		ranges[0].NumDescriptors = 9;
 		ranges[0].BaseShaderRegister = 0;
 		ranges[0].RegisterSpace = 0;
 		ranges[0].OffsetInDescriptorsFromTableStart = 0;
@@ -3351,12 +3378,20 @@ static void glRaytracingLightingCreatePerPassDescriptors(
 		historyTexture, &lightingSrv,
 		glRaytracingOffsetCpu(base, g_glRaytracingLighting.descriptorStride, descriptorBase + 7));
 
+	D3D12_SHADER_RESOURCE_VIEW_DESC independentSrv = {};
+	independentSrv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	independentSrv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
+	independentSrv.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+	independentSrv.Texture2D.MipLevels=1;
+	g_glRaytracingCmd.device->CreateShaderResourceView(
+		g_glRaytracingLighting.constants.independentAlbedo ? pass->independentAlbedoTexture : nullptr,
+		&independentSrv,glRaytracingOffsetCpu(base,g_glRaytracingLighting.descriptorStride,descriptorBase+8));
 	D3D12_UNORDERED_ACCESS_VIEW_DESC outputUav = {};
 	outputUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 	outputUav.Format = pass->outputFormat;
 	g_glRaytracingCmd.device->CreateUnorderedAccessView(
 		outputTexture, nullptr, &outputUav,
-		glRaytracingOffsetCpu(base, g_glRaytracingLighting.descriptorStride, descriptorBase + 8));
+		glRaytracingOffsetCpu(base, g_glRaytracingLighting.descriptorStride, descriptorBase + 9));
 }
 
 static ComPtr<ID3D12Resource> glRaytracingLightingCreateLabTexture(
@@ -3815,6 +3850,26 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	if (!g_glRaytracingLighting.initialized || !pass)
 		return false;
 
+	// First integration is deliberately limited to non-temporal, non-spatial
+	// filtering and per-frame dispatch. Other modes retain the reference path.
+	const auto& currentEffects=g_glRaytracingLighting.constants.effects;
+	uint32_t independentMode=0;
+	const char* integrationGate="reference_or_untrusted";
+	if(pass->independentAlbedoTexture && !diagnostic){
+		const auto desc=pass->independentAlbedoTexture->GetDesc();
+		integrationGate="incompatible_resolve_or_dispatch";
+		if(!currentEffects.denoiserEnabled && !currentEffects.temporalEnabled &&
+		   g_glRaytracingCleanVisualPerformance.dispatchInterval==1 &&
+		   desc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT &&
+		   desc.Width==pass->width && desc.Height==pass->height){
+			independentMode=1;integrationGate="diffuse_only";
+		}
+	}
+	const uint32_t previousMode=g_glRaytracingLighting.constants.independentAlbedo;
+	if(previousMode!=independentMode && !diagnostic)glRaytracingLightingInvalidateOutput();
+	g_glRaytracingLighting.constants.independentAlbedo=independentMode;
+	if(!diagnostic && (previousMode!=independentMode || QD3D12_IsFinalCaptureRequested()))
+		Com_Printf("P02B6C_DXR active=%u gate=%s previous=%u legacySeparate=1 specularLegacy=1\n",independentMode,integrationGate,previousMode);
 	// Re-use the previous full-resolution DXR lighting texture on optional
 	// interval frames. No low-resolution upscale or block composite is used.
 	if (!diagnostic && pass->outputTexture != g_glRaytracingCleanVisualLastOutput)
@@ -3945,7 +4000,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 		glRaytracingOffsetGpu(gpuBase, g_glRaytracingLighting.descriptorStride, 0));
 	g_glRaytracingCmd.cmdList->SetComputeRootDescriptorTable(
 		1,
-		glRaytracingOffsetGpu(gpuBase, g_glRaytracingLighting.descriptorStride, 8));
+		glRaytracingOffsetGpu(gpuBase, g_glRaytracingLighting.descriptorStride, 9));
 	g_glRaytracingCmd.cmdList->SetComputeRootConstantBufferView(
 		2,
 		g_glRaytracingLighting.constantBuffer.gpuVA);
@@ -3981,7 +4036,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 			glRaytracingOffsetGpu(gpuBase, g_glRaytracingLighting.descriptorStride, resolveBase));
 		g_glRaytracingCmd.cmdList->SetComputeRootDescriptorTable(
 			1,
-			glRaytracingOffsetGpu(gpuBase, g_glRaytracingLighting.descriptorStride, resolveBase + 8));
+			glRaytracingOffsetGpu(gpuBase, g_glRaytracingLighting.descriptorStride, resolveBase + 9));
 		g_glRaytracingCmd.cmdList->SetComputeRootConstantBufferView(
 			2,
 			g_glRaytracingLighting.resolveConstantBuffer.gpuVA);
