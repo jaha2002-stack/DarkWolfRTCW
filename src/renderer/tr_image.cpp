@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "tr_local.h"
+#include "../opengl/dw_p02b_color_contract.h"
 
 /*
  * Include file for users of JPEG library.
@@ -739,7 +740,7 @@ static void Upload32(   unsigned *data,
 						qboolean lightMap,
 						int *format,
 						int *pUploadWidth, int *pUploadHeight,
-						qboolean noCompress, bool cutoutMips ) {
+						qboolean noCompress, bool cutoutMips, unsigned *p02Flags ) {
 	int samples;
 	int scaled_width, scaled_height;
 	unsigned    *scaledBuffer = NULL;
@@ -750,6 +751,8 @@ static void Upload32(   unsigned *data,
 	float rMax = 0, gMax = 0, bMax = 0;
 	static int rmse_saved = 0;
 	float rmse;
+	const int originalWidth=width, originalHeight=height;
+	*p02Flags=mipmap?DW_P02LegacyMips:0u;
 
 	scaled_width = width;
 	scaled_height = height;
@@ -881,6 +884,7 @@ static void Upload32(   unsigned *data,
 		internalFormat = 3;
 	}
 	const bool sameSizeBeforeMip = scaled_width == width && scaled_height == height;
+	if(scaled_width!=originalWidth || scaled_height!=originalHeight || !sameSizeBeforeMip) *p02Flags|=DW_P02Resized;
 	// copy or resample data as appropriate for first MIP level
 	if ( ( scaled_width == width ) &&
 		 ( scaled_height == height ) ) {
@@ -913,6 +917,7 @@ static void Upload32(   unsigned *data,
 	// Keep the accepted level-zero bytes: the old non-mip same-size path
 	// bypassed light scaling; for resized images it used only_gamma=true.
 	if ( !mipmap || !sameSizeBeforeMip ) {
+		if(!glConfig.deviceSupportsGamma) for(int k=0;k<256;++k) if(s_gammatable[k]!=k) {*p02Flags|=DW_P02GammaChanged;break;}
 		R_LightScaleTexture( scaledBuffer, scaled_width, scaled_height, qtrue );
 	}
 
@@ -994,6 +999,19 @@ R_CreateImage
 This is the only way any image_t are created
 ================
 */
+ // Name suffixes are exclusion hints ONLY, never a positive declaration of
+ // technical map semantics. Real lightmaps/generated assets have known roles.
+ static unsigned R_P02ColorRole(const char* name,qboolean lightmap) {
+     if(lightmap) return DW_P02Lightmap;
+     if(name[0]=='*'||name[0]=='$')return DW_P02Generated;
+     const char* dot=strrchr(name,'.');const size_t n=dot?size_t(dot-name):strlen(name);
+     static const char* suffixes[]={"_normal","_norm","_n","_bump","_height","_disp","_roughness","_rough","_metallic","_metalness","_ao","_orm","_spec","_specular","_mask","_gloss"};
+     for(unsigned k=0;k<sizeof(suffixes)/sizeof(suffixes[0]);++k){
+         const size_t len=strlen(suffixes[k]);if(n>=len&&!Q_stricmpn(name+n-len,suffixes[k],len))return DW_P02DataCandidate;
+     }
+     if(DW_P02PathPrefix(name,"textures/")||DW_P02PathPrefix(name,"models/"))return DW_P02ColorCandidate;
+     return DW_P02Unknown;
+ }
 image_t *R_CreateImageExt( const char *name, const byte *pic, int width, int height,
 						   qboolean mipmap, qboolean allowPicmip, qboolean characterMip, int glWrapClampMode ) {
 	image_t     *image;
@@ -1100,7 +1118,9 @@ image_t *R_CreateImageExt( const char *name, const byte *pic, int width, int hei
 			  &image->internalFormat,
 			  &image->uploadWidth,
 			  &image->uploadHeight,
-			  noCompress, cutoutMips );
+			  noCompress, cutoutMips, &image->p02UploadFlags );
+	image->p02ColorRole=R_P02ColorRole(name,isLightmap);
+	if(r_dxrTextureAudit && r_dxrTextureAudit->integer) ri.Printf(PRINT_ALL,"P02B6_COLOR_UPLOAD id=%u name=%s role=%u flags=%u gamma=%g deviceGamma=%d overbright=%d\n",(unsigned)image->texnum,name,image->p02ColorRole,image->p02UploadFlags,r_gamma->value,(int)glConfig.deviceSupportsGamma,tr.overbrightBits);
 	if ( r_dxrTextureAudit && r_dxrTextureAudit->integer ) {
 		ri.Printf( PRINT_ALL, "P02A_TEXTURE_SOURCE id=%u name=%s source=%dx%d upload=%dx%d requested=%d enabled=%d lightmap=%d\n",
 			(unsigned)image->texnum, image->imgName, image->width, image->height,
