@@ -48,6 +48,7 @@ using Microsoft::WRL::ComPtr;
 #include "gl_d3d12arb.h"
 #include <process.h>
 #include "gl_d3d12fence.h"
+#include "dw_p02b_upload_audit.h"
 
 
 #ifndef GL_COMPRESSED_RGB_S3TC_DXT1_EXT
@@ -525,6 +526,8 @@ struct TextureResource
 	// Original engine-supplied RGBA mip bytes, excluding level zero.
 	std::vector<std::vector<uint8_t>> mipData;
 	UINT samplingAuditMask = 0;
+	bool p02FormatReadbackDone = false;
+	bool p02FormatRawRGBA = false;
 
 	bool compressed = false;
 	GLenum compressedInternalFormat = 0;
@@ -5074,6 +5077,97 @@ void QD3D12_BeginFrame()
 	g_gl.frameOwner = &w;
 }
 
+ // Explicit capture only. Compare actual resident subresources to the retained
+ // post-decoder CPU bytes. Never change the accepted texture or shader output.
+ static void QD3D12_P02BFormatAudit(QD3D12Window& w, unsigned long long frame)
+ {
+     struct Probe {
+         GLuint id; TextureResource* tex; UINT count;
+         D3D12_PLACED_SUBRESOURCE_FOOTPRINT layouts[13]{};
+         UINT rows[13]{}; UINT64 rowBytes[13]{}; UINT64 bytes=0;
+         ComPtr<ID3D12Resource> buffer;
+     };
+     std::vector<GLuint> ids;
+     for (const auto& e:g_gl.textures) {
+         const auto& t=e.second;
+         if(e.first>=1024 && t.gpuValid && t.texture && t.samplingAuditMask &&
+            !t.p02FormatReadbackDone && (t.p02FormatRawRGBA || t.compressed))
+             ids.push_back(e.first);
+     }
+     std::sort(ids.begin(),ids.end());
+     std::vector<Probe> probes; UINT groups[5]={}; UINT64 budget=0;
+     for(GLuint id:ids) {
+         auto& t=g_gl.textures.find(id)->second;
+         const auto desc=t.texture->GetDesc(); const UINT count=desc.MipLevels;
+         if(!count || count>13 || t.width<=0 || t.height<=0 ||
+            desc.Width!=UINT64(t.width) || desc.Height!=UINT(t.height) ||
+            t.state!=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) continue;
+         if(!t.compressed && (desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM ||
+            t.format!=GL_RGBA || t.sysmem.size()!=size_t(t.width)*t.height*4)) continue;
+         if(t.compressed && (count!=1 || desc.Format!=t.dxgiFormat || t.sysmem.empty())) continue;
+         if(count>1 && t.mipData.size()!=count-1) continue;
+         bool hasAlpha=false;
+         if(!t.compressed) {
+             const size_t n=t.sysmem.size()/4;
+             const size_t step=(std::max)(size_t(1),n/256);
+             for(size_t p=0;p<n;p+=step)
+                 if(t.sysmem[4*p+3]!=255) {hasAlpha=true;break;}
+         }
+         const UINT group=t.compressed?4u:(count>1?2u:0u)+(hasAlpha?1u:0u);
+         if(groups[group]>=2 || probes.size()>=8) continue;
+         Probe p{}; p.id=id;p.tex=&t;p.count=count;
+         g_gl.device->GetCopyableFootprints(&desc,0,count,0,p.layouts,p.rows,p.rowBytes,&p.bytes);
+         if(!p.bytes || p.bytes>8ull*1024*1024 || budget+p.bytes>8ull*1024*1024) continue;
+         bool valid=true;
+         for(UINT m=0;m<count;++m) {
+             const auto& src=m?t.mipData[m-1]:t.sysmem;
+             if(!p.rows[m] || !p.rowBytes[m] || p.rowBytes[m]>p.layouts[m].Footprint.RowPitch ||
+                p.rowBytes[m]*p.rows[m]!=src.size() || p.layouts[m].Offset>=p.bytes) valid=false;
+         }
+         if(!valid) {Com_Printf("P02B_FORMAT_LAYOUT_FAIL frame=%llu id=%u mips=%u\n",frame,id,count);continue;}
+         D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_READBACK;
+         D3D12_RESOURCE_DESC rd{};rd.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;
+         rd.Width=p.bytes;rd.Height=1;rd.DepthOrArraySize=1;rd.MipLevels=1;
+         rd.SampleDesc.Count=1;rd.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+         if(FAILED(g_gl.device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&rd,
+             D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&p.buffer)))) {
+             Com_Printf("P02B_FORMAT_READBACK_ALLOC_FAIL frame=%llu id=%u\n",frame,id);continue;
+         }
+         budget+=p.bytes;++groups[group];probes.push_back(std::move(p));
+     }
+     for(auto& p:probes) {
+         auto& t=*p.tex;const auto original=t.state;
+         QD3D12_TransitionResource(g_gl.cmdList.Get(),t.texture.Get(),t.state,D3D12_RESOURCE_STATE_COPY_SOURCE);
+         for(UINT m=0;m<p.count;++m) {
+             D3D12_TEXTURE_COPY_LOCATION from{},to{};
+             from.pResource=t.texture.Get();from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;from.SubresourceIndex=m;
+             to.pResource=p.buffer.Get();to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;to.PlacedFootprint=p.layouts[m];
+             g_gl.cmdList->CopyTextureRegion(&to,0,0,0,&from,nullptr);
+         }
+         QD3D12_TransitionResource(g_gl.cmdList.Get(),t.texture.Get(),t.state,original);
+     }
+     if(!probes.empty()) QD3D12_ExecuteMainCommandListAndWait(w);
+     for(auto& p:probes) {
+         auto& t=*p.tex;void* mapped=nullptr;D3D12_RANGE read={0,(SIZE_T)p.bytes};
+         if(FAILED(p.buffer->Map(0,&read,&mapped))) {
+             Com_Printf("P02B_FORMAT_READBACK_MAP_FAIL frame=%llu id=%u\n",frame,p.id);continue;
+         }
+         for(UINT m=0;m<p.count;++m) {
+             const auto& src=m?t.mipData[m-1]:t.sysmem;const auto offset=p.layouts[m].Offset;
+             size_t mismatch=0;
+             const bool ok=DW_P02BCompareRows(src.data(),src.size(),(const unsigned char*)mapped+offset,
+                 (size_t)(p.bytes-offset),(size_t)p.rowBytes[m],p.layouts[m].Footprint.RowPitch,p.rows[m],mismatch);
+             Com_Printf("P02B_FORMAT_READBACK frame=%llu id=%u level=%u dxgi=%u compressed=%u size=%ux%u rowBytes=%llu pitch=%u payload=%llu status=%s mismatchOrSize=%llu\n",
+                 frame,p.id,m,(unsigned)t.dxgiFormat,(unsigned)t.compressed,p.layouts[m].Footprint.Width,p.layouts[m].Footprint.Height,
+                 (unsigned long long)p.rowBytes[m],p.layouts[m].Footprint.RowPitch,(unsigned long long)src.size(),
+                 ok?"match":"mismatch",(unsigned long long)mismatch);
+         }
+         const D3D12_RANGE noWrites={};p.buffer->Unmap(0,&noWrites);t.p02FormatReadbackDone=true;
+     }
+     Com_Printf("P02B_FORMAT_CAPTURE_SUMMARY frame=%llu eligible=%u tested=%u readbackBytes=%llu groups=%u,%u,%u,%u,%u\n",
+         frame,(unsigned)ids.size(),(unsigned)probes.size(),(unsigned long long)budget,groups[0],groups[1],groups[2],groups[3],groups[4]);
+ }
+
 void QD3D12_EndFrame()
 {
 	QD3D12HangScope watch("raster end frame");
@@ -5118,6 +5212,7 @@ void QD3D12_EndFrame()
 		char name[128];
 		snprintf(name, sizeof(name), "screenshots/final-%ux%u-%llu-f%llu-aa%u-lm%u.tga",
 			w.width, w.height, (unsigned long long)GetTickCount64(), frame, mode, g_p02BLightmapAuditMode);
+		if (g_gl.textureAudit) QD3D12_P02BFormatAudit(w,frame);
 		const bool readOk = QD3D12_ReadFramebufferRegionRGBA8(0, 0, w.width, w.height, rgba, true);
 		const bool saved = readOk && rgba.size() == size_t(w.width)*w.height*4 &&
 			QD3D12_SaveP02CaptureImage(name, w.width, w.height, rgba.data(), w.width*4, -1);
@@ -8057,6 +8152,8 @@ void APIENTRY glTexImage2D(GLenum, GLint level, GLint internalFormat,
 
 	tex.mipData.clear();
 	tex.samplingAuditMask = 0;
+	tex.p02FormatReadbackDone = false;
+	tex.p02FormatRawRGBA = format == GL_RGBA && type == GL_UNSIGNED_BYTE && pixels != nullptr;
 	tex.width = width;
 	tex.height = height;
 	tex.format = (format != 0) ? format : (GLenum)internalFormat;
@@ -8075,6 +8172,10 @@ void APIENTRY glTexImage2D(GLenum, GLint level, GLint internalFormat,
 		memset(tex.sysmem.data(), 0, tex.sysmem.size());
 
 	EnsureTextureResource(tex);
+	if (g_gl.textureAudit && g_gl.boundTexture[g_gl.activeTextureUnit] >= 1024)
+		Com_Printf("P02B_FORMAT_REQUEST id=%u internal=0x%x external=0x%x type=0x%x actualDxgi=%u bytes=%llu\n",
+			(unsigned)g_gl.boundTexture[g_gl.activeTextureUnit],(unsigned)internalFormat,(unsigned)format,
+			(unsigned)type,(unsigned)tex.dxgiFormat,(unsigned long long)tex.sysmem.size());
 	tex.gpuValid = false;
 }
 
@@ -8101,8 +8202,12 @@ void APIENTRY glCompressedTexImage2DARB(GLenum target, GLint level, GLenum inter
 		return;
 	}
 
-	if (level > 0)
+	if (level > 0) {
+		if (g_gl.textureAudit)
+			Com_Printf("P02B_FORMAT_COMPRESSED_SKIPPED id=%u level=%d format=0x%x size=%dx%d reason=base_only_legacy\n",
+				(unsigned)g_gl.boundTexture[g_gl.activeTextureUnit],level,(unsigned)internalFormat,width,height);
 		return;
+	}
 
 	if (width <= 0 || height <= 0 || border != 0 || imageSize < 0)
 	{
@@ -8125,6 +8230,8 @@ void APIENTRY glCompressedTexImage2DARB(GLenum target, GLint level, GLenum inter
 
 	TextureResource& tex = it->second;
 	tex.mipData.clear();
+	tex.p02FormatReadbackDone = false;
+	tex.p02FormatRawRGBA = false;
 	tex.width = width;
 	tex.height = height;
 	tex.format = internalFormat;
@@ -8142,6 +8249,10 @@ void APIENTRY glCompressedTexImage2DARB(GLenum target, GLint level, GLenum inter
 		memset(tex.sysmem.data(), 0, expectedSize);
 
 	EnsureTextureResource(tex);
+	if (g_gl.textureAudit)
+		Com_Printf("P02B_FORMAT_COMPRESSED id=%u internal=0x%x dxgi=%u bytes=%u opaqueAlpha=%u\n",
+			(unsigned)g_gl.boundTexture[g_gl.activeTextureUnit],(unsigned)internalFormat,(unsigned)tex.dxgiFormat,
+			expectedSize,(unsigned)tex.forceOpaqueAlpha);
 	tex.gpuValid = false;
 }
 

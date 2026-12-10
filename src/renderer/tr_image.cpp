@@ -1671,8 +1671,8 @@ breakOut:;
 	}
 
 	if ( r_dxrTextureAudit && r_dxrTextureAudit->integer ) {
-		ri.Printf( PRINT_ALL, "P02A_TEXTURE_DECODE file=%s decoder=TGA size=%dx%d sourceBits=%u type=%u\n",
-			name, columns, rows, (unsigned)targa_header.pixel_size, (unsigned)targa_header.image_type );
+		ri.Printf( PRINT_ALL, "P02A_TEXTURE_DECODE file=%s decoder=TGA size=%dx%d sourceBits=%u type=%u attributes=0x%x\n",
+			name, columns, rows, (unsigned)targa_header.pixel_size, (unsigned)targa_header.image_type, (unsigned)targa_header.attributes );
 	}
 	ri.FS_FreeFile( buffer );
 }

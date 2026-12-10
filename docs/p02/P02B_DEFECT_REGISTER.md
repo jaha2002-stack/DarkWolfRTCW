@@ -39,3 +39,6 @@ Run 48287939274 (4d310e3c4705ab4053bf05968b426f68d99ec6f4). Owner reports minima
 
 ## P02B.3 acceptance
 Owner accepted F2 in Run 48294245325. 24 final captures, 8 A/B/A, 28 restored_bsp events, 42 actual lightmaps. DEF-006 snow/tower overbrightness visually resolved on tested views; remaining color pipeline issues not closed. B3 default lightmap1. Strict performance parity not proven by capped mixed-scene logs. TP-03 explicit restoration accepted on tested scope; TP-06 composed sceneColor remains and is carried to P02B.6.
+
+## P02B.5C closure / P02B.5D
+Run 48486413399: three active pine textures, no substantial improvement confirmed. Owner agreed proceed .5D; no promotion. B3 retained. Earlier runtime RGBA8 despite DXT5 GL requests. Explicit compressed path supports BC1/2/3 base only; higher levels ignored. BMP decoder padding/origin/16-bit source issues and TGA origin noted; actual relevance unverified. P02B.5D bounded actual GPU readback compared with post-decoder CPU bytes including mip levels. No compression or visual changes.
