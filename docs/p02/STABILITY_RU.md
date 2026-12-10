@@ -1,2 +1,2 @@
-# B3 accepted original lightmaps
-Default lightmap1, VSync1, AA1, cap75. F1 diagnostic old lightmap path, F2 accepted path. F3 comparison returns F2. Run 48294245325 hardware accepted. No graphics source changes in promotion.
+# P02B.5E — Texture Capacity & Scalability
+B3 visual profile unchanged. F1 snapshot of renderer and GPU texture/descriptor counts, memory and ring high-water. F2 offscreen synthetic 2048x2048 RGBA8 upload/readback with 12 mips; F3 4096x4096 with 13 mips. Run once each, allow normal play before/after. F6 Escape2, F7 Escape1. F1 after map transitions. No changes to assets, sampler, limits, or graphics. Diagnostic pauses excluded from FPS. Send ZIP. Probes may skip on low budget; no destructive exhaustion. Synthetic upload bypasses file decoder and engine registration; not proof of actual 4K asset rendering or PBR scalability.

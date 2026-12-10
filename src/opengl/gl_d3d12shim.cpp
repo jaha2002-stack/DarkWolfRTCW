@@ -25,6 +25,7 @@
 #include <string.h>
 #include <algorithm>
 #include <memory>
+#include <new>
 
 #define QD3D12_ENABLE_STREAMLINE
 
@@ -305,11 +306,15 @@ void QD3D12_SetPresentSyncInterval(UINT interval)
 	g_presentSyncInterval.store(interval, std::memory_order_relaxed);
 }
 static std::atomic<bool> g_finalCaptureRequested{ false };
+static std::atomic<UINT> g_p02CapacityProbe{0};
 static bool g_finalCapturePresentScope = false; // renderer thread only
 void QD3D12_RequestFinalCapture()
 {
 	g_finalCaptureRequested.store(true, std::memory_order_release);
 }
+void QD3D12_RequestCapacity2K() {g_p02CapacityProbe.store(2048,std::memory_order_release);QD3D12_RequestFinalCapture();}
+void QD3D12_RequestCapacity4K() {g_p02CapacityProbe.store(4096,std::memory_order_release);QD3D12_RequestFinalCapture();}
+static void QD3D12_P02CapacityProbe(QD3D12Window& w, UINT dim);
 static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, GLsizei height, std::vector<uint8_t>& outRGBA, bool finalCapture = false);
 static bool QD3D12_SaveP02CaptureImage(const char* name, UINT width, UINT height, const uint8_t* data, UINT pitch, int channel);
 
@@ -1150,6 +1155,9 @@ struct GLState
 	UINT textureUVMode = 0;
 	UINT textureLODMode = 0;
 	bool textureAudit = false;
+	UINT p02UploadHighWater = 0;
+	UINT64 p02UploadDrainCount = 0;
+	size_t p02RetiredHighWater = 0;
 	UINT64 lodDraws[3] = {};
 	UINT64 samplingDraws[3][2] = {};
 	UINT64 samplingNoDepthDraws[2] = {};
@@ -1497,6 +1505,7 @@ static void QD3D12_RetireTexture(ComPtr<ID3D12Resource>& res, UINT srvIndex)
 	// The frame slot may still store the previous submission's fence. Assign
 	// this resource a fence only after work that can reference it is submitted.
 	g_retiredResources.push_back({ 0, std::move(res), srvIndex });
+	if (g_gl.textureAudit) g_gl.p02RetiredHighWater=(std::max)(g_gl.p02RetiredHighWater,g_retiredResources.size());
 }
 
 static UINT64 QD3D12_CurrentSubmissionFenceValue()
@@ -3097,6 +3106,7 @@ static bool QD3D12_DrainUploadRingAndContinue()
 	// Submit the work recorded so far, wait for it, then reuse this frame's
 	// upload resource from offset 0. This keeps texture streaming / huge UI
 	// uploads from hard-failing when a frame exceeds the ring size.
+	if (g_gl.textureAudit) ++g_gl.p02UploadDrainCount;
 	QD3D12_ExecuteMainCommandListAndWait(w);
 	QD3D12_ResetUploadRing();
 
@@ -3231,6 +3241,7 @@ static UploadAlloc QD3D12_AllocUpload(UINT bytes, UINT alignment)
 	out.gpu = upload.gpuBase[g_currentWindow->frameIndex] + alignedOffset;
 
 	upload.offset = alignedOffset + bytes;
+	if (g_gl.textureAudit) g_gl.p02UploadHighWater=(std::max)(g_gl.p02UploadHighWater,upload.offset);
 	return out;
 }
 
@@ -5004,6 +5015,7 @@ void QD3D12_ShutdownForQuake()
 	QD3D12_ClearDeviceContextHandles();
 	g_currentWindow = nullptr;
 	g_finalCaptureRequested.store(false, std::memory_order_release);
+	g_p02CapacityProbe.store(0,std::memory_order_release);
 	g_gl = GLState{};
 	Com_Printf("P02_LIFETIME renderer_shutdown complete\n");
 }
@@ -5074,6 +5086,38 @@ void QD3D12_BeginFrame()
 	g_gl.frameOwner = &w;
 }
 
+static void QD3D12_P02CapacitySnapshot(QD3D12Window& w, const char* phase)
+{
+    UINT resident=0, valid=0, hd=0, uhd=0, maxDim=0, mipmapped=0, liveDescriptors=0;
+    UINT64 cpuPayload=0,gpuAllocation=0;
+    for(const auto& e:g_gl.textures) {
+        const auto& t=e.second;
+        cpuPayload+=t.sysmem.size();
+        for(const auto& m:t.mipData) cpuPayload+=m.size();
+        if(t.srvIndex!=UINT_MAX) ++liveDescriptors;
+        if(!t.texture) continue;
+        ++resident;if(t.gpuValid)++valid;
+        const auto desc=t.texture->GetDesc();
+        const UINT dim=(std::max)((UINT)desc.Width,desc.Height);
+        maxDim=(std::max)(maxDim,dim);
+        if(dim>=2048)++hd;if(dim>=4096)++uhd;
+        if(desc.MipLevels>1)++mipmapped;
+        const auto alloc=g_gl.device->GetResourceAllocationInfo(0,1,&desc);
+        if(alloc.SizeInBytes!=UINT64_MAX)gpuAllocation+=alloc.SizeInBytes;
+    }
+    size_t retiredSrv=0;
+    for(const auto& r:g_retiredResources) if(r.srvIndex!=UINT_MAX)++retiredSrv;
+    DXGI_QUERY_VIDEO_MEMORY_INFO mem{};
+    const bool memOk=g_gl.profileAdapter && SUCCEEDED(g_gl.profileAdapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&mem));
+    const UINT unused=g_gl.nextSrvIndex<QD3D12_MaxTextures?QD3D12_MaxTextures-g_gl.nextSrvIndex:0;
+    Com_Printf("P02B_CAPACITY phase=%s glObjects=%u resident=%u valid=%u mipmapped=%u hd=%u uhd=%u maxDim=%u cpuPayload=%llu textureGpuAllocation=%llu liveTextureSrv=%u srvNext=%u srvLimit=%u srvUnused=%u srvFree=%u retired=%u retiredSrv=%u retiredPeak=%u uploadOffset=%u uploadHighWater=%u uploadLimit=%u uploadDrains=%llu vramKnown=%u vramUsage=%llu vramBudget=%llu\n",
+        phase,(unsigned)g_gl.textures.size(),resident,valid,mipmapped,hd,uhd,maxDim,
+        (unsigned long long)cpuPayload,(unsigned long long)gpuAllocation,liveDescriptors,g_gl.nextSrvIndex,QD3D12_MaxTextures,unused,
+        (unsigned)g_freeTextureSrvIndices.size(),(unsigned)g_retiredResources.size(),(unsigned)retiredSrv,(unsigned)g_gl.p02RetiredHighWater,
+        w.upload.offset,g_gl.p02UploadHighWater,w.upload.size,(unsigned long long)g_gl.p02UploadDrainCount,
+        (unsigned)memOk,(unsigned long long)mem.CurrentUsage,(unsigned long long)mem.Budget);
+}
+
 void QD3D12_EndFrame()
 {
 	QD3D12HangScope watch("raster end frame");
@@ -5118,6 +5162,11 @@ void QD3D12_EndFrame()
 		char name[128];
 		snprintf(name, sizeof(name), "screenshots/final-%ux%u-%llu-f%llu-aa%u-lm%u.tga",
 			w.width, w.height, (unsigned long long)GetTickCount64(), frame, mode, g_p02BLightmapAuditMode);
+		if(g_gl.textureAudit) {
+			QD3D12_P02CapacitySnapshot(w,"before");
+			const UINT probe=g_p02CapacityProbe.exchange(0,std::memory_order_acq_rel);
+			if(probe) {QD3D12_P02CapacityProbe(w,probe);QD3D12_P02CapacitySnapshot(w,"after");}
+		}
 		const bool readOk = QD3D12_ReadFramebufferRegionRGBA8(0, 0, w.width, w.height, rgba, true);
 		const bool saved = readOk && rgba.size() == size_t(w.width)*w.height*4 &&
 			QD3D12_SaveP02CaptureImage(name, w.width, w.height, rgba.data(), w.width*4, -1);
@@ -5724,6 +5773,76 @@ static void QD3D12_UploadCompleteMipChain(TextureResource& tex, UINT count)
 	tex.state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 	tex.gpuValid = true;
 }
+
+ // Offscreen synthetic resource: uses the accepted complete-chain validator and
+ // production ring upload routine. Never registers an engine image or binds it.
+ // Both allocations are checked; no intentional heap exhaustion.
+ static void QD3D12_P02CapacityProbe(QD3D12Window& w, UINT dim)
+ {
+     if(dim!=2048 && dim!=4096) return;
+     DXGI_QUERY_VIDEO_MEMORY_INFO mem{};
+     const UINT64 reserve=(dim==4096?384ull:128ull)*1024*1024;
+     if(!g_gl.profileAdapter || FAILED(g_gl.profileAdapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&mem)) ||
+         mem.Budget<mem.CurrentUsage || mem.Budget-mem.CurrentUsage<reserve) {
+         Com_Printf("P02B_CAPACITY_PROBE dim=%u status=skip_budget\n",dim);return;
+     }
+     TextureResource t{};t.width=dim;t.height=dim;t.format=GL_RGBA;t.dxgiFormat=DXGI_FORMAT_R8G8B8A8_UNORM;
+     UINT count=1;for(UINT s=dim;s>1;s>>=1)++count;
+     D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+     desc.Width=dim;desc.Height=dim;desc.DepthOrArraySize=1;desc.MipLevels=(UINT16)count;
+     desc.Format=t.dxgiFormat;desc.SampleDesc.Count=1;desc.Layout=D3D12_TEXTURE_LAYOUT_UNKNOWN;
+     D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp[13]{};UINT rows[13]{};UINT64 rowBytes[13]{};UINT64 total=0;
+     g_gl.device->GetCopyableFootprints(&desc,0,count,0,fp,rows,rowBytes,&total);
+     if(!total || total>w.upload.size) {Com_Printf("P02B_CAPACITY_PROBE dim=%u status=skip_ring footprint=%llu\n",dim,(unsigned long long)total);return;}
+     D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;
+     HRESULT hr=g_gl.device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&t.texture));
+     if(FAILED(hr)){Com_Printf("P02B_CAPACITY_PROBE dim=%u status=skip_gpu_alloc hr=0x%08X\n",dim,(unsigned)hr);return;}
+     ComPtr<ID3D12Resource> rb;hp.Type=D3D12_HEAP_TYPE_READBACK;
+     D3D12_RESOURCE_DESC rd{};rd.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;rd.Width=total;rd.Height=1;rd.DepthOrArraySize=1;rd.MipLevels=1;rd.SampleDesc.Count=1;rd.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+     hr=g_gl.device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&rd,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&rb));
+     if(FAILED(hr)){Com_Printf("P02B_CAPACITY_PROBE dim=%u status=skip_readback_alloc hr=0x%08X\n",dim,(unsigned)hr);return;}
+     UINT64 payload=0;
+     try {
+         t.mipData.resize(count-1);
+         for(UINT m=0;m<count;++m) {
+             const UINT s=dim>>m;auto& b=m?t.mipData[m-1]:t.sysmem;
+             b.resize(size_t(s)*s*4);payload+=b.size();
+             for(UINT y=0;y<s;++y) for(UINT x=0;x<s;++x) {
+                 auto* p=b.data()+4*(size_t(y)*s+x);
+                 p[0]=(uint8_t)(x*3+y*5+m*17);p[1]=(uint8_t)(y*7+x/256+m*11);
+                 p[2]=(uint8_t)(x/16+y/16+m*13);p[3]=(uint8_t)(x+y*3+m*29);
+             }
+         }
+     } catch(const std::bad_alloc&) {Com_Printf("P02B_CAPACITY_PROBE dim=%u status=skip_cpu_alloc\n",dim);return;}
+     if(QD3D12_CompleteTextureMipLevels(t)!=count) {Com_Printf("P02B_CAPACITY_PROBE dim=%u status=fail_chain\n",dim);return;}
+     const UINT64 drainsBefore=g_gl.p02UploadDrainCount;
+     QD3D12_UploadCompleteMipChain(t,count);
+     QD3D12_TransitionResource(g_gl.cmdList.Get(),t.texture.Get(),t.state,D3D12_RESOURCE_STATE_COPY_SOURCE);
+     for(UINT m=0;m<count;++m) {
+         D3D12_TEXTURE_COPY_LOCATION from{},to{};
+         from.pResource=t.texture.Get();from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;from.SubresourceIndex=m;
+         to.pResource=rb.Get();to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;to.PlacedFootprint=fp[m];
+         g_gl.cmdList->CopyTextureRegion(&to,0,0,0,&from,nullptr);
+     }
+     QD3D12_TransitionResource(g_gl.cmdList.Get(),t.texture.Get(),t.state,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+     QD3D12_ExecuteMainCommandListAndWait(w);
+     void* mapped=nullptr;D3D12_RANGE read={0,(SIZE_T)total};
+     if(FAILED(rb->Map(0,&read,&mapped))) {Com_Printf("P02B_CAPACITY_PROBE dim=%u status=fail_map\n",dim);return;}
+     UINT passed=0;
+     for(UINT m=0;m<count;++m) {
+         const auto& b=m?t.mipData[m-1]:t.sysmem;bool match=true;
+         if(rowBytes[m]*rows[m]!=b.size())match=false;
+         else for(UINT y=0;y<rows[m];++y) {
+             const auto* p=(const uint8_t*)mapped+fp[m].Offset+size_t(y)*fp[m].Footprint.RowPitch;
+             if(memcmp(p,b.data()+size_t(y)*rowBytes[m],(size_t)rowBytes[m])) {match=false;break;}
+         }
+         if(match)++passed;
+         Com_Printf("P02B_CAPACITY_MIP dim=%u level=%u size=%ux%u bytes=%llu status=%s\n",dim,m,fp[m].Footprint.Width,fp[m].Footprint.Height,(unsigned long long)b.size(),match?"match":"mismatch");
+     }
+     const D3D12_RANGE noWrites={};rb->Unmap(0,&noWrites);
+     Com_Printf("P02B_CAPACITY_PROBE dim=%u levels=%u passed=%u payload=%llu footprint=%llu drains=%llu status=%s\n",dim,count,passed,
+         (unsigned long long)payload,(unsigned long long)total,(unsigned long long)(g_gl.p02UploadDrainCount-drainsBefore),passed==count?"pass":"fail");
+ }
 
 static void UploadTexture(TextureResource& tex)
 {

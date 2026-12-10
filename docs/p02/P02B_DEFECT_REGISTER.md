@@ -39,3 +39,6 @@ Run 48287939274 (4d310e3c4705ab4053bf05968b426f68d99ec6f4). Owner reports minima
 
 ## P02B.3 acceptance
 Owner accepted F2 in Run 48294245325. 24 final captures, 8 A/B/A, 28 restored_bsp events, 42 actual lightmaps. DEF-006 snow/tower overbrightness visually resolved on tested views; remaining color pipeline issues not closed. B3 default lightmap1. Strict performance parity not proven by capped mixed-scene logs. TP-03 explicit restoration accepted on tested scope; TP-06 composed sceneColor remains and is carried to P02B.6.
+
+## P02B.5D closure / P02B.5E
+Run 48490073145: prior archive analysis reported 390/390 matching mip payloads, 101 resource checks, 16 captures, RGBA8, median 75.6 FPS, peak 773.64 MiB; no promotion. B3 retained. TP-11/17: instrument renderer counts and shared descriptor headroom/retirement, texture allocation estimates, upload high water/drains and actual DXGI budget. Offscreen 2K/4K synthetic complete RGBA8 chains exercise production shim upload and exact GPU readback, without binding or changing game assets. No limit expansion or forced exhaustion; insufficient budget skips. Potential unchecked special SRV allocations remain code risk, not observed exhaustion; future repair only if evidence warrants. Hardware acceptance pending.
