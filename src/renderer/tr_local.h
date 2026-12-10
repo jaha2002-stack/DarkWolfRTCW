@@ -1340,6 +1340,7 @@ extern cvar_t  *r_dxrTextureMips;
 extern cvar_t  *r_dxrTextureAnisotropy;
 extern cvar_t  *r_dxrTextureUVMode;
 extern cvar_t  *r_dxrTextureLODMode;
+extern cvar_t  *r_dwP02BAF;
 extern cvar_t  *r_dxrNativeEdgeAA;
 extern cvar_t  *r_dxrAABenchPhase;
 extern cvar_t  *r_dxrTextureAudit;

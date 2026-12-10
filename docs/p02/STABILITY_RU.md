@@ -1,2 +1,2 @@
-# B3 accepted original lightmaps
-Default lightmap1, VSync1, AA1, cap75. F1 diagnostic old lightmap path, F2 accepted path. F3 comparison returns F2. Run 48294245325 hardware accepted. No graphics source changes in promotion.
+# P02B.5B AF Coverage & LOD
+Same B3 assets. F1 accepted AF, F2 extends AF16 to eligible GE128 cutout tex0 with full mip chain and repeat addressing, no restart. F3 auto A/B/A final TGA and tagged steady blocks; stay still until P02B_AF_COMPARE_DONE. Use 2 views with distant fence/metal truss and pine branches; compare motion F1/F2. Stone/wood/NPC and UI regression smoke. F12 optional. AA, Lightmaps, VSync, FPS cap and opaque LOD unchanged. New cutout AF uses unbiased gradients. Exit and send one ZIP. No mip candidate promoted.

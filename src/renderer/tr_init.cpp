@@ -271,6 +271,7 @@ cvar_t  *r_dxrTextureMips;
 cvar_t  *r_dxrTextureAnisotropy;
 cvar_t  *r_dxrTextureUVMode;
 cvar_t  *r_dxrTextureLODMode;
+cvar_t  *r_dwP02BAF;
 cvar_t  *r_dxrNativeEdgeAA;
 cvar_t  *r_dxrAABenchPhase;
 cvar_t  *r_dxrTextureAudit;
@@ -1070,6 +1071,7 @@ void R_Register( void ) {
 	r_dxrTextureAnisotropy = ri.Cvar_Get( "r_dxrTextureAnisotropy", "0", 0 );
 	r_dxrTextureUVMode = ri.Cvar_Get( "r_dxrTextureUVMode", "0", 0 );
 	r_dxrTextureLODMode = ri.Cvar_Get( "r_dxrTextureLODMode", "0", 0 );
+	r_dwP02BAF = ri.Cvar_Get("r_dwP02BAF", "0", 0);
 	r_dxrNativeEdgeAA = ri.Cvar_Get( "r_dxrNativeEdgeAA", "0", 0 );
 	r_dxrAABenchPhase = ri.Cvar_Get( "r_dxrAABenchPhase", "0", 0 );
 	r_dxrTextureAudit = ri.Cvar_Get( "r_dxrTextureAudit", "0", 0 );

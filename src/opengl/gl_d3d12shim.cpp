@@ -300,6 +300,7 @@ static std::atomic<bool> g_p01Replay{ false };
 // Atomic storage is independent of renderer restart and shared context state.
 static std::atomic<UINT> g_presentSyncInterval{ 0 };
 static UINT g_p02BLightmapAuditMode = 0; // render command thread
+static UINT g_p02BAFMode = 0; // experimental GE128 AF expansion
 void QD3D12_SetPresentSyncInterval(UINT interval)
 {
 	g_presentSyncInterval.store(interval, std::memory_order_relaxed);
@@ -525,6 +526,7 @@ struct TextureResource
 	// Original engine-supplied RGBA mip bytes, excluding level zero.
 	std::vector<std::vector<uint8_t>> mipData;
 	UINT samplingAuditMask = 0;
+	UINT p02bAFAuditMask[2][QD3D12_MaxTextureUnits] = {};
 
 	bool compressed = false;
 	GLenum compressedInternalFormat = 0;
@@ -2501,6 +2503,18 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
 		tex0->texture && !tex0->mipData.empty() && tex0->texture->GetDesc().MipLevels > 1 &&
 		tex0->minFilter == GL_LINEAR_MIPMAP_LINEAR && tex0->magFilter == GL_LINEAR)
 		key.textureAnisotropy = g_gl.textureAnisotropy;
+	// B: only GE128 alpha-tested depth-writing/nonblended sampling with a
+	// resident multi-level chain and repeat addressing (the actual AF sampler).
+	// Do not change the alpha threshold, mip bytes, or existing opaque policy.
+	if (g_p02BAFMode == 1 && g_gl.textureAnisotropy && useTex0 && !key.useARBPrograms &&
+		!g_gl.blend && g_gl.alphaTest && g_gl.depthTest &&
+		g_gl.alphaFunc == GL_GEQUAL && g_gl.alphaRef == 0.5f &&
+		tex0 && tex0->gpuValid && tex0->texture && !tex0->mipData.empty() &&
+		tex0->texture->GetDesc().MipLevels > 1 &&
+		tex0->texture->GetDesc().MipLevels == tex0->mipData.size()+1 &&
+		tex0->wrapS == GL_REPEAT && tex0->wrapT == GL_REPEAT &&
+		tex0->minFilter == GL_LINEAR_MIPMAP_LINEAR && tex0->magFilter == GL_LINEAR)
+		key.textureAnisotropy = g_gl.textureAnisotropy;
 	// V2.4 scope 3 extends the accepted clean sampling to remaining fixed-function
 	// draws, including depth-disabled UI and overlays. Keep batch mode in 0..2
 	// so existing audit indices and LOD eligibility are unchanged. ARB untouched.
@@ -2508,7 +2522,7 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
 		key.textureUVMode = g_gl.textureUVMode == 3 ? 2u : g_gl.textureUVMode;
 	// No LOD experiment on lightmaps, UI, alpha/blend, ARB or non-mipped textures.
 	// AF eligibility was checked above; require the accepted clean UV mode.
-	if (key.textureAnisotropy && key.textureUVMode == 2)
+	if (key.textureAnisotropy && key.textureUVMode == 2 && !g_gl.alphaTest)
 		key.textureLODMode = g_gl.textureLODMode;
 	key.texEnvMode0 = MapTexEnvMode(g_gl.texEnvMode[0]);
 	key.texEnvMode1 = MapTexEnvMode(g_gl.texEnvMode[1]);
@@ -5116,8 +5130,8 @@ void QD3D12_EndFrame()
 		const auto frame = (unsigned long long)QD3D12_CurrentProfileStamp().frame;
 		const UINT mode = g_gl.nativeEdgeAALastSubmitted;
 		char name[128];
-		snprintf(name, sizeof(name), "screenshots/final-%ux%u-%llu-f%llu-aa%u-lm%u.tga",
-			w.width, w.height, (unsigned long long)GetTickCount64(), frame, mode, g_p02BLightmapAuditMode);
+		snprintf(name, sizeof(name), "screenshots/final-%ux%u-%llu-f%llu-aa%u-lm%u-af%u.tga",
+			w.width, w.height, (unsigned long long)GetTickCount64(), frame, mode, g_p02BLightmapAuditMode,g_p02BAFMode);
 		const bool readOk = QD3D12_ReadFramebufferRegionRGBA8(0, 0, w.width, w.height, rgba, true);
 		const bool saved = readOk && rgba.size() == size_t(w.width)*w.height*4 &&
 			QD3D12_SaveP02CaptureImage(name, w.width, w.height, rgba.data(), w.width*4, -1);
@@ -5264,6 +5278,7 @@ void QD3D12_Present()
 				QD3D12_P01Sample("aa_bench_actual_mode", double(g_gl.aaBenchmarkActualMode));
 			}
 			QD3D12_P01Sample("p02b_lightmap_mode", double(g_p02BLightmapAuditMode));
+			QD3D12_P01Sample("p02b_af_mode", double(g_p02BAFMode));
 			QD3D12_P01Sample("present_sync_interval", double(interval));
 			QD3D12_P01Sample("present_cpu_ms", (after.QuadPart - before.QuadPart) * scale);
 			const bool replay = g_p01Replay.load(std::memory_order_relaxed);
@@ -6404,6 +6419,26 @@ static void FlushImmediate(GLenum mode, const GLVertex* src, size_t n)
 	TextureResource* tex1 = boundTextures[1];
 
 	BatchKey key = BuildCurrentBatchKey(mode, tex0, tex1, boundTextures);
+	// Bounded per resource/unit/mode/reason; actual static sampler contract.
+	if (g_gl.textureAudit) for (UINT unit=0;unit<QD3D12_MaxTextureUnits;++unit) {
+		TextureResource* t=boundTextures[unit];
+		if (!t || t==&g_gl.whiteTexture || !t->texture || !t->gpuValid) continue;
+		const UINT mips=t->texture->GetDesc().MipLevels;
+		const UINT effective=unit==0?key.textureAnisotropy:0u;
+		const UINT reason=effective?(g_gl.alphaTest?1u:0u):
+			key.useARBPrograms?2u:unit!=0?3u:!g_gl.depthTest?4u:g_gl.blend?5u:
+			mips<=1?6u:g_gl.alphaTest?7u:!g_gl.textureAnisotropy?8u:9u;
+		const char* reasons[]={"accepted_opaque","candidate_ge128","arb","secondary_unit","no_depth","blend","single_mip","alpha_excluded","af_disabled","filter_or_policy"};
+		UINT& mask=t->p02bAFAuditMask[g_p02BAFMode][unit];
+		if(mask&(1u<<reason)) continue;
+		mask|=1u<<reason;
+		Com_Printf("P02B_AF_POLICY mode=%u id=%u unit=%u requested=%u effective=%u gpuMips=%u cpuMips=%u reason=%s filter=%s actualAddress=wrap minLOD=0 maxLOD=FLOAT_MAX requestedMin=0x%x requestedMag=0x%x wrapS=0x%x wrapT=0x%x depth=%u blend=%u alpha=%u alphaFunc=0x%x alphaRef=%.3f arb=%u uv=%u lodMode=%u\n",
+			g_p02BAFMode,(unsigned)g_gl.boundTexture[unit],unit,g_gl.textureAnisotropy,effective,
+			mips,(unsigned)t->mipData.size()+1,reasons[reason],effective?"anisotropic":"linear_mip_linear",
+			(unsigned)t->minFilter,(unsigned)t->magFilter,(unsigned)t->wrapS,(unsigned)t->wrapT,
+			(unsigned)g_gl.depthTest,(unsigned)g_gl.blend,(unsigned)g_gl.alphaTest,
+			(unsigned)g_gl.alphaFunc,g_gl.alphaRef,(unsigned)key.useARBPrograms,key.textureUVMode,unit==0?key.textureLODMode:0u);
+	}
 	// One record per resource/base upload and first observed unit. Upper mask
 	// bits are disjoint from the existing UV/AF audit (bits 0..5).
 	if (g_gl.textureAudit) {
@@ -8057,6 +8092,7 @@ void APIENTRY glTexImage2D(GLenum, GLint level, GLint internalFormat,
 
 	tex.mipData.clear();
 	tex.samplingAuditMask = 0;
+	memset(tex.p02bAFAuditMask,0,sizeof(tex.p02bAFAuditMask));
 	tex.width = width;
 	tex.height = height;
 	tex.format = (format != 0) ? format : (GLenum)internalFormat;
@@ -10718,6 +10754,14 @@ void APIENTRY glNativeEdgeAABenchmarkPhaseui(GLuint phase)
 void APIENTRY glNativeEdgeAAModeui(GLuint mode)
 {
 	g_gl.nativeEdgeAA = mode <= 2u ? mode : 0u;
+}
+
+void APIENTRY glP02BAFModeui(GLuint mode)
+{
+	const UINT selected = mode==1u?1u:0u;
+	if(g_p02BAFMode!=selected)
+		Com_Printf("P02B_AF_MODE mode=%u\n",selected);
+	g_p02BAFMode=selected;
 }
 
 void APIENTRY glTextureLODModeui(GLuint mode)

@@ -1543,6 +1543,7 @@ void APIENTRY glGeometryFlagf(GLfloat flag);
 void APIENTRY glTextureAnisotropyui(GLuint level);
 void APIENTRY glTextureSamplingModeui(GLuint mode, GLboolean audit);
 void APIENTRY glTextureLODModeui(GLuint mode);
+void APIENTRY glP02BAFModeui(GLuint mode);
 void APIENTRY glNativeEdgeAAModeui(GLuint mode);
 void APIENTRY glNativeEdgeAABenchmarkPhaseui(GLuint phase);
 void APIENTRY glP02BLightmapAuditModeui(GLuint mode);
