@@ -48,6 +48,7 @@ using Microsoft::WRL::ComPtr;
 #include "gl_d3d12arb.h"
 #include <process.h>
 #include "gl_d3d12fence.h"
+#include "dw_p02b_color_contract.h"
 
 
 #ifndef GL_COMPRESSED_RGB_S3TC_DXT1_EXT
@@ -306,6 +307,7 @@ void QD3D12_SetPresentSyncInterval(UINT interval)
 }
 static std::atomic<bool> g_finalCaptureRequested{ false };
 static bool g_finalCapturePresentScope = false; // renderer thread only
+bool QD3D12_IsFinalCaptureRequested(){return g_finalCaptureRequested.load(std::memory_order_acquire);}
 void QD3D12_RequestFinalCapture()
 {
 	g_finalCaptureRequested.store(true, std::memory_order_release);
@@ -697,6 +699,7 @@ struct BatchKey
 	float useTex0 = 0.0f;
 	float useTex1 = 0.0f;
 	float tex1IsLightmap = 0.0f;
+	UINT p02BaseSemantic = 0;
 	UINT textureAnisotropy = 0;
 	UINT textureUVMode = 0;
 	UINT textureLODMode = 0;
@@ -765,6 +768,7 @@ static bool BatchKeyEquals(const BatchKey& a, const BatchKey& b)
 		a.useTex0 == b.useTex0 &&
 		a.useTex1 == b.useTex1 &&
 		a.tex1IsLightmap == b.tex1IsLightmap &&
+		a.p02BaseSemantic == b.p02BaseSemantic &&
 		a.textureAnisotropy == b.textureAnisotropy &&
 		a.textureUVMode == b.textureUVMode &&
 		a.textureLODMode == b.textureLODMode &&
@@ -867,6 +871,9 @@ struct QD3D12Window
 	std::array<ComPtr<ID3D12Resource>, QD3D12_FrameCount> velocityBuffers;
 	D3D12_RESOURCE_STATES velocityBufferState[QD3D12_FrameCount] = {};
 
+	// Independent source color + validity. Legacy sceneColor remains untouched.
+	std::array<ComPtr<ID3D12Resource>, QD3D12_FrameCount> p02BaseBuffers;
+	D3D12_RESOURCE_STATES p02BaseState[QD3D12_FrameCount] = {};
 	std::array<ComPtr<ID3D12Resource>, QD3D12_FrameCount> backBuffers;
 	D3D12_RESOURCE_STATES backBufferState[QD3D12_FrameCount] = {};
 
@@ -1024,6 +1031,8 @@ struct GLState
 	GLuint currentMotionObjectId = 0;
 	float currentSurfaceRoughness = 0.5f;
 	float currentMaterialType = 0.0f;
+	UINT p02BaseSemantic = 0;
+	UINT64 p02BaseDraws = 0, p02UnknownDraws = 0, p02ARBDraws = 0;
 	std::unordered_map<GLuint, Mat4> prevObjectMVPs;
 	std::unordered_map<GLuint, Mat4> currObjectMVPs;
 	uint64_t frameSerial = 0;
@@ -1393,6 +1402,14 @@ static D3D12_CPU_DESCRIPTOR_HANDLE CurrentVelocityRTV()
 	return h;
 }
 
+static D3D12_CPU_DESCRIPTOR_HANDLE CurrentP02BaseRTV()
+{
+	QD3D12Window& w=*g_currentWindow;
+	auto h=w.rtvHeap->GetCPUDescriptorHandleForHeapStart();
+	h.ptr+=SIZE_T(QD3D12_FrameCount*5+w.frameIndex)*SIZE_T(w.rtvStride);
+	return h;
+}
+
 static D3D12_CPU_DESCRIPTOR_HANDLE CurrentBackBufferRTV()
 {
 	QD3D12Window& w = *g_currentWindow;
@@ -1615,6 +1632,7 @@ struct PSOut
     float4 normal   : SV_Target1;
     float4 position : SV_Target2;
     float4 velocity : SV_Target3;
+    float4 sourceColor : SV_Target4; // RGB legacy code values; A=validity, not opacity
 };
 
 float4 QD3D12_GetTexEnvSource(float source, float4 texel, float4 primary, float4 previous, float4 constantColor)
@@ -1815,8 +1833,9 @@ float4 SampleBaseTexture(float2 uv, float2 cleanUV)
     return gTex0.Sample(gSamp0, uv);
 }
 
-float4 BuildTexturedColor(VSOut i)
+float4 BuildTexturedColor(VSOut i, out float4 sourceColor)
 {
+    sourceColor = 0.0;
     float4 primary = i.col;
     float4 outColor = primary;
 
@@ -1833,6 +1852,7 @@ float4 BuildTexturedColor(VSOut i)
     if (gUseTex0 > 0.5)
     {
         float4 tex0 = SampleBaseTexture(uv0, i.uv0);
+        if (gMotionPad.w > 0.5) sourceColor = float4(tex0.rgb,1.0);
         outColor = ApplyTexCombine(outColor, tex0, primary, gTexEnvMode0,
                                    gTexComb0RGB, gTexComb0Alpha, gTexComb0Operand, gTexEnvColor0);
     }
@@ -1901,7 +1921,7 @@ VSOut VSMain(VSIn i)
 PSOut PSMain(VSOut i)
 {
     PSOut o;
-    o.color = BuildTexturedColor(i);
+    o.color = BuildTexturedColor(i,o.sourceColor);
     o.normal = float4(i.normal, i.attr.y);
     o.position = float4(i.worldPos, i.attr.x);
     o.velocity = BuildVelocity(i);
@@ -1911,7 +1931,7 @@ PSOut PSMain(VSOut i)
 PSOut PSMainAlphaTest(VSOut i)
 {
     PSOut o;
-    o.color = BuildTexturedColor(i);
+    o.color = BuildTexturedColor(i,o.sourceColor);
     QD3D12_AlphaTest(o.color.a);
     o.normal = float4(i.normal, i.attr.y);
     o.position = float4(i.worldPos, i.attr.x);
@@ -1923,6 +1943,7 @@ PSOut PSMainUntextured(VSOut i)
 {
     PSOut o;
     o.color = ApplyFog(i.col, i.fogCoord);
+    o.sourceColor = 0.0;
     o.normal = float4(i.normal, i.attr.y);
     o.position = float4(i.worldPos, i.attr.x);
     o.velocity = BuildVelocity(i);
@@ -1931,12 +1952,14 @@ PSOut PSMainUntextured(VSOut i)
 
 float4 PSMainColorOnly(VSOut i) : SV_Target0
 {
-    return BuildTexturedColor(i);
+    float4 ignored;
+    return BuildTexturedColor(i,ignored);
 }
 
 float4 PSMainAlphaTestColorOnly(VSOut i) : SV_Target0
 {
-    float4 c = BuildTexturedColor(i);
+    float4 ignored;
+    float4 c = BuildTexturedColor(i,ignored);
     QD3D12_AlphaTest(c.a);
     return c;
 }
@@ -2551,6 +2574,7 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
 	key.geometryFlag = g_gl.currentGeometryFlag;
 	key.roughness = g_gl.currentSurfaceRoughness;
 	key.materialType = g_gl.currentMaterialType;
+	key.p02BaseSemantic = (!key.useARBPrograms && key.depthTest && key.depthWrite && !g_gl.blend && (key.colorWriteMask&7)==7 && useTex0 && ((g_gl.p02BaseSemantic==1 && !useTex1) || (g_gl.p02BaseSemantic==2 && useTex1))) ? g_gl.p02BaseSemantic : 0u;
 	g_gl.currObjectMVPs[key.motionObjectId] = key.mvp;
 	return key;
 }
@@ -3942,7 +3966,7 @@ static void QD3D12_CreateSwapChainForWindow(QD3D12Window& w)
 static void QD3D12_CreateRTVsForWindow(QD3D12Window& w)
 {
 	D3D12_DESCRIPTOR_HEAP_DESC hd{};
-	hd.NumDescriptors = QD3D12_FrameCount * 5; // scene color + normal + position + velocity + swap-chain backbuffer
+	hd.NumDescriptors = QD3D12_FrameCount * 6; // append source color after existing backbuffers
 	hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
 	QD3D12_CHECK(g_gl.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&w.rtvHeap)));
 
@@ -4030,6 +4054,10 @@ static void QD3D12_CreateRTVsForWindow(QD3D12Window& w)
 			CreateRenderTexture(w.backBuffers[i], w.backBufferState[i], QD3D12_SceneColorFormat, colorClear, false, w.width, w.height);
 		}
 	}
+
+	const float baseClear[4]={0,0,0,0};
+	for(UINT i=0;i<QD3D12_FrameCount;++i)
+		CreateRenderTexture(w.p02BaseBuffers[i],w.p02BaseState[i],DXGI_FORMAT_R8G8B8A8_UNORM,baseClear,true,w.renderWidth,w.renderHeight);
 
 	auto CreateTextureSrv = [&](ID3D12Resource* res, DXGI_FORMAT format, UINT& srvIndex,
 		D3D12_CPU_DESCRIPTOR_HANDLE& cpu, D3D12_GPU_DESCRIPTOR_HANDLE& gpu)
@@ -4413,13 +4441,14 @@ static D3D12_GRAPHICS_PIPELINE_STATE_DESC BuildPSODesc(
 
 	d.PrimitiveTopologyType = topoType;
 
-	d.NumRenderTargets = nativeColorOnly ? 1u : 4u;
+	d.NumRenderTargets = nativeColorOnly ? 1u : 5u;
 	d.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
 	if (!nativeColorOnly)
 	{
 		d.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
 		d.RTVFormats[2] = QD3D12_PositionFormat;
 		d.RTVFormats[3] = QD3D12_VelocityFormat;
+		d.RTVFormats[4] = DXGI_FORMAT_R8G8B8A8_UNORM;
 	}
 
 	d.DSVFormat = QD3D12_DepthDsvFormat;
@@ -4435,12 +4464,15 @@ static D3D12_GRAPHICS_PIPELINE_STATE_DESC BuildPSODesc(
 		d.BlendState.RenderTarget[1].RenderTargetWriteMask = key.colorWriteMask ? D3D12_COLOR_WRITE_ENABLE_ALL : 0;
 		d.BlendState.RenderTarget[2].RenderTargetWriteMask = key.colorWriteMask ? D3D12_COLOR_WRITE_ENABLE_ALL : 0;
 		d.BlendState.RenderTarget[3].RenderTargetWriteMask = key.colorWriteMask ? D3D12_COLOR_WRITE_ENABLE_ALL : 0;
+		// Every opaque depth-writing color draw writes valid source or zero.
+		// Invalidate when the same opaque draw overwrites any geometry MRT, or depth.
+		d.BlendState.RenderTarget[4].RenderTargetWriteMask = (key.colorWriteMask || (key.depthTest && key.depthWrite)) ? D3D12_COLOR_WRITE_ENABLE_ALL : 0;
 	}
 
 	d.BlendState.AlphaToCoverageEnable = FALSE;
 	d.BlendState.IndependentBlendEnable = nativeColorOnly ? FALSE : TRUE;
 
-	for (int i = 0; i < 4; ++i)
+	for (int i = 0; i < 5; ++i)
 	{
 		auto& rt = d.BlendState.RenderTarget[i];
 		rt.BlendEnable = FALSE;
@@ -4473,6 +4505,8 @@ static D3D12_GRAPHICS_PIPELINE_STATE_DESC BuildPSODesc(
 			d.BlendState.RenderTarget[1].RenderTargetWriteMask = 0;
 			d.BlendState.RenderTarget[2].RenderTargetWriteMask = 0;
 			d.BlendState.RenderTarget[3].RenderTargetWriteMask = 0;
+			// A blended depth writer must invalidate source provenance, not preserve a stale sample.
+			d.BlendState.RenderTarget[4].RenderTargetWriteMask = key.depthTest && key.depthWrite ? D3D12_COLOR_WRITE_ENABLE_ALL : 0;
 		}
 	}
 
@@ -4647,13 +4681,14 @@ static D3D12_GRAPHICS_PIPELINE_STATE_DESC BuildARBPSODesc(
 	d.InputLayout.NumElements = _countof(kGLVertexInputLayoutARB);
 	d.PrimitiveTopologyType = topoType;
 
-	d.NumRenderTargets = nativeColorOnly ? 1u : 4u;
+	d.NumRenderTargets = nativeColorOnly ? 1u : 5u;
 	d.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
 	if (!nativeColorOnly)
 	{
 		d.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
 		d.RTVFormats[2] = QD3D12_PositionFormat;
 		d.RTVFormats[3] = QD3D12_VelocityFormat;
+		d.RTVFormats[4] = DXGI_FORMAT_R8G8B8A8_UNORM;
 	}
 
 	d.DSVFormat = QD3D12_DepthDsvFormat;
@@ -4666,7 +4701,7 @@ static D3D12_GRAPHICS_PIPELINE_STATE_DESC BuildARBPSODesc(
 	d.BlendState.AlphaToCoverageEnable = FALSE;
 	d.BlendState.IndependentBlendEnable = nativeColorOnly ? FALSE : TRUE;
 
-	for (int i = 0; i < 4; ++i)
+	for (int i = 0; i < 5; ++i)
 	{
 		auto& rt = d.BlendState.RenderTarget[i];
 		rt.BlendEnable = FALSE;
@@ -5069,6 +5104,9 @@ void QD3D12_BeginFrame()
 	g_gl.cmdList->ClearRenderTargetView(CurrentNormalRTV(), normalClear, 0, nullptr);
 	g_gl.cmdList->ClearRenderTargetView(CurrentPositionRTV(), positionClear, 0, nullptr);
 	g_gl.cmdList->ClearRenderTargetView(CurrentVelocityRTV(), velocityClear, 0, nullptr);
+	const float baseClear[4]={0,0,0,0};
+	g_gl.cmdList->ClearRenderTargetView(CurrentP02BaseRTV(),baseClear,0,nullptr);
+	g_gl.p02BaseDraws=g_gl.p02UnknownDraws=g_gl.p02ARBDraws=0;
 
 	g_gl.frameOpen = true;
 	g_gl.frameOwner = &w;
@@ -5119,8 +5157,15 @@ void QD3D12_EndFrame()
 		snprintf(name, sizeof(name), "screenshots/final-%ux%u-%llu-f%llu-aa%u-lm%u.tga",
 			w.width, w.height, (unsigned long long)GetTickCount64(), frame, mode, g_p02BLightmapAuditMode);
 		const bool readOk = QD3D12_ReadFramebufferRegionRGBA8(0, 0, w.width, w.height, rgba, true);
-		const bool saved = readOk && rgba.size() == size_t(w.width)*w.height*4 &&
-			QD3D12_SaveP02CaptureImage(name, w.width, w.height, rgba.data(), w.width*4, -1);
+		const UINT cw=(std::min)(w.width,960u),ch=(std::max)(1u,(UINT)((UINT64)w.height*cw/w.width));
+		std::vector<uint8_t> compact;
+		if(readOk && rgba.size()==size_t(w.width)*w.height*4){
+			compact.resize(size_t(cw)*ch*4);
+			for(UINT y=0;y<ch;++y)for(UINT x=0;x<cw;++x)
+				memcpy(compact.data()+4*(size_t(y)*cw+x),rgba.data()+4*(size_t(y*w.height/ch)*w.width+x*w.width/cw),4);
+		}
+		const bool saved = !compact.empty() && QD3D12_SaveP02CaptureImage(name,cw,ch,compact.data(),cw*4,-1);
+		Com_Printf("P02B6_COMPACT_FINAL frame=%llu stored=%ux%u native=%ux%u\n",frame,cw,ch,w.width,w.height);
 		Com_Printf("P02A_FINAL_CAPTURE frame=%llu requested=%u submitted=%u source=backbuffer size=%ux%u status=%s file=%s\n",
 			frame, g_gl.nativeEdgeAA, mode, w.width, w.height, saved ? "complete" : "failed", name);
 		QD3D12_P01Sample("final_capture_frame", 1.0);
@@ -6791,6 +6836,7 @@ static void QD3D12_FlushQueuedBatches()
 		dc->useTex0 = batch.key.useTex0;
 		dc->useTex1 = batch.key.useTex1;
 		dc->tex1IsLightmap = batch.key.tex1IsLightmap;
+		dc->_motionPad[3] = (float)batch.key.p02BaseSemantic;
 		dc->_motionPad[0] = (float)batch.key.textureAnisotropy;
 		dc->_motionPad[1] = (float)batch.key.textureUVMode;
 		// 2^(-0.25) and 2^(+0.25): equivalent gradient-footprint bias.
@@ -6925,6 +6971,11 @@ static void QD3D12_FlushQueuedBatches()
 
 		g_gl.cmdList->IASetVertexBuffers(0, 1, &vbv);
 		g_gl.cmdList->DrawInstanced((UINT)count, 1, 0, 0);
+		if(!nativeColorOnly && ((batch.key.depthTest && batch.key.depthWrite) || (batch.key.useARBPrograms && batch.key.colorWriteMask))) {
+			if(batch.key.useARBPrograms) ++g_gl.p02ARBDraws;
+			else if(batch.key.p02BaseSemantic) ++g_gl.p02BaseDraws;
+			else ++g_gl.p02UnknownDraws;
+		}
 		if (g_gl.textureAudit && !batch.key.useARBPrograms && batch.key.depthTest && batch.key.useTex0 > 0.5f)
 			++g_gl.samplingDraws[batch.key.textureUVMode][batch.key.textureAnisotropy ? 1 : 0];
 		if (g_gl.textureAudit && !batch.key.useARBPrograms && !batch.key.depthTest &&
@@ -7052,6 +7103,8 @@ void APIENTRY glClear(GLbitfield mask)
 			g_gl.cmdList->ClearRenderTargetView(CurrentNormalRTV(), normalClear, 1, &clearRect);
 			g_gl.cmdList->ClearRenderTargetView(CurrentPositionRTV(), positionClear, 1, &clearRect);
 			g_gl.cmdList->ClearRenderTargetView(CurrentVelocityRTV(), velocityClear, 1, &clearRect);
+			const float baseClear[4]={0,0,0,0};
+			g_gl.cmdList->ClearRenderTargetView(CurrentP02BaseRTV(),baseClear,1,&clearRect);
 		}
 	}
 
@@ -7059,6 +7112,7 @@ void APIENTRY glClear(GLbitfield mask)
 
 	if (mask & GL_DEPTH_BUFFER_BIT)
 	{
+		if(!nativePhase) {const float baseClear[4]={0,0,0,0};g_gl.cmdList->ClearRenderTargetView(CurrentP02BaseRTV(),baseClear,1,&clearRect);}
 		g_gl.cmdList->ClearDepthStencilView(
 			dsv,
 			D3D12_CLEAR_FLAG_DEPTH,
@@ -8512,12 +8566,14 @@ void QD3D12_ReleaseWindowSizeResources(QD3D12Window& w)
 		w.normalBuffers[i].Reset();
 		w.positionBuffers[i].Reset();
 		w.velocityBuffers[i].Reset();
+		w.p02BaseBuffers[i].Reset();
 
 		w.sceneColorState[i] = D3D12_RESOURCE_STATE_COMMON;
 		w.backBufferState[i] = D3D12_RESOURCE_STATE_COMMON;
 		w.normalBufferState[i] = D3D12_RESOURCE_STATE_COMMON;
 		w.positionBufferState[i] = D3D12_RESOURCE_STATE_COMMON;
 		w.velocityBufferState[i] = D3D12_RESOURCE_STATE_COMMON;
+		w.p02BaseState[i] = D3D12_RESOURCE_STATE_COMMON;
 	}
 
 	w.depthBuffer.Reset();
@@ -10205,15 +10261,17 @@ static void QD3D12_BindLowResSceneTargets(QD3D12Window& w)
 	QD3D12_TransitionResource(cl, w.velocityBuffers[w.frameIndex].Get(), w.velocityBufferState[w.frameIndex], D3D12_RESOURCE_STATE_RENDER_TARGET);
 	QD3D12_TransitionResource(cl, w.depthBuffer.Get(), w.depthState, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 
-	D3D12_CPU_DESCRIPTOR_HANDLE rtvs[4] =
+	QD3D12_TransitionResource(cl,w.p02BaseBuffers[w.frameIndex].Get(),w.p02BaseState[w.frameIndex],D3D12_RESOURCE_STATE_RENDER_TARGET);
+	D3D12_CPU_DESCRIPTOR_HANDLE rtvs[5] =
 	{
 		CurrentRTV(),
 		CurrentNormalRTV(),
 		CurrentPositionRTV(),
-		CurrentVelocityRTV()
+		CurrentVelocityRTV(),
+		CurrentP02BaseRTV()
 	};
 	D3D12_CPU_DESCRIPTOR_HANDLE dsv = CurrentSceneDepthDSV();
-	cl->OMSetRenderTargets(4, rtvs, FALSE, &dsv);
+	cl->OMSetRenderTargets(5, rtvs, FALSE, &dsv);
 	cl->RSSetViewports(1, &w.viewport);
 	cl->RSSetScissorRects(1, &w.scissor);
 }
@@ -10467,6 +10525,55 @@ static bool QD3D12_CaptureP02Lighting(QD3D12Window& window, glRaytracingLighting
 	return true;
 }
 
+#include "dw_p02b_gpu_color_probe.inl"
+
+ // Read only on explicit final-capture request, before lighting changes sceneColor.
+ // Source RGB is a legacy code-value sample, not yet scene-linear PBR albedo.
+ static bool QD3D12_CaptureP02Base(QD3D12Window& w,uint64_t frame)
+ {
+     auto& source=w.p02BaseBuffers[w.frameIndex]; if(!source || w.renderWidth>8192 || w.renderHeight>8192)return false;
+     const auto desc=source->GetDesc();
+     D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};UINT64 bytes=0;
+     g_gl.device->GetCopyableFootprints(&desc,0,1,0,&fp,nullptr,nullptr,&bytes);
+     D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_READBACK;
+     D3D12_RESOURCE_DESC rd{};rd.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;rd.Width=bytes;rd.Height=1;rd.DepthOrArraySize=1;rd.MipLevels=1;rd.SampleDesc.Count=1;rd.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+     ComPtr<ID3D12Resource> rb;
+     if(FAILED(g_gl.device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&rd,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&rb))))return false;
+     auto& state=w.p02BaseState[w.frameIndex];const auto orig=state;
+     QD3D12_TransitionResource(g_gl.cmdList.Get(),source.Get(),state,D3D12_RESOURCE_STATE_COPY_SOURCE);
+     D3D12_TEXTURE_COPY_LOCATION from{},to{};from.pResource=source.Get();from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+     to.pResource=rb.Get();to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;to.PlacedFootprint=fp;
+     g_gl.cmdList->CopyTextureRegion(&to,0,0,0,&from,nullptr);
+     QD3D12_TransitionResource(g_gl.cmdList.Get(),source.Get(),state,orig);
+     QD3D12_ExecuteMainCommandListAndWait(w);
+     void* mapped=nullptr;D3D12_RANGE read={0,(SIZE_T)bytes};if(FAILED(rb->Map(0,&read,&mapped)))return false;
+     const auto* p=(const uint8_t*)mapped+fp.Offset;UINT64 valid=0,other=0;
+     const bool trustFrame=g_gl.p02ARBDraws==0;
+     UINT64 eligible=0;
+     for(UINT y=0;y<w.renderHeight;++y)for(UINT x=0;x<w.renderWidth;++x){
+         const uint8_t a=p[size_t(y)*fp.Footprint.RowPitch+4*x+3];if(a==255){++valid;if(trustFrame)++eligible;}else if(a)++other;
+     }
+     const bool gpuOk=QD3D12_P02GpuColorProbe(w,frame,p,fp.Footprint.RowPitch,trustFrame);
+     // One small diagnostic montage: source RGB left, conservative raw mask
+     // right. Full resolution counts and GPU sample comparisons are in logs.
+     const UINT cw=(std::min)(w.renderWidth,480u),ch=(std::max)(1u,(UINT)((UINT64)w.renderHeight*cw/w.renderWidth));
+     const UINT tw=cw*2;std::vector<uint8_t> compact(size_t(tw)*ch*4);
+     for(UINT y=0;y<ch;++y)for(UINT x=0;x<cw;++x){
+         const auto* q=p+size_t(y*w.renderHeight/ch)*fp.Footprint.RowPitch+4*(x*w.renderWidth/cw);
+         auto* left=compact.data()+4*(size_t(y)*tw+x);memcpy(left,q,4);
+         auto* right=left+4*cw;right[0]=right[1]=right[2]=(trustFrame&&q[3]==255)?255:0;right[3]=255;
+     }
+     char name[128];snprintf(name,sizeof(name),"screenshots/p02b6-%llu-source-mask.tga",(unsigned long long)frame);
+     const bool ok=QD3D12_SaveP02CaptureImage(name,tw,ch,compact.data(),tw*4,-1);
+     Com_Printf("P02B6_COLOR_CANDIDATE frame=%llu eligible=%llu fallback=%llu srgbAssumed=1 gpuProbe=%s arbFrameFallback=%u\n",(unsigned long long)frame,(unsigned long long)eligible,(unsigned long long)((UINT64)w.renderWidth*w.renderHeight-eligible),gpuOk?"pass":"fail",(unsigned)!trustFrame);
+     const D3D12_RANGE noWrites={};rb->Unmap(0,&noWrites);
+     Com_Printf("P02B6_SOURCE frame=%llu valid=%llu pixels=%llu nonBinary=%llu sourceDraws=%llu unknownDraws=%llu arbDepthDraws=%llu trust=%s status=%s\n",
+        (unsigned long long)frame,(unsigned long long)valid,(unsigned long long)w.renderWidth*w.renderHeight,(unsigned long long)other,
+        (unsigned long long)g_gl.p02BaseDraws,(unsigned long long)g_gl.p02UnknownDraws,(unsigned long long)g_gl.p02ARBDraws,
+        g_gl.p02ARBDraws?"partial_arb_occlusion":"fixed_function_only",ok?"complete":"failed");
+     return ok;
+ }
+
 void glLightScene(const glP02LightCapture_t* capture)
 {
 	QD3D12HangScope watch("DXR lighting and composite");
@@ -10501,6 +10608,10 @@ void glLightScene(const glP02LightCapture_t* capture)
 	}
 
 	QD3D12_FlushQueuedBatches();
+	if(g_gl.textureAudit && !g_currentWindow->isPbuffer && g_gl.framePhase==QD3D12_FRAME_LOW_RES && g_finalCaptureRequested.load(std::memory_order_acquire)) {
+		const uint64_t frame=QD3D12_CurrentProfileStamp().frame;
+		if(!QD3D12_CaptureP02Base(*g_currentWindow,frame)) Com_Printf("P02B6_CAPTURE_FAILED frame=%llu\n",(unsigned long long)frame);
+	}
 
 	if (!glRaytracingBuildScene())
 	{
@@ -10734,6 +10845,8 @@ void APIENTRY glMotionObjectIdui(GLuint objectId)
 {
 	g_gl.currentMotionObjectId = objectId;
 }
+
+void APIENTRY glP02BaseSemanticui(GLuint semantic) {g_gl.p02BaseSemantic=semantic<=2?semantic:0;}
 
 void APIENTRY glSurfaceRoughnessf(GLfloat roughness)
 {

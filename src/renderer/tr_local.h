@@ -122,6 +122,7 @@ typedef struct image_s {
 	int frameUsed;                  // for texture usage in frame statistics
 
 	int internalFormat;
+	unsigned p02ColorRole, p02UploadFlags; // diagnostic metadata; not a color conversion
 	int TMU;                        // only needed for voodoo2
 
 	qboolean mipmap;

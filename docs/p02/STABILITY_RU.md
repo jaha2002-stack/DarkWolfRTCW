@@ -1,2 +1,2 @@
-# B3 accepted original lightmaps
-Default lightmap1, VSync1, AA1, cap75. F1 diagnostic old lightmap path, F2 accepted path. F3 comparison returns F2. Run 48294245325 hardware accepted. No graphics source changes in promotion.
+# P02B.6B.1 — GPU Color Validation
+F1/F2/F3/F12 are identical captures. Test 10–15 representative scenes on Escape1/Escape2, with wood/foliage/armor, lit/dark, transparent and sky. Only two compact TGA files per capture (source-mask montage 960x270 at 1080p and final 960x540). Preserve both and all logs. Full resolution statistics and 256-point GPU comparisons retained. Capture-time compile/sync not normal FPS. No live color, texture, light or material scheduling changes. GPU candidate transform is after legacy sampling, under assumed sRGB; isolated synthetic sRGB view and reference linear mip chain verify hardware bilinear/trilinear filtering, not actual legacy mip quality. No production linear PBR claim.
