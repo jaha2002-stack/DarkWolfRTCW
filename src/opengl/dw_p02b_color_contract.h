@@ -1,0 +1,43 @@
+#ifndef DW_P02B_COLOR_CONTRACT_H
+#define DW_P02B_COLOR_CONTRACT_H
+#include <cmath>
+#include <cstdint>
+#include <vector>
+#include <cstddef>
+#include <algorithm>
+// Metadata describes legacy upload, not a declaration that the artist used sRGB.
+enum DW_P02ColorRole { DW_P02Unknown=0, DW_P02ColorCandidate=1, DW_P02Lightmap=2, DW_P02DataCandidate=3, DW_P02Generated=4 };
+enum DW_P02UploadFlags { DW_P02Resized=1, DW_P02GammaChanged=2, DW_P02LegacyMips=4 };
+inline double DW_P02SRGBToLinear(double x) {return x<=0.04045?x/12.92:std::pow((x+0.055)/1.055,2.4);}
+inline double DW_P02LinearToSRGB(double x) {return x<=0.0031308?x*12.92:1.055*std::pow(x,1.0/2.4)-0.055;}
+// Normalize for classification only, not cache identity.
+inline char DW_P02PathChar(char c){return c=='\\'?'/':c>='A'&&c<='Z'?char(c-'A'+'a'):c;}
+inline bool DW_P02PathPrefix(const char* path,const char* prefix){
+ if(!path||!prefix)return false;
+ while(*prefix){if(!*path||DW_P02PathChar(*path++)!=DW_P02PathChar(*prefix++))return false;}return true;
+}
+inline bool DW_P02SourceEligible(unsigned role,unsigned flags) {return role==DW_P02ColorCandidate && !(flags&(DW_P02Resized|DW_P02GammaChanged));}
+inline uint8_t DW_P02LinearPreview(uint8_t x) {return (uint8_t)std::floor(DW_P02SRGBToLinear(x/255.0)*255.0+0.5);}
+// Input is untransformed color code values under an explicit sRGB assumption.
+// Decode RGB before averaging; alpha remains linear. Only POT reduction.
+inline bool DW_P02LinearMip(const std::vector<uint8_t>& src,unsigned w,unsigned h,std::vector<uint8_t>& dst){
+ if(!w||!h||(w&(w-1))||(h&(h-1))||src.size()!=size_t(w)*h*4||(w==1&&h==1))return false;
+ const unsigned nw=(std::max)(1u,w/2),nh=(std::max)(1u,h/2),nx=w>1?2:1,ny=h>1?2:1,n=nx*ny;
+ static const auto decode=[](){std::vector<double> a(256);for(unsigned i=0;i<256;++i)a[i]=DW_P02SRGBToLinear(i/255.0);return a;}();
+ static const auto threshold=[](){std::vector<double> a(255);for(unsigned i=0;i<255;++i)a[i]=DW_P02SRGBToLinear((i+0.5)/255.0);return a;}();
+ dst.resize(size_t(nw)*nh*4);
+ for(unsigned y=0;y<nh;++y)for(unsigned x=0;x<nw;++x){
+  double rgb[3]={};unsigned alpha=0;
+  for(unsigned j=0;j<ny;++j)for(unsigned i=0;i<nx;++i){const auto* q=src.data()+4*(size_t(y*ny+j)*w+x*nx+i);for(unsigned k=0;k<3;++k)rgb[k]+=decode[q[k]];alpha+=q[3];}
+  auto* q=dst.data()+4*(size_t(y)*nw+x);for(unsigned k=0;k<3;++k)q[k]=(uint8_t)(std::upper_bound(threshold.begin(),threshold.end(),rgb[k]/n)-threshold.begin());q[3]=(uint8_t)((alpha+n/2)/n);
+ }
+ return true;
+}
+inline float DW_P02Half(uint16_t x){
+ const int exponent=(x>>10)&31;const unsigned fraction=x&1023;
+ if(exponent==31)return fraction?NAN:((x&0x8000)?-INFINITY:INFINITY);
+ const float v=exponent?std::ldexp(float(1024+fraction),exponent-25):std::ldexp(float(fraction),-24);
+ return (x&0x8000)?-v:v;
+}
+inline uint64_t DW_P02Hash(const uint8_t* data,size_t n,uint64_t hash=14695981039346656037ull){for(size_t i=0;i<n;++i){hash^=data[i];hash*=1099511628211ull;}return hash;}
+#endif
