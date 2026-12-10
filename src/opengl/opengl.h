@@ -1547,6 +1547,7 @@ void APIENTRY glNativeEdgeAAModeui(GLuint mode);
 void APIENTRY glNativeEdgeAABenchmarkPhaseui(GLuint phase);
 void APIENTRY glP02BLightmapAuditModeui(GLuint mode);
 void QD3D12_RequestFinalCapture();
+void APIENTRY glP02BaseSemanticui(GLuint semantic);
 
 void glUpdateBottomAccelStructure(bool opaque, uint32_t& meshHandle);
 void glUpdateTopLevelAceelStructure(uint32_t mesh, float* transform, uint32_t& topLevelHandle);

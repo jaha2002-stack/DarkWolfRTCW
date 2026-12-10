@@ -403,6 +403,23 @@ t0 = most upstream according to spec
 t1 = most downstream according to spec
 ===================
 */
+ // Explicit material provenance, never infer lightmap from texture unit number.
+ // Only simple final depth-writing base stages; unsupported stages stay invalid.
+ static GLuint RB_P02BaseSemantic(const shaderStage_t* st, int stage)
+ {
+     if(!st || !tess.shader || stage!=0 || tess.shader->numUnfoggedPasses!=1 ||
+        tess.shader->isSky || tess.shader->polygonOffset || tess.shader->sort>SS_OPAQUE ||
+        backEnd.viewParms.isPortal || (backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SNOOPERVIEW|RDF_SKYBOXPORTAL)) ||
+        r_lightmap->integer || (st->stateBits&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS)) ||
+        !(st->stateBits&GLS_DEPTHMASK_TRUE)) return 0;
+     const textureBundle_t& a=st->bundle[0];const textureBundle_t& b=st->bundle[1];
+     if(!a.image[0] || a.image[0]->imgName[0]=='*' || a.isLightmap || a.vertexLightmap ||
+        a.isVideoMap || a.numImageAnimations>1 || a.tcGen!=TCGEN_TEXTURE || a.numTexMods) return 0;
+     if(!b.image[0]) return 1;
+     return b.isLightmap && !b.isVideoMap && b.numImageAnimations<=1 && b.tcGen==TCGEN_LIGHTMAP &&
+        tess.shader->multitextureEnv==GL_MODULATE ? 2u : 0u;
+ }
+
 static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 	shaderStage_t   *pStage;
 
@@ -450,7 +467,9 @@ static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 
 	R_BindAnimatedImage( &pStage->bundle[1] );
 
+	glP02BaseSemanticui(RB_P02BaseSemantic(pStage,stage));
 	R_DrawElements( input->numIndexes, input->indexes );
+	glP02BaseSemanticui(0);
 
 	//
 	// disable texturing on TEXTURE1, then select TEXTURE0
@@ -1281,7 +1300,9 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input ) {
 			//
 			// draw
 			//
+			glP02BaseSemanticui(RB_P02BaseSemantic(pStage,stage));
 			R_DrawElements( input->numIndexes, input->indexes );
+			glP02BaseSemanticui(0);
 		}
 		// allow skipping out to show just lightmaps during development
 		if ( r_lightmap->integer && ( pStage->bundle[0].isLightmap || pStage->bundle[1].isLightmap || pStage->bundle[0].vertexLightmap ) ) {
@@ -1461,7 +1482,9 @@ void RB_StageIteratorVertexLitTexture( void ) {
 	//
 	R_BindAnimatedImage( &tess.xstages[0]->bundle[0] );
 	GL_State( tess.xstages[0]->stateBits );
+	glP02BaseSemanticui(RB_P02BaseSemantic(tess.xstages[0],0));
 	R_DrawElements( input->numIndexes, input->indexes );
+	glP02BaseSemanticui(0);
 
 	//
 	// now do any dynamic lighting needed
@@ -1568,7 +1591,9 @@ void RB_StageIteratorLightmappedMultitexture( void ) {
 		GLimp_LogComment( "glLockArraysEXT\n" );
 	}
 
+	glP02BaseSemanticui(RB_P02BaseSemantic(tess.xstages[0],0));
 	R_DrawElements( input->numIndexes, input->indexes );
+	glP02BaseSemanticui(0);
 
 	//
 	// disable texturing on TEXTURE1, then select TEXTURE0

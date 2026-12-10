@@ -1,2 +1,2 @@
-# B3 accepted original lightmaps
-Default lightmap1, VSync1, AA1, cap75. F1 diagnostic old lightmap path, F2 accepted path. F3 comparison returns F2. Run 48294245325 hardware accepted. No graphics source changes in promotion.
+# P02B.6A — Independent Source Color
+B3 final image retained. F1/F2/F3/F12 capture separate raw source RGB, validity mask, pre-DXR legacy raster and final frame. White validity = supported simple opaque base stage; black = unknown. ARB depth draws can occlude prior valid samples; trust marked partial, do not use for lighting. Test stone/wood/metal/snow/NPC/foliage, Escape1/Escape2, vid_restart, map changes, normal play. No HDR change or visual mode switch. Diagnostic readback stalls excluded from FPS.
