@@ -2162,14 +2162,14 @@ float PointLightShadow(float3 worldPos, float3 N, Light light, float3 toLight, f
     float3 tangent, bitangent;
     BuildOrthonormalBasis(centerDir, tangent, bitangent);
     float areaRadius = max(light.radius * 0.03 * max(gShadowSoftness, 0.0), 0.12);
-    float seed = SamplingSeed(pixel, worldPos);
+)DXRHLSL",
+R"DXRHLSL(    float seed = SamplingSeed(pixel, worldPos);
     float visibility = 0.0;
 
     [loop]
     for (uint s = 0; s < sampleCount; ++s)
     {
-)DXRHLSL",
-R"DXRHLSL(        float2 disk = (sampleCount == 1) ? float2(0.0, 0.0) : ConcentricSampleDisk(Hammersley2D(s, sampleCount, seed));
+        float2 disk = (sampleCount == 1) ? float2(0.0, 0.0) : ConcentricSampleDisk(Hammersley2D(s, sampleCount, seed));
         float3 samplePos = light.position + tangent * disk.x * areaRadius + bitangent * disk.y * areaRadius;
         float3 sampleVec = samplePos - worldPos;
         float sampleDist = length(sampleVec);
