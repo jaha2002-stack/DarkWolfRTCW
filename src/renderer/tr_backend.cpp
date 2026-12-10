@@ -1384,6 +1384,7 @@ static void RB_RunRaytracedLightingPass(void)
 
 	const glRaytracingEffectsOptions_t effectsOptions = RB_BuildDXREffectsOptions();
 	glRaytracingLightingSetEffectsOptions(&effectsOptions);
+	glP02IndependentAlbedoui(r_dwP02IndependentAlbedo && r_dwP02IndependentAlbedo->integer==1 ? 1u : 0u);
 
 	if (r_dxrShadowBias)
 	{
