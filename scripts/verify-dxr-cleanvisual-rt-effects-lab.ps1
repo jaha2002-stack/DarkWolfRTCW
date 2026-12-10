@@ -9,9 +9,18 @@ $ErrorActionPreference = 'Stop'
 $checks = @(
     @{ Path='src/opengl/opengl.h'; Text='typedef struct glRaytracingEffectsOptions_s' },
     @{ Path='src/opengl/opengl.h'; Text='glRaytracingLightingSetEffectsOptions' },
-    @{ Path='src/opengl/gl_d3d12raylight.cpp'; Text='GL_RAYTRACING_LAB_DESCRIPTORS_PER_PASS = 9' },
+    @{ Path='src/opengl/gl_d3d12raylight.cpp'; Text='GL_RAYTRACING_LAB_DESCRIPTORS_PER_PASS = 12' },
     @{ Path='src/opengl/gl_d3d12raylight.cpp'; Text='g_glRaytracingLightingHlslParts[]' },
-    @{ Path='src/opengl/gl_d3d12raylight.cpp'; Text='static_assert(sizeof(glRaytracingLightingConstants_t) == 496' },
+    @{ Path='src/opengl/gl_d3d12raylight.cpp'; Text='static_assert(sizeof(glRaytracingLightingConstants_t) == 512' },
+    @{ Path='src/opengl/gl_d3d12raylight.cpp'; Text='gIndependentAlbedoTex : register(t8)' },
+    @{ Path='src/opengl/gl_d3d12raylight.cpp'; Text='gBakedRadianceTex : register(t9)' },
+    @{ Path='src/opengl/gl_d3d12raylight.cpp'; Text='gAtmosphereTex : register(t10)' },
+    @{ Path='src/opengl/gl_d3d12shim.cpp'; Text='float4 atmosphere : SV_Target6;' },
+    @{ Path='src/opengl/gl_d3d12raylight.cpp'; Text='float3 P02CalibratedRadiance(' },
+    @{ Path='src/opengl/gl_d3d12shim.cpp'; Text='bakedRadiance.rgb*=tex1.rgb;' },
+    @{ Path='src/opengl/gl_d3d12raylight.cpp'; Text='ranges[0].NumDescriptors = 11;' },
+    @{ Path='src/opengl/gl_d3d12raylight.cpp'; Text='descriptorBase + 11)' },
+    @{ Path='src/opengl/gl_d3d12raylight.cpp'; Text='resolveBase + 11)' },
     @{ Path='src/opengl/gl_d3d12raylight.cpp'; Text='float4 ResolveLabPixel(uint2 pixel)' },
     @{ Path='src/opengl/gl_d3d12raylight.cpp'; Text='Filter only the RT/light residual' },
     @{ Path='src/opengl/gl_d3d12raylight.cpp'; Text='Store the un-tonemapped full-resolution raw lighting history' },
@@ -110,6 +119,6 @@ foreach ($pair in @(@('{','}'), @('(',')'), @('[',']'))) {
 }
 
 Write-Host "DXR CleanVisual RT Effects Lab static source verification passed; HLSL chunks: $($chunkMatches.Count), total bytes: $([Text.Encoding]::UTF8.GetByteCount($hlsl))."
-Write-Host 'Effect constants: 64 x 32-bit scalars (256 bytes); total lighting cbuffer payload expected: 496 bytes.'
+Write-Host 'Effect constants: 64 x 32-bit scalars (256 bytes); total lighting cbuffer payload expected: 512 bytes.'
 $global:LASTEXITCODE = 0
 exit 0
