@@ -276,6 +276,7 @@ cvar_t  *r_dxrAABenchPhase;
 cvar_t  *r_dxrTextureAudit;
 cvar_t  *r_dxrRestoreRequestedMips;
 cvar_t  *r_dxrCutoutMips;
+cvar_t  *r_dwP02BCutout;
 
 cvar_t  *r_showImages;
 
@@ -1075,6 +1076,7 @@ void R_Register( void ) {
 	r_dxrTextureAudit = ri.Cvar_Get( "r_dxrTextureAudit", "0", 0 );
 	r_dxrRestoreRequestedMips = ri.Cvar_Get( "r_dxrRestoreRequestedMips", "0", CVAR_LATCH );
 	r_dxrCutoutMips = ri.Cvar_Get( "r_dxrCutoutMips", "0", CVAR_LATCH );
+	r_dwP02BCutout = ri.Cvar_Get("r_dwP02BCutout", "0", 0);
 	r_vertexLight = ri.Cvar_Get( "r_vertexLight", "0", CVAR_ARCHIVE | CVAR_LATCH );
 	r_uiFullScreen = ri.Cvar_Get( "r_uifullscreen", "0", 0 );
 	r_subdivisions = ri.Cvar_Get( "r_subdivisions", "4", CVAR_ARCHIVE | CVAR_LATCH );

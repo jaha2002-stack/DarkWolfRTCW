@@ -274,7 +274,22 @@ static void R_BindAnimatedImage( textureBundle_t *bundle, bool allowRestore = tr
 		if ( bundle->isLightmap && ( backEnd.refdef.rdflags & RDF_SNOOPERVIEW ) ) {
 			GL_Bind( tr.whiteImage );
 		} else {
-			GL_Bind( RB_P02BLightmapImage(bundle, allowRestore) );
+			image_t* selected=RB_P02BLightmapImage(bundle,allowRestore);
+			if(allowRestore && bundle->p02CutoutVariant && !bundle->isLightmap &&
+				!(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SNOOPERVIEW|RDF_SKYBOXPORTAL))) {
+				const int mode=r_dwP02BCutout && r_dwP02BCutout->integer==1?1:0;
+				if(mode) selected=bundle->p02CutoutVariant;
+				if(r_dxrTextureAudit && r_dxrTextureAudit->integer) {
+					static unsigned seen[2][MAX_DRAWIMAGES];
+					const int id=(int)bundle->p02CutoutVariant->texnum-1024;
+					if(id>=0 && id<MAX_DRAWIMAGES && seen[mode][id]!=(unsigned)bundle->image[0]->texnum) {
+						seen[mode][id]=(unsigned)bundle->image[0]->texnum;
+						ri.Printf(PRINT_ALL,"P02B_CUTOUT_BIND mode=%d shader=\"%s\" source=%u selected=%u\n",
+							mode,tess.shader?tess.shader->name:"<none>",(unsigned)bundle->image[0]->texnum,(unsigned)selected->texnum);
+					}
+				}
+			}
+			GL_Bind(selected);
 		}
 		return;
 	}

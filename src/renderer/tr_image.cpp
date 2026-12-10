@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "tr_local.h"
+#include "dw_p02b_cutout_mips.h"
 
 /*
  * Include file for users of JPEG library.
@@ -683,54 +684,6 @@ static bool R_P02ACutoutCandidate(const char* name)
 
 // POT RGBA, in-place box reduction. Weight RGB by opacity to avoid dark
 // fringes from invisible texels. Keep unscaled alpha for the next reduction.
-static void R_P02ACutoutMip(byte* data, int w, int h)
-{
-	const int ow = w > 1 ? w / 2 : 1, oh = h > 1 ? h / 2 : 1;
-	const int nx = w > 1 ? 2 : 1, ny = h > 1 ? 2 : 1;
-	for (int y = 0; y < oh; ++y)
-		for (int x = 0; x < ow; ++x)
-		{
-			unsigned a = 0, rgb[3] = {};
-			for (int j = 0; j < ny; ++j)
-				for (int i = 0; i < nx; ++i)
-				{
-					const byte* p = data + 4 * ((y * ny + j) * w + x * nx + i);
-					a += p[3];
-					for (int c = 0; c < 3; ++c) rgb[c] += p[c] * p[3];
-				}
-			byte* out = data + 4 * (y * ow + x);
-			for (int c = 0; c < 3; ++c) out[c] = a ? (byte)((rgb[c] + a/2) / a) : 0;
-			out[3] = (byte)((a + nx*ny/2) / (nx*ny));
-		}
-}
-
-// Approximate original GE128 coverage with bounded alpha scaling.
-// Operates on an upload copy, never feeds corrected alpha into later mips.
-static void R_P02ACorrectCutoutCoverage(byte* dst, const byte* src, int count, double target)
-{
-	unsigned hist[256] = {};
-	for (int i = 0; i < count; ++i) ++hist[src[4*i+3]];
-	int best = 8;
-	double bestError = 2.0;
-	for (int scale = 4; scale <= 16; ++scale)
-	{
-		unsigned covered = 0;
-		for (int a = 0; a < 256; ++a)
-			if ((a * scale + 4) / 8 >= 128) covered += hist[a];
-		double error = (double)covered / count - target;
-		if (error < 0) error = -error;
-		const int dist = scale > 8 ? scale - 8 : 8 - scale;
-		const int bestDist = best > 8 ? best - 8 : 8 - best;
-		if (error < bestError || (error == bestError && dist < bestDist)) { best = scale; bestError = error; }
-	}
-	memcpy(dst, src, count * 4);
-	for (int i = 0; i < count; ++i)
-	{
-		int a = (src[4*i+3] * best + 4) / 8;
-		dst[4*i+3] = (byte)(a > 255 ? 255 : a);
-	}
-}
-
 static void Upload32(   unsigned *data,
 						int width, int height,
 						qboolean mipmap,
@@ -994,8 +947,8 @@ R_CreateImage
 This is the only way any image_t are created
 ================
 */
-image_t *R_CreateImageExt( const char *name, const byte *pic, int width, int height,
-						   qboolean mipmap, qboolean allowPicmip, qboolean characterMip, int glWrapClampMode ) {
+static image_t *R_CreateImageExtImpl( const char *name, const byte *pic, int width, int height,
+						   qboolean mipmap, qboolean allowPicmip, qboolean characterMip, int glWrapClampMode, bool semanticCutout ) {
 	image_t     *image;
 	qboolean isLightmap = qfalse;
 	long hash;
@@ -1028,6 +981,7 @@ image_t *R_CreateImageExt( const char *name, const byte *pic, int width, int hei
 	// Ridah
 	image = tr.images[tr.numImages] = (image_t *)R_CacheImageAlloc( sizeof( image_t ) );
 
+	image->p02CutoutSource = NULL;
 	image->texnum = 1024 + tr.numImages;
 
 	// Ridah
@@ -1062,7 +1016,7 @@ image_t *R_CreateImageExt( const char *name, const byte *pic, int width, int hei
 		width <= glConfig.maxTextureSize && height <= glConfig.maxTextureSize &&
 		!(width & (width-1)) && !(height & (height-1)) &&
 		!r_picmip->integer && !r_picmip2->integer && !r_lowMemTextureSize->integer &&
-		R_P02ACutoutCandidate(name)) {
+		(semanticCutout || R_P02ACutoutCandidate(name))) {
 		bool covered = false, uncovered = false;
 		for (int p = 0; p < width*height && !(covered && uncovered); ++p)
 			if (pic[4*p+3] >= 128) covered = true; else uncovered = true;
@@ -1121,13 +1075,21 @@ image_t *R_CreateImageExt( const char *name, const byte *pic, int width, int hei
 	}
 
 	hash = generateHashValue( name );
-	image->next = hashTable[hash];
-	hashTable[hash] = image;
+	// Semantic variants have separate texture IDs and are never returned by the ordinary image hash.
+	if (!semanticCutout) {
+		image->next = hashTable[hash];
+		hashTable[hash] = image;
+	} else image->next = NULL;
 
 	// Ridah
 	image->hash = hash;
 
 	return image;
+}
+
+image_t *R_CreateImageExt( const char *name, const byte *pic, int width, int height,
+						   qboolean mipmap, qboolean allowPicmip, qboolean characterMip, int glWrapClampMode ) {
+	return R_CreateImageExtImpl(name,pic,width,height,mipmap,allowPicmip,characterMip,glWrapClampMode,false);
 }
 
 image_t *R_CreateImage( const char *name, const byte *pic, int width, int height,
@@ -2287,6 +2249,43 @@ image_t *R_FindImageFileExt( const char *name, qboolean mipmap, qboolean allowPi
 	return image;
 }
 
+
+// Only called from a verified, final GE128 shader stage. The normal image
+// and its hash/cache entry remain untouched, including when shared by blend.
+image_t *R_P02BCutoutVariant(image_t *source, qboolean characterMip) {
+	if (!source || !r_dxrCutoutMips->integer || !r_dxrTextureMips->integer ||
+		r_cache->integer || r_cacheShaders->integer || r_picmip->integer ||
+		r_picmip2->integer || r_lowMemTextureSize->integer || source->mipmap ||
+		source->wrapClampMode != GL_REPEAT || tr.numImages >= MAX_DRAWIMAGES-64)
+		return NULL;
+	const char* name=source->imgName;
+	// World and map-object cutout group; NPC skins and effects are deferred.
+	if (Q_stricmpn(name,"textures/",9) && Q_stricmpn(name,"models/mapobjects/",18)) return NULL;
+	if (strstr(name,"skies") || strstr(name,"sky/") ||
+		!Q_stricmpn(name,"textures/effects/",17) || !Q_stricmpn(name,"textures/decals/",16))
+		return NULL;
+	for(int i=0;i<tr.numImages;++i) {
+		image_t* v=tr.images[i];
+		if(v && v->p02CutoutSource==source) return v;
+	}
+	const int w=source->width,h=source->height;
+	if(w<1||h<1||w>4096||h>4096||w>glConfig.maxTextureSize||h>glConfig.maxTextureSize||
+		(w&(w-1))||(h&(h-1))||source->uploadWidth!=w||source->uploadHeight!=h)
+		return NULL;
+	byte* pic=NULL; int rw=0,rh=0;
+	R_LoadImage(name,&pic,&rw,&rh);
+	if(!pic||rw!=w||rh!=h) return NULL;
+	bool covered=false,uncovered=false;
+	for(int i=0;i<w*h && !(covered&&uncovered);++i)
+		if(pic[i*4+3]>=128) covered=true; else uncovered=true;
+	if(!covered||!uncovered) return NULL;
+	image_t* v=R_CreateImageExtImpl(name,pic,w,h,qtrue,source->allowPicmip,characterMip,GL_REPEAT,true);
+	if(!v) return NULL;
+	v->p02CutoutSource=source;
+	ri.Printf(PRINT_ALL,"P02B_CUTOUT_VARIANT name=\"%s\" original=%u variant=%u size=%dx%d enabled=%d threshold=128\n",
+		name,(unsigned)source->texnum,(unsigned)v->texnum,w,h,(int)v->mipmap);
+	return v->mipmap?v:NULL;
+}
 
 image_t *R_FindImageFile( const char *name, qboolean mipmap, qboolean allowPicmip, int glWrapClampMode ) {
 	return R_FindImageFileExt( name, mipmap, allowPicmip, qfalse, glWrapClampMode );

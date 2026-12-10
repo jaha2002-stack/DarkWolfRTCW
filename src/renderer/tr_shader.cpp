@@ -2302,6 +2302,27 @@ static shader_t *FinishShader( void ) {
 		shader.sort = SS_FOG;
 	}
 
+	// Derive policy after full parse and collapse. No filename whitelist for
+	// new candidates; only the actual final stage's GE128 state qualifies.
+	if (shader.explicitlyDefined && !shader.defaultShader && !shader.isSky &&
+		!shader.polygonOffset && !shader.noMipMaps && !shader.multitextureEnv &&
+		!r_cache->integer && !r_cacheShaders->integer) {
+		for(int n=0;n<stage;++n) {
+			shaderStage_t* st=&stages[n];
+			textureBundle_t* b=&st->bundle[0];
+			if(!st->active || !b->image[0] || b->isLightmap || b->isVideoMap ||
+				b->numImageAnimations>1 || st->bundle[1].image[0] ||
+				(st->stateBits&GLS_ATEST_BITS)!=GLS_ATEST_GE_80 ||
+				(st->stateBits&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS)) ||
+				!(st->stateBits&GLS_DEPTHMASK_TRUE) || b->tcGen!=TCGEN_TEXTURE) continue;
+			b->p02CutoutVariant=R_P02BCutoutVariant(b->image[0],shader.characterMip);
+			if(r_dxrTextureAudit && r_dxrTextureAudit->integer)
+				ri.Printf(PRINT_ALL,"P02B_CUTOUT_STAGE shader=\"%s\" stage=%d image=\"%s\" original=%u variant=%u state=0x%x reason=%s\n",
+					shader.name,n,b->image[0]->imgName,(unsigned)b->image[0]->texnum,
+					b->p02CutoutVariant?(unsigned)b->p02CutoutVariant->texnum:0u,
+					(unsigned)st->stateBits,b->p02CutoutVariant?"semantic_ge128":b->image[0]->mipmap?"accepted_mips":"safe_fallback");
+		}
+	}
 	// determine which stage iterator function is appropriate
 	ComputeStageIteratorFunc();
 

@@ -1,2 +1,2 @@
-# B3 accepted original lightmaps
-Default lightmap1, VSync1, AA1, cap75. F1 diagnostic old lightmap path, F2 accepted path. F3 comparison returns F2. Run 48294245325 hardware accepted. No graphics source changes in promotion.
+# P02B.5C — Semantic GE128 Cutout
+F1 original whitelist, F2 new actual-stage semantic variants; both request a final capture after 30 frames. No restart. F3 A/B/A; F12 backup, console `p02FinalCapture` if hotkey not routed. Compare Escape2 ladder, Village2 bushes, Dark branches, Factory broken windows, near/distant/motion. Do not change other settings. Quit normally, send ZIP. F1/A preloads extra variant resources, so baseline VRAM/load must also be compared to B3. No alpha threshold, lighting, AF, LOD, shader or asset changes.
