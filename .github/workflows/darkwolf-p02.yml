@@ -48,10 +48,15 @@ jobs:
         shell: pwsh
         run: |
           $src = [IO.File]::ReadAllText((Join-Path $PWD 'src/opengl/gl_d3d12shim.cpp'))
-          $m = [regex]::Match($src, '(?s)kQuakeWrapperHLSL\s*=\s*R"HLSL\((.*?)\)HLSL"')
+          $m = [regex]::Match($src, '(?s)kQuakeWrapperHLSLParts\[\]\s*=\s*\{(.*?)\};\s*static const std::string& QD3D12_QuakeWrapperHLSL')
           if (!$m.Success) { throw 'Fixed-function HLSL extraction failed' }
+          $parts = [regex]::Matches($m.Groups[1].Value, '(?s)R"HLSL\((.*?)\)HLSL"')
+          if ($parts.Count -ne 3) { throw 'Fixed-function HLSL chunk count mismatch' }
+          foreach ($part in $parts) {
+            if ([Text.Encoding]::UTF8.GetByteCount($part.Groups[1].Value) -gt 8000) { throw 'Fixed-function HLSL chunk exceeds 8000-byte limit' }
+          }
           $hlsl = Join-Path $env:RUNNER_TEMP 'p02b-b3-sampling.hlsl'
-          [IO.File]::WriteAllText($hlsl, $m.Groups[1].Value)
+          [IO.File]::WriteAllText($hlsl, (($parts | ForEach-Object { $_.Groups[1].Value }) -join ''))
           $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter fxc.exe -Recurse | Where-Object { $_.Directory.Name -eq 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
           if (!$fxc) { throw 'Windows SDK FXC not found' }
           foreach ($entry in @('PSMain','PSMainAlphaTest','PSMainUntextured','PSMainColorOnly','PSMainAlphaTestColorOnly','PSMainUntexturedColorOnly','VSMain')) {

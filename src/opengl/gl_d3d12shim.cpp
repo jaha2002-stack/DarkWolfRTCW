@@ -1578,7 +1578,8 @@ void QD3D12_CollectRetiredResources()
 // SECTION 4: shaders
 // ============================================================
 
-static const char* kQuakeWrapperHLSL = R"HLSL(
+static const char* const kQuakeWrapperHLSLParts[] = {
+R"HLSL(
 cbuffer DrawCB : register(b0)
 {
     float4x4 gMVP;
@@ -1766,7 +1767,8 @@ float TinyNoise(int2 p)
     return 1.0 - float((n * (n * n * 15731u + 789221u) + 1376312589u) & 0x7fffffffu) / 1073741824.0;
 }
 
-float3 ApplySoftwareRendererLook(float3 c)
+)HLSL",
+R"HLSL(float3 ApplySoftwareRendererLook(float3 c)
 {
     c = saturate(c);
 
@@ -1936,7 +1938,8 @@ float4 BuildTexturedColor(VSOut i, out float4 sourceColor, out float4 bakedRadia
                 bakedRadiance=float4(code,gMotionPad.w>=7.5?2.0:1.0);
             }
         }
-        outColor = ApplyTexCombine(outColor, tex0, primary, gTexEnvMode0,
+)HLSL",
+R"HLSL(        outColor = ApplyTexCombine(outColor, tex0, primary, gTexEnvMode0,
                                    gTexComb0RGB, gTexComb0Alpha, gTexComb0Operand, gTexEnvColor0);
     }
 
@@ -2076,7 +2079,19 @@ float4 PSMainUntexturedColorOnly(VSOut i) : SV_Target0
 {
     return ApplyFog(i.col, i.fogCoord);
 }
-)HLSL";
+)HLSL"
+};
+
+static const std::string& QD3D12_QuakeWrapperHLSL()
+{
+    static const std::string source = []() {
+        std::string result;
+        for (const char* part : kQuakeWrapperHLSLParts)
+            result += part;
+        return result;
+    }();
+    return source;
+}
 
 static const char* kQD3D12PostHLSL = R"HLSL(
 Texture2D gTex0 : register(t0);
@@ -4403,7 +4418,7 @@ static ComPtr<ID3DBlob> CompileShaderSourceVariant(const char* source, const cha
 
 static ComPtr<ID3DBlob> CompileShaderVariant(const char* entry, const char* target)
 {
-	return CompileShaderSourceVariant(kQuakeWrapperHLSL, entry, target);
+	return CompileShaderSourceVariant(QD3D12_QuakeWrapperHLSL().c_str(), entry, target);
 }
 
 static void QD3D12_CreatePostRootSignature()
