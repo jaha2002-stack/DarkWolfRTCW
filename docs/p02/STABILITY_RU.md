@@ -1,2 +1,7 @@
-# B3 accepted original lightmaps
-Default lightmap1, VSync1, AA1, cap75. F1 diagnostic old lightmap path, F2 accepted path. F3 comparison returns F2. Run 48294245325 hardware accepted. No graphics source changes in promotion.
+# P02B.6B.3 — Linear Material Sampling & Composition
+F1/F2/F3 identical. Test Forest terrain transitions, Norway snow, Escape1 stone/wood/armor and models. 12–16 captures, retain both compact images and logs. Legacy SRV and mips unchanged; independent SRGB companions generated for supported source stages only, FP16 albedo and linear terrain RGB blend. 256 MiB live allocation cap and descriptor reserve; unsupported/alpha mip chains/unsafe source use fallback. Explicit sRGB assumption, no actual PBR lighting consumption. Measure normal play separately from captures. Owner confirms black Forest water is original, not regression. Capped FPS subjective no regression, uncapped A/B still pending.
+
+Each capture rotates through up to two actual companion mip chains (8 MiB footprints maximum), compares per-level CPU/GPU row-byte FNV-1a hashes; not exhaustive verification. Captures remain compact.
+
+## P02B.6B.4
+High-alpha cutout color companion: linear premultiplied RGB encoded as sRGB, alpha left linear; regenerate complete mips from weighted RGB. GPU unpremultiplies after hardware filtering; near-zero coverage is invalid. Original alpha test, mip chain, texture bindings and legacy color unchanged. Separate straight and coverage variants, same allocation cap, fence retirement. Low-alpha/inverse and ambiguous mixed-alpha mip use remain fallback. Audit logs actual cutout draws/companion mode and real mip hashes. Test foliage/mesh/fences at player level and noclip wide views, motion and near/far; keep compact images. No assertion of physical source encoding or visual regression without tests.
