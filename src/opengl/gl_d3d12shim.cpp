@@ -10916,6 +10916,32 @@ static void QD3D12_AuditP02LinearMips(QD3D12Window& w,uint64_t frame){
              if(role==1.0f)++baked;else if(role==2.0f)++unbaked;else {++invalidBake;continue;}
              for(unsigned k=0;k<3;++k){const float v=DW_P02Half(a[k]);if(!std::isfinite(v)||v<0.0f)++invalidValue;else peak=(std::max)(peak,v);}
          }
+         // Joint full-frame validity: mirror only the shader's source/bake
+         // predicate, not depth/geometry/lighting execution. No new readback.
+         UINT64 sourceMissing=0,sourceNonBinary=0,sourceBadRGB=0,bakeMissing=0,bakeBadRole=0,bakeBadRGB=0,jointBaked=0,jointUnbaked=0;
+         for(UINT y=0;y<w.renderHeight;++y)for(UINT x=0;x<w.renderWidth;++x){
+             const auto* q=(const uint16_t*)(p+size_t(y)*fp.Footprint.RowPitch+8*x);
+             const auto* a=(const uint16_t*)((const uint8_t*)rawMapped+rawFp.Offset+size_t(y)*rawFp.Footprint.RowPitch+8*x);
+             const float alpha=DW_P02Half(q[3]);
+             if(alpha==0.0f){++sourceMissing;continue;}
+             if(alpha!=1.0f){++sourceNonBinary;continue;}
+             bool sourceOK=true,bakeOK=true;
+             for(unsigned k=0;k<3;++k){
+                 const float v=DW_P02Half(q[k]),b=DW_P02Half(a[k]);
+                 if(!std::isfinite(v)||v<0.0f||v>1.001f)sourceOK=false;
+                 if(!std::isfinite(b)||b<0.0f)bakeOK=false;
+             }
+             if(!sourceOK){++sourceBadRGB;continue;}
+             const float role=DW_P02Half(a[3]);
+             if(role==0.0f){++bakeMissing;continue;}
+             if(role!=1.0f&&role!=2.0f){++bakeBadRole;continue;}
+             if(!bakeOK){++bakeBadRGB;continue;}
+             if(role==1.0f)++jointBaked;else ++jointUnbaked;
+         }
+         const UINT64 pixelCount=(UINT64)w.renderWidth*w.renderHeight;
+         const UINT64 classified=sourceMissing+sourceNonBinary+sourceBadRGB+bakeMissing+bakeBadRole+bakeBadRGB+jointBaked+jointUnbaked;
+         Com_Printf("P02B6E_JOINT frame=%llu pixels=%llu sourceMissing=%llu sourceNonBinary=%llu sourceBadRGB=%llu bakeMissing=%llu bakeBadRole=%llu bakeBadRGB=%llu jointBaked=%llu jointUnbaked=%llu trust=%u status=%s\n",
+             (unsigned long long)frame,(unsigned long long)pixelCount,(unsigned long long)sourceMissing,(unsigned long long)sourceNonBinary,(unsigned long long)sourceBadRGB,(unsigned long long)bakeMissing,(unsigned long long)bakeBadRole,(unsigned long long)bakeBadRGB,(unsigned long long)jointBaked,(unsigned long long)jointUnbaked,(unsigned)trustFrame,classified==pixelCount?"complete":"fail");
          const D3D12_RANGE noWrite={};rawRb->Unmap(0,&noWrite);
          Com_Printf("P02B6D1_BAKED frame=%llu samples=1024 material=%u baked=%u unbaked=%u invalid=%u invalidValue=%u peakCode=%g trust=%u encoding=legacy_modulation_product status=sampled\n",(unsigned long long)frame,validMaterial,baked,unbaked,invalidBake,invalidValue,peak,(unsigned)trustFrame);
      }else Com_Printf("P02B6D1_BAKED frame=%llu status=readback_unavailable\n",(unsigned long long)frame);
@@ -11053,6 +11079,13 @@ void glLightScene(const glP02LightCapture_t* capture)
 		QD3D12_TransitionResource(cl,atmosphere,g_currentWindow->p02AtmosState[g_currentWindow->frameIndex],D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);}
 	if(g_finalCaptureRequested.load(std::memory_order_acquire))
 		Com_Printf("P02B6C_INPUT frame=%llu requested=%u sourceBound=%u gate=%s baseDraws=%llu cutoutDraws=%llu terrainOverlay=%llu\n",(unsigned long long)QD3D12_CurrentProfileStamp().frame,g_gl.p02IndependentAlbedo,(unsigned)(independent!=nullptr),albedoGate,(unsigned long long)g_gl.p02BaseDraws,(unsigned long long)g_gl.p02CutoutDraws,(unsigned long long)g_gl.p02TerrainOverlayDraws);
+	if(g_finalCaptureRequested.load(std::memory_order_acquire))
+		Com_Printf("P02B6E_VIEW frame=%llu requested=%u capture=%u pbuffer=%u lowResPhase=%u arb=%llu terrainRejected=%llu rr=%u source=%u baked=%u atmos=%u render=%dx%d output=%ux%u slot=%u\n",
+			(unsigned long long)QD3D12_CurrentProfileStamp().frame,g_gl.p02IndependentAlbedo,(unsigned)(capture!=nullptr),(unsigned)g_currentWindow->isPbuffer,
+			(unsigned)(g_gl.framePhase==QD3D12_FRAME_LOW_RES),(unsigned long long)g_gl.p02ARBDraws,(unsigned long long)g_gl.p02TerrainRejected,
+			(unsigned)QD3D12_WantsDLSSRayReconstruction(),(unsigned)(independent!=nullptr),(unsigned)(bakedRadiance!=nullptr),(unsigned)(atmosphere!=nullptr),
+			width,height,(unsigned)g_currentWindow->width,(unsigned)g_currentWindow->height,(unsigned)g_currentWindow->frameIndex);
+	if(QD3D12_P01Enabled()) QD3D12_P01Sample("p02b6e_requested_hdr_mode",double(g_gl.p02IndependentAlbedo));
 	// The external DXR module records and executes its own command list. Because
 	// of that, the scene input transitions must be submitted on the main command
 	// list before we call into glRaytracingLightingExecute.

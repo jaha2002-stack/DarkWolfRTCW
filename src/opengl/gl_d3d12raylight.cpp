@@ -3966,6 +3966,21 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	g_glRaytracingLighting.constants.independentAlbedo=independentMode;
 	if(!diagnostic && (previousMode!=independentMode || QD3D12_IsFinalCaptureRequested()))
 		Com_Printf("P02B6D2_DXR active=%u gate=%s previous=%u bakedCodeSeparate=1 hdrFP16=1 atmosphere=1 exposureInRaw=1\n",independentMode,integrationGate,previousMode);
+	if(!diagnostic && QD3D12_P01Enabled())
+		QD3D12_P01Sample("p02b6e_effective_hdr_mode",double(independentMode));
+	if(!diagnostic && QD3D12_IsFinalCaptureRequested()){
+		Com_Printf("P02B6E_GATE frame=%llu active=%u denoiser=%u temporal=%u gi=%u reflections=%u sky=%u sun=%u tonemap=%u bloom=%g sat=%g contrast=%g gamma=%g debug=%u effect=%u interval=%u format=%u\n",
+			(unsigned long long)QD3D12_CurrentProfileStamp().frame,independentMode,(unsigned)currentEffects.denoiserEnabled,(unsigned)currentEffects.temporalEnabled,
+			(unsigned)currentEffects.giEnabled,(unsigned)currentEffects.reflectionsEnabled,(unsigned)currentEffects.skyEnabled,(unsigned)currentEffects.sunEnabled,
+			(unsigned)currentEffects.tonemapMode,currentEffects.bloomStrength,currentEffects.saturation,currentEffects.contrast,currentEffects.outputGamma,
+			(unsigned)g_glRaytracingLighting.constants.debugMode,(unsigned)currentEffects.debugEffect,(unsigned)g_glRaytracingCleanVisualPerformance.dispatchInterval,(unsigned)pass->outputFormat);
+		if(pass->independentAlbedoTexture&&pass->bakedRadianceTexture&&pass->atmosphereTexture){
+			const auto a=pass->independentAlbedoTexture->GetDesc(),b=pass->bakedRadianceTexture->GetDesc(),c=pass->atmosphereTexture->GetDesc();
+			Com_Printf("P02B6E_INPUT_ABI frame=%llu expected=%ux%u albedo=%llux%u/%u baked=%llux%u/%u atmos=%llux%u/%u\n",
+				(unsigned long long)QD3D12_CurrentProfileStamp().frame,pass->width,pass->height,(unsigned long long)a.Width,a.Height,(unsigned)a.Format,
+				(unsigned long long)b.Width,b.Height,(unsigned)b.Format,(unsigned long long)c.Width,c.Height,(unsigned)c.Format);
+		}
+	}
 	// Re-use the previous full-resolution DXR lighting texture on optional
 	// interval frames. No low-resolution upscale or block composite is used.
 	if (!diagnostic && pass->outputTexture != g_glRaytracingCleanVisualLastOutput)

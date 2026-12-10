@@ -67,5 +67,18 @@ int main(){
  for(double code:{0.0,0.001,0.02,0.18,0.5,1.0,2.0})
  for(double exposure:{0.5,1.0,1.15,2.0})
   ck(std::abs(DW_P02ExactExposureRadiance(DW_P02SRGBToLinear(code),exposure)-DW_P02SRGBToLinear(code*exposure))<1e-6,"exact code exposure");
- std::puts("P02B6 COLOR CONTRACT PASS: calibration, atmosphere composition, exact exposure, HDR output");
+ // Test composition and exact exposure together, including HDR above one.
+ for(double base:{0.0,0.02,0.18,0.7,1.0})
+ for(double alpha:{0.0,0.25,0.75,1.0})
+ for(double exposure:{0.5,1.0,1.15,2.0}){
+  double atmos[4]={0,0,0,1};DW_P02AtmosAccumulate(atmos,fog,alpha);
+  double code=DW_P02AtmosApply(base,atmos[0],atmos[3]);
+  double light=DW_P02CalibratedRadiance(code,3.2,0.1,0.85,1.0,0.65);
+  double exact=DW_P02ExactExposureRadiance(light,exposure);
+  double ref=(code*0.65+0.35*(std::max)(code*3.2*0.85+0.1,code*0.15))*exposure;
+  ck(std::isfinite(exact)&&std::abs(exact-DW_P02SRGBToLinear(ref))<1e-6,"combined atmosphere calibrated light exposure");
+  double rgb[3]={exact,exact*0.5,exact*0.1},sdr[3];DW_P02HDRToSDR(rgb,1.0,sdr);
+  ck(sdr[0]>=sdr[1]&&sdr[1]>=sdr[2]&&sdr[0]<=1.0,"combined SDR resolve bounded");
+ }
+ std::puts("P02B6E COLOR CONTRACT PASS: calibration, atmosphere, exact exposure, combined HDR output");
 }
