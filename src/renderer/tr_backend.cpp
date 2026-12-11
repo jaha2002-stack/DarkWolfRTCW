@@ -1612,6 +1612,12 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	if(QD3D12_P01Enabled() && !backEnd.viewParms.isPortal &&
 		!(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL))){
 		const auto& scene=backEnd.refdef;
+		// Diagnostics only, with single-threaded renderer in test profile.
+		const cvar_t* cap=ri.Cvar_Get("com_maxfps","240",CVAR_ARCHIVE);
+		QD3D12_P01Sample("p02b7d_fps_cap",double(cap ? cap->integer : -1));
+		QD3D12_P01Sample("p02b7d_build_interval",double(r_dxrBuildInterval ? r_dxrBuildInterval->integer : 2));
+		QD3D12_P01Sample("p02b7d_scene_time_ms",double(scene.time));
+		QD3D12_P01Sample("p02b7d_coplanar_fix",double(r_dwP02CoplanarFix ? r_dwP02CoplanarFix->integer : 0));
 		QD3D12_P01Sample("p02b7b_view_x",double(scene.vieworg[0]));
 		QD3D12_P01Sample("p02b7b_view_y",double(scene.vieworg[1]));
 		QD3D12_P01Sample("p02b7b_view_z",double(scene.vieworg[2]));

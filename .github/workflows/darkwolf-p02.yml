@@ -1,8 +1,8 @@
-name: DarkWolf P02B.7C Coplanar Surface Ownership
+name: DarkWolf P02B.7D Frame Pacing Isolation
 
 on:
   push:
-    branches: [research/p02b-7c-coplanar-surface-ownership]
+    branches: [research/p02b-7d-frame-pacing-isolation]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -84,6 +84,6 @@ jobs:
       - name: Upload test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-7C-Coplanar-Ownership-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-7D-Frame-Pacing-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
