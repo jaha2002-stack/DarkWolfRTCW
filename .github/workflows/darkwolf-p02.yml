@@ -1,8 +1,8 @@
-name: DarkWolf P02B.6E Architecture Readiness
+name: DarkWolf P02B.6E.1 HDR Compute Resolve
 
 on:
   push:
-    branches: [research/p02b-6e-architecture-readiness]
+    branches: [research/p02b-6e1-hdr-compute-resolve]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -84,6 +84,6 @@ jobs:
       - name: Upload test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-6E-Architecture-Readiness-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-6E1-HDR-Compute-Resolve-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error

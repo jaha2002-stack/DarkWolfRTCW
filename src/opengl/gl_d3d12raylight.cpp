@@ -1860,6 +1860,7 @@ struct glRaytracingLightingState_t
 	ComPtr<ID3D12RootSignature> localRootSig;
 
 	ComPtr<ID3D12StateObject> rtStateObject;
+	ComPtr<ID3D12PipelineState> p02ComputeResolvePSO;
 	ComPtr<ID3D12StateObjectProperties> rtStateProps;
 
 	glRaytracingBuffer_t raygenTable;
@@ -3026,6 +3027,63 @@ static ComPtr<IDxcBlob> glRaytracingLightingCompileLibrary(const char* src, size
 	return dxil;
 }
 
+
+static std::string glRaytracingBuildP02ComputeResolveSource(const std::string& source)
+{
+    std::string result;
+    auto appendRange=[&](const char* begin,const char* end)->bool{
+        const auto a=source.find(begin);
+        if(a==std::string::npos)return false;
+        const auto b=source.find(end,a+1);
+        if(b==std::string::npos)return false;
+        result.append(source,a,b-a);
+        return true;
+    };
+    if(!appendRange("cbuffer LightingCB : register(b0)","StructuredBuffer<Light> gLights"))return {};
+    result+="Texture2D<float4> gAlbedoTex : register(t1);\n"
+            "Texture2D<float4> gRawLightingTex : register(t6);\n"
+            "RWTexture2D<float4> gOutputTex : register(u0);\n";
+    if(!appendRange("float3 ApplyOutputPost(float3 color)","bool NeedsResolvePass()") ||
+       !appendRange("float P02EncodeLinear(float x)","float P02DecodeCode(float x)") ||
+       !appendRange("float3 P02HDRToSDR(float3 radiance)","float centerDepth = gDepthTex.Load"))return {};
+    result+="return float4(0,0,0,0);\n}\n"
+            "[numthreads(8,8,1)]\n"
+            "void P02ComputeResolve(uint3 tid : SV_DispatchThreadID) {\n"
+            "  if(tid.x < (uint)gScreenSize.x && tid.y < (uint)gScreenSize.y)\n"
+            "    gOutputTex[tid.xy] = ResolveLabPixel(tid.xy);\n"
+            "}\n";
+    return result;
+}
+
+static bool glRaytracingLightingCreateP02ComputeResolve()
+{
+    auto& lighting=g_glRaytracingLighting;
+    const auto sourceText=glRaytracingBuildP02ComputeResolveSource(glRaytracingBuildLightingHlslSource());
+    if(sourceText.empty()){Com_Printf("P02B6E1_COMPUTE_PSO status=unavailable reason=source_contract\n");return false;}
+    ComPtr<IDxcCompiler3> compiler;
+    HRESULT hr=DxcCreateInstance(CLSID_DxcCompiler,IID_PPV_ARGS(&compiler));
+    if(FAILED(hr)){Com_Printf("P02B6E1_COMPUTE_PSO status=unavailable reason=compiler hr=0x%08X\n",(unsigned)hr);return false;}
+    DxcBuffer source={};source.Ptr=sourceText.data();source.Size=sourceText.size();source.Encoding=DXC_CP_UTF8;
+    const wchar_t* args[]={L"-T",L"cs_6_0",L"-E",L"P02ComputeResolve",L"-O3",L"-all_resources_bound"};
+    ComPtr<IDxcResult> result;
+    hr=compiler->Compile(&source,args,_countof(args),nullptr,IID_PPV_ARGS(&result));
+    if(FAILED(hr)||!result){Com_Printf("P02B6E1_COMPUTE_PSO status=unavailable reason=compile_call hr=0x%08X\n",(unsigned)hr);return false;}
+    HRESULT status=E_FAIL;
+    if(FAILED(result->GetStatus(&status))||FAILED(status)){
+        ComPtr<IDxcBlobUtf8> errors;result->GetOutput(DXC_OUT_ERRORS,IID_PPV_ARGS(&errors),nullptr);
+        Com_Printf("P02B6E1_COMPUTE_PSO status=unavailable reason=compile_status hr=0x%08X errors=%s\n",(unsigned)status,errors?errors->GetStringPointer():"none");return false;
+    }
+    ComPtr<IDxcBlob> blob;
+    if(FAILED(result->GetOutput(DXC_OUT_OBJECT,IID_PPV_ARGS(&blob),nullptr))||!blob){Com_Printf("P02B6E1_COMPUTE_PSO status=unavailable reason=object\n");return false;}
+    D3D12_COMPUTE_PIPELINE_STATE_DESC desc={};
+    desc.pRootSignature=lighting.globalRootSig.Get();
+    desc.CS.pShaderBytecode=blob->GetBufferPointer();desc.CS.BytecodeLength=blob->GetBufferSize();
+    hr=g_glRaytracingCmd.device->CreateComputePipelineState(&desc,IID_PPV_ARGS(&lighting.p02ComputeResolvePSO));
+    if(FAILED(hr)){Com_Printf("P02B6E1_COMPUTE_PSO status=unavailable reason=pso hr=0x%08X\n",(unsigned)hr);return false;}
+    Com_Printf("P02B6E1_COMPUTE_PSO status=ready threads=8x8 shared_hdr_math=1\n");
+    return true;
+}
+
 static int glRaytracingLightingCreateDescriptorHeap(void)
 {
 	D3D12_DESCRIPTOR_HEAP_DESC hd = {};
@@ -3652,6 +3710,9 @@ bool glRaytracingLightingInit(void)
 	if (!glRaytracingLightingCreateShaderTables())
 		return false;
 
+	// Optional path; failure leaves the accepted DXR resolve available.
+	glRaytracingLightingCreateP02ComputeResolve();
+
 	memset(&g_glRaytracingLighting.constants, 0, sizeof(g_glRaytracingLighting.constants));
 	g_glRaytracingLighting.constants.ambientColor[0] = 0.08f;
 	g_glRaytracingLighting.constants.ambientColor[1] = 0.08f;
@@ -4021,6 +4082,15 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 		fabsf(effects.contrast - 1.0f) > 0.001f ||
 		fabsf(effects.outputGamma - 1.0f) > 0.001f;
 
+	const bool useComputeResolve=!diagnostic && independentMode==1 && pass->p02HDRMode==3 && needsResolve &&
+		g_glRaytracingLighting.p02ComputeResolvePSO.Get()!=nullptr;
+	if(!diagnostic && QD3D12_P01Enabled())
+		QD3D12_P01Sample("p02b6e1_compute_resolve",useComputeResolve?1.0:0.0);
+	if(!diagnostic && QD3D12_IsFinalCaptureRequested())
+		Com_Printf("P02B6E1_RESOLVE frame=%llu requested=%u hdr=%u compute=%u reason=%s\n",
+			(unsigned long long)QD3D12_CurrentProfileStamp().frame,pass->p02HDRMode,independentMode,(unsigned)useComputeResolve,
+			useComputeResolve?"compute_active":pass->p02HDRMode!=3?"reference_requested":independentMode!=1?"hdr_gate":"compute_pso_unavailable");
+
 	if (diagnostic && (needsResolve || !effects.dynamicLightsEnabled || !effects.maxLights))
 		return false;
 
@@ -4170,7 +4240,12 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 			2,
 			g_glRaytracingLighting.resolveConstantBuffer.gpuVA);
 		g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.cmdList.Get(), P01_RESOLVE);
-		g_glRaytracingCmd.cmdList->DispatchRays(&rays);
+		if(useComputeResolve){
+			g_glRaytracingCmd.cmdList->SetPipelineState(g_glRaytracingLighting.p02ComputeResolvePSO.Get());
+			g_glRaytracingCmd.cmdList->Dispatch((pass->width+7u)/8u,(pass->height+7u)/8u,1);
+		}else{
+			g_glRaytracingCmd.cmdList->DispatchRays(&rays);
+		}
 		g_glRaytracingCmd.profile.End(g_glRaytracingCmd.cmdList.Get(), P01_RESOLVE);
 
 		uav.UAV.pResource = pass->outputTexture;

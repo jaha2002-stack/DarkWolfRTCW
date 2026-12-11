@@ -11287,7 +11287,7 @@ void APIENTRY glMotionObjectIdui(GLuint objectId)
 }
 
 void APIENTRY glP02BaseSemanticui(GLuint semantic) {g_gl.p02BaseSemantic=(semantic<=4||semantic==7||semantic==8||semantic==10)?semantic:0;}
-void APIENTRY glP02IndependentAlbedoui(GLuint mode) {g_gl.p02IndependentAlbedo=mode<=2?mode:0;}
+void APIENTRY glP02IndependentAlbedoui(GLuint mode) {g_gl.p02IndependentAlbedo=mode<=3?mode:0;}
 
 void APIENTRY glSurfaceRoughnessf(GLfloat roughness)
 {

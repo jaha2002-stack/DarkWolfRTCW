@@ -81,6 +81,28 @@ if (!(Test-Path -LiteralPath $dxilPath)) {
     throw 'DXC returned success but did not create the expected DXIL output.'
 }
 
+
+# Validate the exact source slices used by the optional HDR compute resolve.
+function Get-P02Slice([string]$Begin,[string]$End) {
+    $a = $hlsl.IndexOf($Begin,[StringComparison]::Ordinal)
+    if ($a -lt 0) { throw "Compute resolve missing start: $Begin" }
+    $b = $hlsl.IndexOf($End,$a+1,[StringComparison]::Ordinal)
+    if ($b -lt 0) { throw "Compute resolve missing end: $End" }
+    return $hlsl.Substring($a,$b-$a)
+}
+$compute = (Get-P02Slice 'cbuffer LightingCB : register(b0)' 'StructuredBuffer<Light> gLights') +
+    "Texture2D<float4> gAlbedoTex : register(t1);`nTexture2D<float4> gRawLightingTex : register(t6);`nRWTexture2D<float4> gOutputTex : register(u0);`n" +
+    (Get-P02Slice 'float3 ApplyOutputPost(float3 color)' 'bool NeedsResolvePass()') +
+    (Get-P02Slice 'float P02EncodeLinear(float x)' 'float P02DecodeCode(float x)') +
+    (Get-P02Slice 'float3 P02HDRToSDR(float3 radiance)' 'float centerDepth = gDepthTex.Load') +
+    "return float4(0,0,0,0);`n}`n[numthreads(8,8,1)]`nvoid P02ComputeResolve(uint3 tid : SV_DispatchThreadID) {`n  if(tid.x < (uint)gScreenSize.x && tid.y < (uint)gScreenSize.y)`n    gOutputTex[tid.xy] = ResolveLabPixel(tid.xy);`n}`n"
+$computePath = Join-Path $tempRoot 'darkwolf_p02b6e1_compute.hlsl'
+$computeDxil = Join-Path $tempRoot 'darkwolf_p02b6e1_compute.dxil'
+[IO.File]::WriteAllText($computePath,$compute,[Text.UTF8Encoding]::new($false))
+& $dxcPath -T cs_6_0 -E P02ComputeResolve -O3 -all_resources_bound -Fo $computeDxil $computePath
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $computeDxil)) { throw 'P02B6E1 compute resolve compilation failed' }
+Write-Host "P02B6E1 compute resolve compiled; source SHA256: $((Get-FileHash -LiteralPath $computePath).Hash)"
+
 if ($ManifestPath) {
     [ordered]@{
         target = 'lib_6_3'
