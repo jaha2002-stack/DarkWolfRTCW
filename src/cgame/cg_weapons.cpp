@@ -1818,11 +1818,12 @@ static void CG_CalculateWeaponPosition( vec3_t origin, vec3_t angles ) {
 		scale = cg.xyspeed;
 	}
 
-	// gun angles from bobbing
-
-	angles[ROLL] += scale * cg.bobfracsin * 0.005;
-	angles[YAW] += scale * cg.bobfracsin * 0.01;
-	angles[PITCH] += cg.xyspeed * cg.bobfracsin * 0.005;
+	// Diagnostic only: isolate authored weapon bob.
+	if (cg_dwMotionProbe.integer != 1) {
+		angles[ROLL] += scale * cg.bobfracsin * 0.005;
+		angles[YAW] += scale * cg.bobfracsin * 0.01;
+		angles[PITCH] += cg.xyspeed * cg.bobfracsin * 0.005;
+	}
 
 	// drop the weapon when landing
 	delta = cg.time - cg.landTime;
@@ -1846,7 +1847,7 @@ static void CG_CalculateWeaponPosition( vec3_t origin, vec3_t angles ) {
 	// idle drift
 //----(SA) adjustment for MAX KAUFMAN
 //	scale = cg.xyspeed + 40;
-	scale = 80;
+	scale = cg_dwMotionProbe.integer == 1 ? 0.0f : 80.0f;
 //----(SA)	end
 	fracsin = sin( cg.time * 0.001 );
 	angles[ROLL] += scale * fracsin * 0.01;

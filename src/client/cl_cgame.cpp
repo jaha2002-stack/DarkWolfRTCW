@@ -1318,7 +1318,10 @@ void CL_AdjustTimeDelta( void ) {
 		// had to be extrapolated, nudge our sense of time back a little
 		// the granularity of +1 / -2 is too high for timescale modified frametimes
 		if ( com_timescale->value == 0 || com_timescale->value == 1 ) {
-			if ( cl.extrapolatedSnapshot ) {
+			if ( Cvar_VariableIntegerValue("cl_dwLocalClockProbe") == 1 && com_sv_running->integer && NET_IsLocalAddress(clc.serverAddress) ) {
+				// Test only: hold the current local-server offset; preserve reset/fast-adjust and remote behavior.
+				cl.extrapolatedSnapshot = qfalse;
+			} else if ( cl.extrapolatedSnapshot ) {
 				cl.extrapolatedSnapshot = qfalse;
 				cl.serverTimeDelta -= 2;
 			} else {

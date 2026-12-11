@@ -2012,6 +2012,7 @@ CL_Frame
 */
 #if defined(_WIN64)
 void QD3D12_P01SetReplay(bool replay);
+void QD3D12_P01Sample(const char* metric, double value);
 #endif
 
 void CL_Frame( int msec ) {
@@ -2084,6 +2085,15 @@ void CL_Frame( int msec ) {
 
 	// update the screen
 	SCR_UpdateScreen();
+#if defined(_WIN64)
+	if (cls.state == CA_ACTIVE && !clc.demoplaying) {
+		QD3D12_P01Sample("p02b7e_client_frame_ms",double(cls.frametime));
+		QD3D12_P01Sample("p02b7e_client_time",double(cl.serverTime));
+		QD3D12_P01Sample("p02b7e_clock_delta",double(cl.serverTimeDelta));
+		QD3D12_P01Sample("p02b7e_snapshot_time",double(cl.snap.serverTime));
+		QD3D12_P01Sample("p02b7e_clock_probe_active",double(Cvar_VariableIntegerValue("cl_dwLocalClockProbe")==1 && com_sv_running->integer && NET_IsLocalAddress(clc.serverAddress)));
+	}
+#endif
 
 	// Ridah, don't update if we're doing a quick reload
 //	if (Cvar_VariableIntegerValue("savegame_loading") != 2) {

@@ -606,6 +606,8 @@ static void CG_OffsetFirstPersonView( void ) {
 	angles[PITCH] += ratio * cg.fall_value;
 #endif
 
+	// Diagnostic only: isolate authored bob/velocity tilt, not physical movement.
+	if (cg_dwMotionProbe.integer != 1) {
 	// add angles based on velocity
 	VectorCopy( cg.predictedPlayerState.velocity, predictedVelocity );
 
@@ -633,6 +635,7 @@ static void CG_OffsetFirstPersonView( void ) {
 		delta = -delta;
 	}
 	angles[ROLL] += delta;
+	}
 
 //===================================
 
@@ -650,7 +653,7 @@ static void CG_OffsetFirstPersonView( void ) {
 	}
 
 	// add bob height
-	bob = cg.bobfracsin * cg.xyspeed * cg_bobup.value;
+	bob = cg_dwMotionProbe.integer == 1 ? 0.0f : cg.bobfracsin * cg.xyspeed * cg_bobup.value;
 	if ( bob > 6 ) {
 		bob = 6;
 	}

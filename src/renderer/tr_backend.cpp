@@ -1612,6 +1612,34 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	if(QD3D12_P01Enabled() && !backEnd.viewParms.isPortal &&
 		!(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL))){
 		const auto& scene=backEnd.refdef;
+		const cvar_t* motionProbe=ri.Cvar_Get("cg_dwMotionProbe","0",0);
+		QD3D12_P01Sample("p02b7e_motion_probe",double(motionProbe ? motionProbe->integer : -1));
+		QD3D12_P01Sample("p02b7e_dxr",double(r_dxr ? r_dxr->integer : 0));
+		QD3D12_P01Sample("p02b7e_aa",double(r_dxrNativeEdgeAA ? r_dxrNativeEdgeAA->integer : 0));
+		QD3D12_P01Sample("p02b7e_scene_time",double(scene.time));
+		QD3D12_P01Sample("p02b7e_view_ux",double(scene.viewaxis[2][0]));
+		QD3D12_P01Sample("p02b7e_view_uy",double(scene.viewaxis[2][1]));
+		QD3D12_P01Sample("p02b7e_view_uz",double(scene.viewaxis[2][2]));
+		QD3D12_P01Sample("p02b7e_fov_x",double(scene.fov_x));
+		QD3D12_P01Sample("p02b7e_zfar",double(backEnd.viewParms.zFar));
+		// First submitted first-person model; camera-relative transform avoids
+		// mistaking ordinary player translation/rotation for weapon motion.
+		for(int i=0;i<scene.num_entities;++i){
+			const auto& ent=scene.entities[i].e;
+			if(!(ent.renderfx & RF_FIRST_PERSON) || !(ent.renderfx & RF_DEPTHHACK) || !ent.hModel)continue;
+			vec3_t rel;VectorSubtract(ent.origin,scene.vieworg,rel);
+			QD3D12_P01Sample("p02b7e_weapon_model",double(ent.hModel));
+			QD3D12_P01Sample("p02b7e_weapon_local_x",double(DotProduct(rel,scene.viewaxis[0])));
+			QD3D12_P01Sample("p02b7e_weapon_local_y",double(DotProduct(rel,scene.viewaxis[1])));
+			QD3D12_P01Sample("p02b7e_weapon_local_z",double(DotProduct(rel,scene.viewaxis[2])));
+			QD3D12_P01Sample("p02b7e_weapon_forward_y",double(DotProduct(ent.axis[0],scene.viewaxis[1])));
+			QD3D12_P01Sample("p02b7e_weapon_forward_z",double(DotProduct(ent.axis[0],scene.viewaxis[2])));
+			QD3D12_P01Sample("p02b7e_weapon_up_y",double(DotProduct(ent.axis[2],scene.viewaxis[1])));
+			QD3D12_P01Sample("p02b7e_weapon_frame",double(ent.frame));
+			QD3D12_P01Sample("p02b7e_weapon_oldframe",double(ent.oldframe));
+			QD3D12_P01Sample("p02b7e_weapon_backlerp",double(ent.backlerp));
+			break;
+		}
 		QD3D12_P01Sample("p02b7b_view_x",double(scene.vieworg[0]));
 		QD3D12_P01Sample("p02b7b_view_y",double(scene.vieworg[1]));
 		QD3D12_P01Sample("p02b7b_view_z",double(scene.vieworg[2]));

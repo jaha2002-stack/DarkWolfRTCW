@@ -1621,6 +1621,7 @@ extern vmCvar_t cg_centertime;
 extern vmCvar_t cg_runpitch;
 extern vmCvar_t cg_runroll;
 extern vmCvar_t cg_bobup;
+extern vmCvar_t cg_dwMotionProbe;
 extern vmCvar_t cg_bobpitch;
 extern vmCvar_t cg_bobroll;
 extern vmCvar_t cg_swingSpeed;

@@ -9,12 +9,12 @@ $root = $PSScriptRoot
 $output = Join-Path $root 'p02-results'
 $exe = if (Test-Path -LiteralPath (Join-Path $root 'WolfSP_d.exe')) { 'WolfSP_d.exe' } else { 'WolfSP.exe' }
 $validation = $exe -eq 'WolfSP_d.exe'
-Write-Host 'P02B.7C: F1 original geometry; F2 matched coplanar backface suppression (default). F3 automatic A/B/A; wait until P02B7C_COMPARE_DONE.'
-Write-Host 'Escape1 bed: compare F1 and F2 while moving slowly beneath and above the bed. Check no holes, no loss of grid and no pattern interference.'
-Write-Host 'F4 toggles DXR independently; F12 native-resolution capture. Restore DXR and F2 after testing.'
+Write-Host 'P02B.7E: F1 reference; F2 local clock only; F3 diagnostic bob/idle off; F4 raster; F5 AA off. Accepted 7C always ON.'
+Write-Host 'F6 Forest, F7 Escape1. For each mode stand still 5s and walk/turn 5s. Compare world and weapon independently. F5 optional if F1-F4 unchanged.'
+Write-Host 'F12 optional capture; return F1 before quit. F3-F5 are diagnostic, not production visual changes.'
 try {
     & (Join-Path $root 'collect-test-windows.ps1') -GameRoot $root -Executable $exe `
-        -Profile p02-stability.cfg -Label P02B-7C-CoplanarOwnership -OutputRoot $output -Telemetry -PersistResolution -HangDiagnostics -Dred -GpuValidation:$validation -TimeoutSeconds 3600
+        -Profile p02-stability.cfg -Label P02B-7E-CameraClockMotion -OutputRoot $output -Telemetry -PersistResolution -HangDiagnostics -Dred -GpuValidation:$validation -TimeoutSeconds 3600
 }
 catch {
     Write-Warning $_.Exception.Message

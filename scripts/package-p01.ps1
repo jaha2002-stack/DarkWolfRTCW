@@ -88,6 +88,11 @@ try {
     $sourceFiles += @(
         'src/botlib/be_aas_route.cpp',
         'src/client/cl_main.cpp',
+        'src/client/cl_cgame.cpp',
+        'src/cgame/cg_main.cpp',
+        'src/cgame/cg_local.h',
+        'src/cgame/cg_view.cpp',
+        'src/cgame/cg_weapons.cpp',
         'src/opengl/gl_d3d12profile.h',
         'src/opengl/gl_d3d12raylight.cpp',
         'src/opengl/gl_d3d12shim.cpp',
