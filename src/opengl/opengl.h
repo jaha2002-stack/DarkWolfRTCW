@@ -1541,6 +1541,7 @@ enum GeometryFlag_t
 };
 
 void APIENTRY glGeometryFlagf(GLfloat flag);
+void QD3D12_PreloadTexture(GLuint texture);
 void APIENTRY glTextureAnisotropyui(GLuint level);
 void APIENTRY glTextureSamplingModeui(GLuint mode, GLboolean audit);
 void APIENTRY glTextureLODModeui(GLuint mode);

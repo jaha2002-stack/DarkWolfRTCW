@@ -27,6 +27,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "tr_local.h"
+#include "dw_p02_visual_defect_contract.h"
 #include "../opengl/gl_d3d12profile.h"
 
 backEndData_t   *backEndData[SMP_FRAMES];
@@ -1203,7 +1204,7 @@ static int RB_DXRClassifySpecular(shader_t *shader)
     return material;
 }
 
-void RB_UpdateDrawSurfFlags(drawSurf_t* surf, shader_t *shader)
+void RB_UpdateDrawSurfFlags(drawSurf_t* surf, shader_t *shader, bool firstPersonViewModel)
 {
 	GeometryFlag_t flag = surf->geoFlag;
 	if (shader->stages[0] && shader->stages[0]->bundle[0].light > 0)
@@ -1214,7 +1215,7 @@ void RB_UpdateDrawSurfFlags(drawSurf_t* surf, shader_t *shader)
 	const int geometryBits = int(flag);
 	const bool materialAware = r_dxrMaterialSpecular && r_dxrMaterialSpecular->integer != 0;
 	const int material = materialAware && flag != GEOMETRY_FLAG_UNLIT ? RB_DXRClassifySpecular(shader) : 0;
-	glGeometryFlagf(float(geometryBits + 4 * material));
+	glGeometryFlagf(float(DW_VisualDefects::pack(unsigned(geometryBits),unsigned(material),firstPersonViewModel)));
 }
 
 void QD3D12_P01Fallback(const char* reason);
@@ -1575,6 +1576,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	drawSurf_t      *drawSurf;
 	int oldSort;
 	int oldGeoFlag = -1;
+	bool oldFirstPersonViewModel = false;
 	const bool materialAware = r_dxrMaterialSpecular && r_dxrMaterialSpecular->integer != 0;
 	float originalTime;
 	int oldNumVerts, oldNumIndex;
@@ -1688,6 +1690,9 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		oldSort = drawSurf->sort;
 // GR - also extract tesselation flag
 		R_DecomposeSort( drawSurf->sort, &entityNum, &shader, &fogNum, &dlighted, &atiTess );
+		const bool firstPersonViewModel = entityNum != ENTITYNUM_WORLD &&
+			(backEnd.refdef.entities[entityNum].e.renderfx & (RF_FIRST_PERSON | RF_DEPTHHACK)) ==
+			(RF_FIRST_PERSON | RF_DEPTHHACK);
 
 		//
 		// change the tess parameters if needed
@@ -1695,6 +1700,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		// entities merged into a single batch, like smoke and blood puff sprites
 		if ( shader != oldShader || fogNum != oldFogNum || dlighted != oldDlighted
 			 || (materialAware && int(drawSurf->geoFlag) != oldGeoFlag)
+			 || (firstPersonViewModel != oldFirstPersonViewModel)
 // GR - force draw on tessellation flag change
 			 || ( atiTess != oldAtiTess )
 			 || ( entityNum != oldEntityNum && !shader->entityMergable ) ) {
@@ -1715,8 +1721,9 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 				RB_EndSurface();
 			}
 			RB_BeginSurface( shader, fogNum );
-			RB_UpdateDrawSurfFlags(drawSurf, shader);
+			RB_UpdateDrawSurfFlags(drawSurf, shader, firstPersonViewModel);
 			oldGeoFlag = int(drawSurf->geoFlag);
+			oldFirstPersonViewModel = firstPersonViewModel;
 
 			oldShader = shader;
 			oldFogNum = fogNum;

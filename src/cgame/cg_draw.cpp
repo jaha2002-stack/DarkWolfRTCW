@@ -2189,8 +2189,6 @@ static void CG_DrawCrosshair( void ) {
 	vec4_t hcolor = {1, 1, 1, 0};
 	qboolean friendInSights = qfalse;
 
-	return;
-
 	if ( cg.renderingThirdPerson ) {
 		return;
 	}

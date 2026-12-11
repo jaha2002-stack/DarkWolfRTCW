@@ -1512,7 +1512,9 @@ Touch all images to make sure they are resident
 void RE_EndRegistration( void ) {
 	R_SyncRenderThread();
 	if ( !Sys_LowPhysicalMemory() ) {
-		RB_ShowImages();
+		// Preload resources without emitting the legacy texture-debug overlay.
+		for (int i = 0; i < tr.numImages; ++i)
+			QD3D12_PreloadTexture(tr.images[i]->texnum);
 	}
 }
 

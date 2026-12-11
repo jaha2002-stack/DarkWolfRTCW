@@ -1,8 +1,8 @@
-name: DarkWolf P02B Native Clean Production
+name: DarkWolf P02B.8A Visual Defect Closure
 
 on:
   push:
-    branches: [production/p02b-native-clean-production]
+    branches: [research/p02b-8a-visual-defect-closure]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -148,6 +148,10 @@ jobs:
             $tag=if ($file.EndsWith('shim.cpp')) {'HLSL'} else {'DXRHLSL'}
             $old = (git show ('09c6440ca9d1ade9109be12fe3f31f7f74ab3834:' + $file)) -join [char]10
             if ($LASTEXITCODE -ne 0) { throw 'Cannot load accepted shader source' }
+            if ($tag -eq 'DXRHLSL') {
+              $old=$old.Replace('    uint materialClass = packedFlags >> 2u;',('    uint materialClass = (packedFlags >> 2u) & 15u;' + [char]10 + '    bool firstPersonViewModel = (packedFlags & 64u) != 0u;'))
+              $old=$old.Replace(('                if (!classifiedMetal)' + [char]10 + '                    continue;'),('                // The camera fill is an ambient surrogate, not a physical flashlight.' + [char]10 + '                // Preserve only the existing first-person metallic weapon response.' + [char]10 + '                if (!classifiedMetal || !firstPersonViewModel)' + [char]10 + '                    continue;'))
+            }
             $now=Get-Content $file -Raw
             $pattern='(?s)R"'+$tag+'\((.*?)\)'+$tag+'"'
             $oldParts=[regex]::Matches(($old -replace '\r\n',[string][char]10),$pattern)
@@ -155,16 +159,31 @@ jobs:
             if (!$oldParts.Count -or $oldParts.Count -ne $newParts.Count) { throw 'Shader part count changed' }
             for($i=0;$i -lt $oldParts.Count;$i++){if($oldParts[$i].Groups[1].Value -cne $newParts[$i].Groups[1].Value){throw "Accepted shader changed: $file"}}
           }
-          Write-Host 'Native profile parity and accepted shader invariance PASS'
+          Write-Host 'Native profile parity and exact scoped shader changes PASS'
+      - name: Verify scoped visual defect repairs
+        shell: pwsh
+        run: |
+          $cg = Get-Content src/cgame/cg_draw.cpp -Raw
+          $init = Get-Content src/renderer/tr_init.cpp -Raw
+          $be = Get-Content src/renderer/tr_backend.cpp -Raw
+          $shim = Get-Content src/opengl/gl_d3d12shim.cpp -Raw
+          $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
+          if ($cg -match 'friendInSights = qfalse;\s*return;\s*if \( cg.renderingThirdPerson') { throw 'Unconditional crosshair return remains' }
+          if (!$cg.Contains('CG_DrawWeapReticle();') -or !$cg.Contains('if ( !cg_drawCrosshair.integer )')) { throw 'Original reticle or user option lost' }
+          if (!$init.Contains('QD3D12_PreloadTexture(tr.images[i]->texnum);') -or $init.Contains('RB_ShowImages();')) { throw 'Registration still draws texture atlas' }
+          if (!$be.Contains('firstPersonViewModel != oldFirstPersonViewModel') -or !$be.Contains('DW_VisualDefects::pack(unsigned(geometryBits),unsigned(material),firstPersonViewModel)') -or !$ray.Contains('if (!classifiedMetal || !firstPersonViewModel)')) { throw 'Camera specular provenance missing' }
+          if (!$shim.Contains('void QD3D12_PreloadTexture(GLuint texture)')) { throw 'Missing residency-only preload' }
+          $diff = git diff --name-only d86799bb562f94c62f3c1583202bd5848e2bf9d2 HEAD -- src/qcommon/common.cpp src/qcommon/dw_p02_native_profile.h src/game/g_active.cpp src/cgame/cg_view.cpp src/renderer/tr_main.cpp src/renderer/tr_world.cpp src/renderer/tr_bsp.cpp src/opengl/dw_p02_fog_contract.h
+          if ($LASTEXITCODE -ne 0 -or $diff) { throw 'Accepted startup, fog, physics or world geometry modified' }
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload native clean production package
+      - name: Upload P02B.8A test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-Native-Clean-Production-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-8A-Visual-Defect-Closure-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error

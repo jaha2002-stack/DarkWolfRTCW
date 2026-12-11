@@ -103,6 +103,8 @@ try {
         'src/renderer/tr_backend.cpp',
         'src/renderer/tr_bsp.cpp',
         'src/renderer/tr_init.cpp',
+        'src/renderer/dw_p02_visual_defect_contract.h',
+        'src/cgame/cg_draw.cpp',
         'src/renderer/tr_local.h'
     )
     if ($Stage -eq 'P02') {

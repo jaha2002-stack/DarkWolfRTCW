@@ -2620,7 +2620,8 @@ void RayGen()
     uint fogQ = (packedFlags >> 8u) & 255u;
     packedFlags &= 255u;
     uint geoFlag = packedFlags & 3u;
-    uint materialClass = packedFlags >> 2u;
+    uint materialClass = (packedFlags >> 2u) & 15u;
+    bool firstPersonViewModel = (packedFlags & 64u) != 0u;
     bool fixedFog = fogQ!=0u && gIndependentAlbedo!=0 && gDebugMode==0 && gDebugEffect==0;
     float fogT = 1.0-float(fogQ)/255.0;
     // Fully opaque atmospheric pixels already have their map-authored raster
@@ -2756,7 +2757,9 @@ R"DXRHLSL(    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
                 // 0.4 * 8 reproduces the previously tested ambient level 3.2;
                 // local map diffuse is separately strengthened in F2/F3.
                 ambientFill += light.color * (intensity * 0.40);
-                if (!classifiedMetal)
+                // The camera fill is an ambient surrogate, not a physical flashlight.
+                // Preserve only the existing first-person metallic weapon response.
+                if (!classifiedMetal || !firstPersonViewModel)
                     continue;
             }
             float radius = max(light.radius * max(gDynamicLightRadiusScale, 0.01), 0.01);

@@ -7571,6 +7571,21 @@ void APIENTRY glHint(GLenum target, GLenum mode)
 		g_gl.fogHint = mode;
 }
 
+// Resource residency at map registration must not paint the visible framebuffer.
+void QD3D12_PreloadTexture(GLuint texture)
+{
+    if (!g_currentWindow || !g_gl.device || !g_gl.queue || !g_gl.cmdList || texture == 0)
+        return;
+    const auto it = g_gl.textures.find(texture);
+    if (it == g_gl.textures.end()) return;
+    auto& tex = it->second;
+    if (tex.gpuValid || tex.width <= 0 || tex.height <= 0) return;
+    QD3D12_EnsureFrameOpen();
+    QD3D12_RetireP02Linear(tex);
+    EnsureTextureResource(tex);
+    UploadTexture(tex);
+}
+
 void APIENTRY glFinish(void)
 {
 	if (!g_gl.device || !g_gl.queue || !g_gl.cmdList)

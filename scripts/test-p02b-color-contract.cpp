@@ -1,10 +1,22 @@
 #include "../src/renderer/dw_p02_coplanar_contract.h"
 #include "../src/opengl/dw_p02b_color_contract.h"
 #include "../src/opengl/dw_p02_fog_contract.h"
+#include "../src/renderer/dw_p02_visual_defect_contract.h"
 #include <cstdlib>
 #include <cstdio>
 static void ck(bool x,const char* msg){if(!x){std::fprintf(stderr,"FAIL %s\n",msg);std::exit(1);}}
 int main(){
+ {
+ using namespace DW_VisualDefects;
+ for(unsigned g=0;g<4;++g)for(unsigned m=0;m<14;++m)for(unsigned f=0;f<256;++f)for(unsigned v=0;v<2;++v){
+   const unsigned p=DW_Fog::pack(pack(g,m,v!=0),1.0f-float(f)/255.0f);
+   ck((p&3u)==g && material(p)==m && viewModel(p)==(v!=0) && (p>>8u)==f,"viewmodel, material, geometry and fog independent");
+ }
+ ck(cameraSpecular(true,true),"retain metallic viewmodel specular");
+ ck(!cameraSpecular(true,false),"no fake camera-light highlight on world metal");
+ ck(!cameraSpecular(false,true)&&!cameraSpecular(false,false),"nonmetal accepted camera rejection");
+ }
+
  {
  DW_Fog::State f; f.enabled=true;f.start=100;f.end=1000;
  ck(DW_Fog::useFinalComposition(true,true,true),"world linear clear fog uses final HDR");
