@@ -2500,7 +2500,11 @@ float4 ResolveLabPixel(uint2 pixel)
     if(gIndependentAlbedo!=0){
         // Raw FP16 alpha identifies genuinely scene-linear pixels. Fallback
         // pixels are reversible display-code proxies, excluded from HDR tone map.
-        float3 sdr=centerSample.a==1.0?P02HDRToSDR(centerSample.rgb):ApplyOutputPost(P02EncodeLinearRGB(centerSample.rgb));
+        float3 sdr=centerSample.a>=1.0?P02HDRToSDR(centerSample.rgb):ApplyOutputPost(P02EncodeLinearRGB(centerSample.rgb));
+        if(centerSample.a==2.0){
+            float4 atmosphere=gAtmosphereTex.Load(int3(pixel,0));
+            sdr=saturate(sdr*atmosphere.a+atmosphere.rgb);
+        }
         return float4(sdr,gAlbedoTex.Load(int3(pixel,0)).a);
     }
     float centerDepth = gDepthTex.Load(int3(pixel, 0));
@@ -2613,8 +2617,18 @@ void RayGen()
     float3 N = normalize(gNormalTex.Load(int3(pixel, 0)).xyz);
     float3 V = normalize(gCameraPos.xyz - worldPos);
     uint packedFlags = (uint)max(0.0, floor(positionSample.w + 0.5));
+    uint fogQ = (packedFlags >> 8u) & 255u;
+    packedFlags &= 255u;
     uint geoFlag = packedFlags & 3u;
     uint materialClass = packedFlags >> 2u;
+    bool fixedFog = fogQ!=0u && gIndependentAlbedo!=0 && gDebugMode==0 && gDebugEffect==0;
+    float fogT = 1.0-float(fogQ)/255.0;
+    // Fully opaque atmospheric pixels already have their map-authored raster
+    // color. The DXR light response must converge to the same clear color.
+    if(fixedFog && fogQ==255u){
+        gOutputTex[pixel]=float4(P02DecodeRGB(baseAlbedo),0.0);
+        return;
+    }
     // V2.7: display the actual packed material, not a guessed texture color.
     if (gDebugMode == 5)
     {
@@ -2674,7 +2688,7 @@ R"DXRHLSL(    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
             float4 atmosphere=gAtmosphereTex.Load(int3(pixel,0));
             // Exactly the accepted order: material look, then accumulated
             // pre-DXR source-alpha overlays, then the calibrated light response.
-            calibratedBase=saturate(P02AcceptedLook(bake.rgb)*atmosphere.a+atmosphere.rgb);
+            calibratedBase=fixedFog?P02AcceptedLook(bake.rgb):saturate(P02AcceptedLook(bake.rgb)*atmosphere.a+atmosphere.rgb);
         }
     }
     float cavity = ComputeCavity(pixel, worldPos, N);
@@ -2892,7 +2906,7 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
                 specularAccum,cavityFactor,mapVisibility,gLegacyBlend);
             // GI/reflection/sun/sky are gated until their own overlap contract.
             if(all(isfinite(radiance))){
-                gOutputTex[pixel]=float4(clamp(radiance,0.0,65504.0),1.0);
+                gOutputTex[pixel]=float4(clamp(radiance,0.0,65504.0),fixedFog?2.0:1.0);
                 return;
             }
             // A nonfinite candidate must never pollute the linear target.
@@ -2938,6 +2952,10 @@ R"DXRHLSL(            finalColor = (ao * skyVisibility).xxx;
                                 (pointLightBlockers & 1u) != 0u);
     }
 
+    // Unsupported material/overlay composition has no trusted unfogged base.
+    // Keep its original raster fog and attenuate only the DXR residual.
+    if(fixedFog && geoFlag!=GEOMETRY_FLAG_UNLIT)
+        finalColor=lerp(baseAlbedo,finalColor,fogT);
     if (!NeedsResolvePass())
         finalColor = ApplyOutputPost(finalColor);
     gOutputTex[pixel] = gIndependentAlbedo!=0?float4(min(P02DecodeRGB(finalColor),65504.0),0.0):float4(finalColor, albedoSample.a);
@@ -3042,6 +3060,7 @@ static std::string glRaytracingBuildP02ComputeResolveSource(const std::string& s
     if(!appendRange("cbuffer LightingCB : register(b0)","StructuredBuffer<Light> gLights"))return {};
     result+="Texture2D<float4> gAlbedoTex : register(t1);\n"
             "Texture2D<float4> gRawLightingTex : register(t6);\n"
+            "Texture2D<float4> gAtmosphereTex : register(t10);\n"
             "RWTexture2D<float4> gOutputTex : register(u0);\n";
     if(!appendRange("float3 ApplyOutputPost(float3 color)","bool NeedsResolvePass()") ||
        !appendRange("float P02EncodeLinear(float x)","float P02DecodeCode(float x)") ||
@@ -4342,12 +4361,13 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
         auto* res=g_glRaytracingLighting.hdrReadback.resource.Get();void* ptr=nullptr;
         const D3D12_RANGE read={0,(SIZE_T)hdrBytes};
         if(SUCCEEDED(res->Map(0,&read,&ptr))){
-            UINT64 linear=0,fallback=0,overOne=0,invalid=0;float peak=0.0f;double sumLuma=0,sumChroma=0;
+            UINT64 linear=0,fallback=0,overOne=0,invalid=0,fogLinear=0;float peak=0.0f;double sumLuma=0,sumChroma=0;
             for(UINT y=0;y<pass->height;++y)for(UINT x=0;x<pass->width;++x){
                 const auto* q=(const uint16_t*)((const uint8_t*)ptr+hdrFp.Offset+size_t(y)*hdrFp.Footprint.RowPitch+8*x);
                 const float flag=DW_P02Half(q[3]);
                 if(flag==0.0f){++fallback;continue;}
-                if(flag!=1.0f){++invalid;continue;}
+                if(flag!=1.0f && flag!=2.0f){++invalid;continue;}
+                if(flag==2.0f)++fogLinear;
                 ++linear;float pixelPeak=0;bool valid=true;
                 for(unsigned k=0;k<3;++k){const float value=DW_P02Half(q[k]);if(!std::isfinite(value)||value<0.0f)valid=false;else pixelPeak=(std::max)(pixelPeak,value);}
                 if(!valid)++invalid;else {if(pixelPeak>1.0f)++overOne;peak=(std::max)(peak,pixelPeak);
@@ -4356,6 +4376,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
                     sumChroma+=pixelPeak-(std::min)(rr,(std::min)(gg,bb));}
             }
             const D3D12_RANGE noWrites={};res->Unmap(0,&noWrites);
+            Com_Printf("P02B7G2_HDR_FOG frame=%llu pixels=%llu\n",(unsigned long long)QD3D12_CurrentProfileStamp().frame,(unsigned long long)fogLinear);
             Com_Printf("P02B6D2_HDR frame=%llu pixels=%llu linear=%llu fallback=%llu overOne=%llu invalid=%llu peak=%g meanLuma=%g meanChroma=%g outputMode=%u status=%s\n",
                 QD3D12_CurrentProfileStamp().frame,(unsigned long long)((UINT64)pass->width*pass->height),(unsigned long long)linear,(unsigned long long)fallback,(unsigned long long)overOne,(unsigned long long)invalid,peak,linear?sumLuma/linear:0.0,linear?sumChroma/linear:0.0,independentMode,invalid?"fail":"sampled");
         }else Com_Printf("P02B6D_HDR status=map_failed\n");

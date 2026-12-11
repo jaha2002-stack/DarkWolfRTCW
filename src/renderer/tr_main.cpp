@@ -232,6 +232,7 @@ void R_SetFog( int fogvar, int var1, int var2, float r, float g, float b, float 
 		}
 		glfogsettings[fogvar].hint          = GL_DONT_CARE;
 		glfogsettings[fogvar].registered    = qtrue;
+		ri.Printf(PRINT_ALL,"P02B7G2_FOG_DEF type=%d near=%d far=%d density=%g rgb=%g,%g,%g mode=%d\n",fogvar,var1,var2,density,r,g,b,glfogsettings[fogvar].mode);
 
 		return;
 	}
@@ -721,11 +722,12 @@ void R_SetFrameFog( void ) {
 
 	// shorten the far clip if the fog opaque distance is closer than the procedural farcip dist
 
-	if ( glfogsettings[FOG_CURRENT].mode == GL_LINEAR ) {
+	if ( r_wolffog->integer && glfogNum > FOG_NONE && glfogsettings[FOG_CURRENT].registered &&
+		glfogsettings[FOG_CURRENT].mode == GL_LINEAR && glfogsettings[FOG_CURRENT].end > r_znear->value ) {
 		if ( glfogsettings[FOG_CURRENT].end < tr.viewParms.zFar ) {
 			tr.viewParms.zFar = glfogsettings[FOG_CURRENT].end;
 		}
-		if ( backEnd.refdef.rdflags & RDF_SNOOPERVIEW ) {
+		if ( tr.refdef.rdflags & RDF_SNOOPERVIEW ) {
 			tr.viewParms.zFar += 1000;  // zfar out slightly further for snooper.  this works fine with our maps, but could be 'funky' with later maps
 
 		}

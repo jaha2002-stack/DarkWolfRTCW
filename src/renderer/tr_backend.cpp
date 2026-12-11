@@ -1612,6 +1612,11 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	if(QD3D12_P01Enabled() && !backEnd.viewParms.isPortal &&
 		!(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL))){
 		const auto& scene=backEnd.refdef;
+		const auto& fog=glfogsettings[FOG_CURRENT];
+		QD3D12_P01Sample("p02b7g2_zfar",double(backEnd.viewParms.zFar));
+		QD3D12_P01Sample("p02b7g2_drawsurfs",double(numDrawSurfs));
+		QD3D12_P01Sample("p02b7g2_fog_active",double(r_wolffog->integer && glfogNum>FOG_NONE && fog.registered));
+		QD3D12_P01Sample("p02b7g2_fog_end",double(fog.end));
 		QD3D12_P01Sample("p02b7b_view_x",double(scene.vieworg[0]));
 		QD3D12_P01Sample("p02b7b_view_y",double(scene.vieworg[1]));
 		QD3D12_P01Sample("p02b7b_view_z",double(scene.vieworg[2]));
@@ -1626,6 +1631,13 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			(unsigned long long)QD3D12_CurrentProfileStamp().frame,scene.time,scene.vieworg[0],scene.vieworg[1],scene.vieworg[2],
 			scene.viewaxis[0][0],scene.viewaxis[0][1],scene.viewaxis[0][2],scene.viewaxis[2][0],scene.viewaxis[2][1],scene.viewaxis[2][2],
 			scene.fov_x,scene.fov_y,backEnd.viewParms.zFar,proj.m[8],proj.m[9],proj.m[10],proj.m[14]);
+	}
+	if(QD3D12_IsFinalCaptureRequested() && !backEnd.viewParms.isPortal){
+		const auto& fog=glfogsettings[FOG_CURRENT];
+		ri.Printf(PRINT_ALL,"P02B7G2_VIEW frame=%llu mode=%d registered=%d near=%g far=%g density=%g rgb=%g,%g,%g zfar=%g portalSky=%d drawsky=%d clear=%d draws=%d\n",
+			(unsigned long long)QD3D12_CurrentProfileStamp().frame,int(fog.mode),int(fog.registered),
+			fog.start,fog.end,fog.density,fog.color[0],fog.color[1],fog.color[2],backEnd.viewParms.zFar,
+			int(skyboxportal),int(fog.drawsky),int(fog.clearscreen),numDrawSurfs);
 	}
 	// save original time for entity shader offsets
 	originalTime = backEnd.refdef.floatTime;

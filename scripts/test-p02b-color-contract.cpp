@@ -12,6 +12,15 @@ int main(){
  ck(DW_Fog::eyeDepth(f,200,9,7)==100,"eye depth uses modelview row");
  ck(DW_Fog::eyeDepth(f,650,9,7)==550,"eye depth independent of lateral coordinates");
  ck(DW_Fog::factor(f,100)==1 && DW_Fog::factor(f,550)==0.5f && DW_Fog::factor(f,1000)==0,"linear map fog endpoints and midpoint");
+ ck(DW_Fog::factor(f,-550)==0.5f,"signed eye depth after interpolation");
+ for(unsigned flags=0;flags<64;++flags)for(unsigned i=0;i<256;++i){
+   const float t=1.0f-float(i)/255.0f;
+   const unsigned p=DW_Fog::pack(flags,t);
+   ck((p&255u)==flags && (p>>8)==i,"fog metadata preserves material flags");
+   const float out=DW_Fog::compose(0.8f,0.3f,t);
+   ck(out>=0.29999f && out<=0.80001f,"fog composition bounded");
+ }
+ ck(DW_Fog::compose(0.95f,0.25f,0)==0.25f && DW_Fog::compose(0.95f,0.25f,1)==0.95f,"fog boundary matches authored clear color");
  auto next=f;next.end=2000;ck(!DW_Fog::equal(f,next),"different fog range cannot merge");
  next=f;next.color[0]=0.5f;ck(!DW_Fog::equal(f,next),"different fog color cannot merge");
  next=f;next.eyeZ[3]+=1;ck(!DW_Fog::equal(f,next),"different eye row cannot merge");

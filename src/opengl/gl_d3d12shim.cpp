@@ -1802,6 +1802,7 @@ float ComputeFogFactor(float fogCoord)
         return 1.0;
 
     float f = 1.0;
+    fogCoord = abs(fogCoord);
 
     if (gFogMode < 0.5)
     {
@@ -1942,7 +1943,7 @@ float4 BuildTexturedColor(VSOut i, out float4 sourceColor, out float4 bakedRadia
             // the original product in code units, then linearize the whole
             // response once in DXR. The material still comes from the
             // independent, linearly filtered companion, not sceneColor.
-            if(sourceColor.a==1.0 && gTexEnvMode0<1.5 && ComputeFogFactor(i.fogCoord)>=0.999){
+            if(sourceColor.a==1.0 && gTexEnvMode0<1.5){
                 float3 code=P02BakeEncodeRGB(sourceColor.rgb);
                 if(gTexEnvMode0<0.5)code*=primary.rgb;
                 bakedRadiance=float4(code,gMotionPad.w>=7.5?2.0:1.0);
@@ -2017,7 +2018,7 @@ VSOut VSMain(VSIn i)
     o.currClip = currClip;
     o.prevClip = prevClip;
     // GL fragment-depth fog uses eye-space distance, never projected depth.
-    o.fogCoord = abs(dot(gFogEyeZ, float4(i.pos, 1.0)));
+    o.fogCoord = dot(gFogEyeZ, float4(i.pos, 1.0));
     o.uv0 = i.uv0;
     o.uv1 = i.uv1;
     o.col = i.col;
@@ -2032,17 +2033,24 @@ VSOut VSMain(VSIn i)
 // verified pre-DXR alpha blend emit exactly the original shader color and
 // alpha; the independent blend unit accumulates C and T. Native draws
 // retain their original color-only shaders.
-float4 P02AtmosOutput(float4 legacyColor){
-    return (gMotionPad.w>=9.5 && gMotionPad.w<11.5)
-        ? saturate(legacyColor) : float4(0.0,0.0,0.0,1.0);
+float4 P02AtmosOutput(float4 legacyColor,float fogCoord){
+    if(gMotionPad.w>=9.5 && gMotionPad.w<11.5)
+        return saturate(legacyColor);
+    float t=ComputeFogFactor(fogCoord);
+    return float4(saturate(gFogColor.rgb)*(1.0-t),t);
+}
+// FP32 position.w: preserve all existing low eight geometry/material bits.
+// Upper byte is quantized fixed-function fog opacity (0 means unchanged).
+float P02FogGeometry(VSOut i){
+    return i.attr.x+256.0*floor((1.0-ComputeFogFactor(i.fogCoord))*255.0+0.5);
 }
 PSOut PSMain(VSOut i)
 {
     PSOut o;
     o.color = BuildTexturedColor(i,o.sourceColor,o.bakedRadiance);
-    o.atmosphere=P02AtmosOutput(o.color);
+    o.atmosphere=P02AtmosOutput(o.color,i.fogCoord);
     o.normal = float4(i.normal, i.attr.y);
-    o.position = float4(i.worldPos, i.attr.x);
+    o.position = float4(i.worldPos, P02FogGeometry(i));
     o.velocity = BuildVelocity(i);
     return o;
 }
@@ -2051,10 +2059,10 @@ PSOut PSMainAlphaTest(VSOut i)
 {
     PSOut o;
     o.color = BuildTexturedColor(i,o.sourceColor,o.bakedRadiance);
-    o.atmosphere=P02AtmosOutput(o.color);
+    o.atmosphere=P02AtmosOutput(o.color,i.fogCoord);
     QD3D12_AlphaTest(o.color.a);
     o.normal = float4(i.normal, i.attr.y);
-    o.position = float4(i.worldPos, i.attr.x);
+    o.position = float4(i.worldPos, P02FogGeometry(i));
     o.velocity = BuildVelocity(i);
     return o;
 }
@@ -2065,9 +2073,9 @@ PSOut PSMainUntextured(VSOut i)
     o.color = ApplyFog(i.col, i.fogCoord);
     o.sourceColor = 0.0;
     o.bakedRadiance=0.0;
-    o.atmosphere=P02AtmosOutput(o.color);
+    o.atmosphere=P02AtmosOutput(o.color,i.fogCoord);
     o.normal = float4(i.normal, i.attr.y);
-    o.position = float4(i.worldPos, i.attr.x);
+    o.position = float4(i.worldPos, P02FogGeometry(i));
     o.velocity = BuildVelocity(i);
     return o;
 }

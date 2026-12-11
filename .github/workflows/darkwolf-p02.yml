@@ -1,8 +1,8 @@
-name: DarkWolf P02B.7G Distance Fog Stability
+name: DarkWolf P02B.7G.2 Fog Composition and Horizon
 
 on:
   push:
-    branches: [research/p02b-7g-distance-fog-stability]
+    branches: [research/p02b-7g2-fog-composition]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -91,15 +91,18 @@ jobs:
             if ($line -notin $profile) { throw "Accepted setting missing: $line" }
           }
           if ($profile -match '^bind F[1-4] |g_dwPlayerCapsule|g_dwCollisionAudit') { throw 'Diagnostic mode switch remains' }
-          $acceptedShader = Get-Content (Join-Path $env:RUNNER_TEMP 'p01-shader.json') -Raw | ConvertFrom-Json
-          if ($acceptedShader.hlslSha256 -ne 'fc24f049e4a64bf7f68374f324ee7c8830673f623cc90aeb2d75db0d1b816c48') { throw 'Accepted HLSL changed' }
+          # DXR HLSL intentionally changes in 7G.2; candidate hash and both DXC targets are verified above.
+          $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
+          foreach ($needle in @('packedFlags &= 255u;','fixedFog?2.0:1.0','centerSample.a==2.0','sdr=saturate(sdr*atmosphere.a+atmosphere.rgb);')) {
+            if (!$ray.Contains($needle)) { throw "Fog resolve contract missing: $needle" }
+          }
           Write-Host 'P02B production source contract PASS (not runtime collision validation)'
       - name: Verify fog submission and coordinate contract
         shell: pwsh
         run: |
           $shim = Get-Content src/opengl/gl_d3d12shim.cpp -Raw
           $backend = Get-Content src/renderer/tr_backend.cpp -Raw
-          foreach ($needle in @('DW_Fog::equal(a.fogState,b.fogState)','DW_Fog::captureEyeZ(key.fogState,g_gl.modelStack.back().m)','const auto& fog=batch.key.fogState;','o.fogCoord = abs(dot(gFogEyeZ, float4(i.pos, 1.0)));')) {
+          foreach ($needle in @('DW_Fog::equal(a.fogState,b.fogState)','DW_Fog::captureEyeZ(key.fogState,g_gl.modelStack.back().m)','const auto& fog=batch.key.fogState;','o.fogCoord = dot(gFogEyeZ, float4(i.pos, 1.0));')) {
             if (!$shim.Contains($needle)) { throw "Fog contract missing: $needle" }
           }
           if ($shim.Contains('dc->fogEnabled = g_gl.fog') -or $backend.Contains('glDisable( GL_FOG );')) { throw 'Stale fog state path' }
@@ -109,9 +112,9 @@ jobs:
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload 7G test package
+      - name: Upload 7G.2 test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-7G-Distance-Fog-Stability-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-7G2-Fog-Composition-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error

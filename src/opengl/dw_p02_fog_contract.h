@@ -21,8 +21,13 @@ inline bool equal(const State& a,const State& b){
 inline float eyeDepth(const State& s,float x,float y,float z){
     return std::fabs(s.eyeZ[0]*x+s.eyeZ[1]*y+s.eyeZ[2]*z+s.eyeZ[3]);
 }
+inline unsigned pack(unsigned flags,float t){
+    t=t<0?0:t>1?1:t;return (flags&255u)|(unsigned(std::floor((1-t)*255+0.5f))<<8u);
+}
+inline float compose(float lit,float fogColor,float t){return lit*t+fogColor*(1-t);}
 inline float factor(const State& s,float d){
     if(!s.enabled)return 1;
+    d=std::fabs(d);
     float f=1;
     if(s.mode==0){float den=s.end-s.start;f=(s.end-d)/(den>0.00001f?den:0.00001f);}
     else if(s.mode==1)f=std::exp(-s.density*d);

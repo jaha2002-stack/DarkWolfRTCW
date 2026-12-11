@@ -91,7 +91,7 @@ function Get-P02Slice([string]$Begin,[string]$End) {
     return $hlsl.Substring($a,$b-$a)
 }
 $compute = (Get-P02Slice 'cbuffer LightingCB : register(b0)' 'StructuredBuffer<Light> gLights') +
-    "Texture2D<float4> gAlbedoTex : register(t1);`nTexture2D<float4> gRawLightingTex : register(t6);`nRWTexture2D<float4> gOutputTex : register(u0);`n" +
+    "Texture2D<float4> gAlbedoTex : register(t1);`nTexture2D<float4> gRawLightingTex : register(t6);`nTexture2D<float4> gAtmosphereTex : register(t10);`nRWTexture2D<float4> gOutputTex : register(u0);`n" +
     (Get-P02Slice 'float3 ApplyOutputPost(float3 color)' 'bool NeedsResolvePass()') +
     (Get-P02Slice 'float P02EncodeLinear(float x)' 'float P02DecodeCode(float x)') +
     (Get-P02Slice 'float3 P02HDRToSDR(float3 radiance)' 'float centerDepth = gDepthTex.Load') +
