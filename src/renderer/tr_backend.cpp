@@ -1449,7 +1449,7 @@ static void RB_RunRaytracedLightingPass(void)
 	static int lastIndependent = -1;
 	if (lastIndependent != (int)independent)
 	{
-		ri.Printf(PRINT_ALL, "P02A_INDEPENDENT_LIGHT mode=%u sceneGain=%.2f\n", independent, sceneLightGain);
+		if (QD3D12_P01Enabled()) ri.Printf(PRINT_ALL, "P02A_INDEPENDENT_LIGHT mode=%u sceneGain=%.2f\n", independent, sceneLightGain);
 		lastIndependent = (int)independent;
 	}
 

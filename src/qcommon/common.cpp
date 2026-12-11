@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "../game/q_shared.h"
 #include "qcommon.h"
 #include <setjmp.h>
+#include "dw_p02_native_profile.h"
 
 #define MAXPRINTMSG 4096
 
@@ -1253,14 +1254,28 @@ void Com_Init( char *commandLine ) {
 
 	Cbuf_AddText( "exec language.cfg\n" ); //----(SA)	added
 
-	// skip the q3config.cfg if "safe" is on the command line
-	if ( !Com_SafeMode() ) {
+	// Preserve the explicit recovery/safe startup path.
+	const qboolean safeStartup = Com_SafeMode();
+	if ( !safeStartup ) {
 		Cbuf_AddText( "exec wolfconfig.cfg\n" );
 	}
 
 	Cbuf_AddText( "exec autoexec.cfg\n" );
 
 	Cbuf_Execute();
+
+#if defined(_WIN64) && !defined(DEDICATED)
+	// Apply the accepted engine settings before renderer registration.
+	// Ordinary user settings and explicit command-line overrides are preserved.
+	if (!safeStartup) {
+		for (const auto& setting : DW_NativeProfile::accepted)
+			Cvar_Set(setting.name, setting.value);
+	}
+	Cvar_Set("developer", "0");
+	Cvar_Set("logfile", "0");
+	Cvar_Set("r_dxrTextureAudit", "0");
+	Cvar_Set("fs_p02AssetAudit", "0");
+#endif
 
 	// override anything from the config files with command line args
 	Com_StartupVariable( NULL );
@@ -1281,7 +1296,7 @@ void Com_Init( char *commandLine ) {
 	//
 	// init commands and vars
 	//
-	com_maxfps = Cvar_Get( "com_maxfps", "240", CVAR_ARCHIVE );
+	com_maxfps = Cvar_Get( "com_maxfps", "75", CVAR_ARCHIVE );
 	com_blood = Cvar_Get( "com_blood", "1", CVAR_ARCHIVE );
 
 	com_developer = Cvar_Get( "developer", "0", CVAR_TEMP );

@@ -28,6 +28,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "../opengl/gl_d3d12profile.h"
 
 int r_firstSceneDrawSurf;
 
@@ -451,6 +452,7 @@ static bool s_p02LightCaptureRequested = false;
 
 void R_P02LightCapture_f(void)
 {
+	if (!QD3D12_P01Enabled()) return;
 	if (!tr.world || !r_dxr || !r_dxr->integer || glConfig.smpActive)
 	{
 		ri.Printf(PRINT_ALL, "P02_LIGHT_CAPTURE rejected: a world view with DXR on and r_smp 0 is required\n");
@@ -514,7 +516,7 @@ static void R_SmoothDXRFillOffset(trRefdef_t& scene, int mode)
     if (r_dxrDebug && r_dxrDebug->integer && VectorLength(residual) > 16.0f &&
         scene.time - s_dxrFillTransition.lastLogTime >= 250)
     {
-        ri.Printf(PRINT_ALL, "P02A_FILL_TRANSITION time=%d target=%.2f,%.2f,%.2f filtered=%.2f,%.2f,%.2f\n",
+        if (QD3D12_P01Enabled()) ri.Printf(PRINT_ALL, "P02A_FILL_TRANSITION time=%d target=%.2f,%.2f,%.2f filtered=%.2f,%.2f,%.2f\n",
             scene.time, target[0], target[1], target[2],
             s_dxrFillTransition.offset[0], s_dxrFillTransition.offset[1], s_dxrFillTransition.offset[2]);
         s_dxrFillTransition.lastLogTime = scene.time;

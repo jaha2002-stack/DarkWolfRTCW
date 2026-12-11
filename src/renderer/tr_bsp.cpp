@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 // tr_map.c
 
 #include "tr_local.h"
+#include "../opengl/gl_d3d12profile.h"
 #include "dw_p02_coplanar_contract.h"
 
 /*
@@ -1707,11 +1708,11 @@ static void R_P02FindCoplanarOppositeFaces(){
         auto* cut=m.first;
         if(m.second!=1){cut->p02OpaquePeer=nullptr;continue;}
         ++paired;
-        ri.Printf(PRINT_ALL,"P02B7C_PAIR cut=%d peer=%d cutShader=%s peerShader=%s fog=%d\n",
+        if (QD3D12_P01Enabled()) ri.Printf(PRINT_ALL,"P02B7C_PAIR cut=%d peer=%d cutShader=%s peerShader=%s fog=%d\n",
             int(cut-s_worldData.surfaces),int(cut->p02OpaquePeer-s_worldData.surfaces),
             cut->shader->name,cut->p02OpaquePeer->shader->name,cut->fogIndex);
     }
-    ri.Printf(PRINT_ALL,"P02B7C_MAP map=%s boundaryGroups=%u paired=%d\n",s_worldData.name,(unsigned)candidates.size(),paired);
+    if (QD3D12_P01Enabled()) ri.Printf(PRINT_ALL,"P02B7C_MAP map=%s boundaryGroups=%u paired=%d\n",s_worldData.name,(unsigned)candidates.size(),paired);
 }
 
 static void R_LoadSubmodels( lump_t *l ) {

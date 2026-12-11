@@ -312,6 +312,7 @@ static bool g_finalCapturePresentScope = false; // renderer thread only
 bool QD3D12_IsFinalCaptureRequested(){return g_finalCaptureRequested.load(std::memory_order_acquire);}
 void QD3D12_RequestFinalCapture()
 {
+	if (!QD3D12_P01Enabled()) return;
 	g_finalCaptureRequested.store(true, std::memory_order_release);
 }
 static bool QD3D12_ReadFramebufferRegionRGBA8(GLint x, GLint y, GLsizei width, GLsizei height, std::vector<uint8_t>& outRGBA, bool finalCapture = false);
@@ -4058,7 +4059,7 @@ static void QD3D12_RunUpscalerOrBlit(QD3D12Window& w)
 		pso = g_gl.postEdgeAAPSO[aa-1].Get();
 	else aa = 0;
 	if (g_gl.nativeEdgeAALastSubmitted != aa) {
-		Com_Printf("P02A_EDGE_AA_SUBMITTED mode=%u frame=%llu render=%ux%u output=%ux%u\n", aa,
+		if (QD3D12_P01Enabled()) Com_Printf("P02A_EDGE_AA_SUBMITTED mode=%u frame=%llu render=%ux%u output=%ux%u\n", aa,
 			(unsigned long long)QD3D12_CurrentProfileStamp().frame,w.renderWidth,w.renderHeight,w.width,w.height);
 		g_gl.nativeEdgeAALastSubmitted = aa;
 	}
@@ -5240,7 +5241,7 @@ bool QD3D12_InitForQuakeWindow(struct QD3D12Window* window, HWND hwnd, int width
 
 	g_gl.motionHistoryReset = true;
 	QD3D12_Log("QD3D12 initialized: output=%ux%u render=%ux%u", window->width, window->height, window->renderWidth, window->renderHeight);
-	if (!fastPath)
+	if (!fastPath && QD3D12_P01Enabled())
 		Com_Printf("P02_LIFETIME renderer_init output=%ux%u render=%ux%u\n",
 			window->width, window->height, window->renderWidth, window->renderHeight);
 	return true;
@@ -5278,7 +5279,7 @@ void QD3D12_ShutdownForQuake()
 	g_currentWindow = nullptr;
 	g_finalCaptureRequested.store(false, std::memory_order_release);
 	g_gl = GLState{};
-	Com_Printf("P02_LIFETIME renderer_shutdown complete\n");
+	if (QD3D12_P01Enabled()) Com_Printf("P02_LIFETIME renderer_shutdown complete\n");
 }
 
 // ============================================================
@@ -5527,7 +5528,7 @@ void QD3D12_Present()
 		const UINT presentFlags = interval == 0 ? DXGI_PRESENT_ALLOW_TEARING : 0u;
 		static UINT lastInterval = UINT_MAX;
 		if (lastInterval != interval) {
-			Com_Printf("P02B_PRESENT_SYNC interval=%u flags=0x%x frame=%llu\n",
+			if (profile) Com_Printf("P02B_PRESENT_SYNC interval=%u flags=0x%x frame=%llu\n",
 				interval,presentFlags,(unsigned long long)w.profileFrame);
 			lastInterval = interval;
 		}
@@ -8943,7 +8944,7 @@ void QD3D12_Resize()
 
 	g_currentWindow->width = width;
 	g_currentWindow->height = height;
-	Com_Printf("P02_LIFETIME resize output=%ux%u\n", width, height);
+	if (QD3D12_P01Enabled()) Com_Printf("P02_LIFETIME resize output=%ux%u\n", width, height);
 	QD3D12_SelectRenderResolution(*g_currentWindow, width, height);
 	g_currentWindow->frameIndex = g_currentWindow->swapChain->GetCurrentBackBufferIndex();
 
@@ -11309,7 +11310,7 @@ void APIENTRY glTextureSamplingModeui(GLuint mode, GLboolean audit)
 void APIENTRY glP02BLightmapAuditModeui(GLuint mode)
 {
 	const UINT next = mode == 1u ? 1u : 0u;
-	if (g_p02BLightmapAuditMode != next)
+	if (g_p02BLightmapAuditMode != next && QD3D12_P01Enabled())
 		Com_Printf("P02B_LIGHTMAP_MODE mode=%u\n",next);
 	g_p02BLightmapAuditMode = next;
 }

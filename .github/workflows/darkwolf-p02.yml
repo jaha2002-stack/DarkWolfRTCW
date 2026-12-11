@@ -1,8 +1,8 @@
-name: DarkWolf P02B DEF-011 Clean Production Candidate
+name: DarkWolf P02B Native Clean Production
 
 on:
   push:
-    branches: [production/p02b-def011-fog-scope]
+    branches: [production/p02b-native-clean-production]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -117,17 +117,47 @@ jobs:
             if (!$shim.Contains($needle)) { throw "DEF-011 fog scope missing: $needle" }
           }
           if (!$renderer.Contains('curfog==&glfogsettings[FOG_CURRENT] && glfogNum==FOG_SERVER') -or !$renderer.Contains('glP02WorldFogCompositionui(0);')) { throw 'World fog ownership contract missing' }
-          $diff = git diff --name-only f30749b59e32e2c511fe3df39c90970bb1bd9631 HEAD -- src/opengl/gl_d3d12raylight.cpp src/game/g_active.cpp src/cgame/cg_view.cpp src/renderer/tr_world.cpp src/renderer/tr_bsp.cpp
+          $diff = git diff --name-only f30749b59e32e2c511fe3df39c90970bb1bd9631 HEAD -- src/game/g_active.cpp src/cgame/cg_view.cpp src/renderer/tr_world.cpp src/renderer/tr_bsp.cpp
           if ($LASTEXITCODE -ne 0 -or $diff) { throw 'Unexpected change to accepted HDR, physics or geometry' }
+      - name: Verify native startup profile and shader invariance
+        shell: pwsh
+        run: |
+          $profile = [ordered]@{}
+          foreach ($line in @(Get-Content main/dxr_lab_common.cfg) + @(Get-Content test-cfgs/p02-stability.cfg)) {
+            if ($line -match '^\s*seta?\s+(r_[A-Za-z0-9_]+|com_maxfps)\s+([^\s"]+)\s*$') { $profile[$Matches[1]]=$Matches[2] }
+          }
+          $profile.Remove('r_dxrTextureAudit')
+          $native = Get-Content src/qcommon/dw_p02_native_profile.h -Raw
+          $entries = [regex]::Matches($native,'\{"([^"]+)", "([^"]+)"\}')
+          if ($entries.Count -ne $profile.Count) { throw 'Native profile count mismatch' }
+          foreach ($entry in $entries) {
+            $key=$entry.Groups[1].Value
+            if (!$profile.Contains($key) -or $profile[$key] -cne $entry.Groups[2].Value) { throw "Native profile mismatch: $key" }
+            if ($key -match '^(r_mode|r_customwidth|r_customheight|r_fullscreen|r_gamma|r_brightness|r_uiFullScreen)$') { throw "User display setting modified: $key" }
+          }
+          $common=Get-Content src/qcommon/common.cpp -Raw
+          if (!$common.Contains('DW_NativeProfile::accepted') -or !$common.Contains('Cvar_Set("logfile", "0");') -or !$common.Contains('Cvar_Set("r_dxrTextureAudit", "0");')) { throw 'Native startup contract missing' }
+          foreach ($file in @('src/opengl/gl_d3d12shim.cpp','src/opengl/gl_d3d12raylight.cpp')) {
+            $tag=if ($file.EndsWith('shim.cpp')) {'HLSL'} else {'DXRHLSL'}
+            $old = (git show ('09c6440ca9d1ade9109be12fe3f31f7f74ab3834:' + $file)) -join [char]10
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot load accepted shader source' }
+            $now=Get-Content $file -Raw
+            $pattern='(?s)R"'+$tag+'\((.*?)\)'+$tag+'"'
+            $oldParts=[regex]::Matches(($old -replace '\r\n',[string][char]10),$pattern)
+            $newParts=[regex]::Matches(($now -replace '\r\n',[string][char]10),$pattern)
+            if (!$oldParts.Count -or $oldParts.Count -ne $newParts.Count) { throw 'Shader part count changed' }
+            for($i=0;$i -lt $oldParts.Count;$i++){if($oldParts[$i].Groups[1].Value -cne $newParts[$i].Groups[1].Value){throw "Accepted shader changed: $file"}}
+          }
+          Write-Host 'Native profile parity and accepted shader invariance PASS'
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload DEF-011 production candidate
+      - name: Upload native clean production package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-DEF011-Clean-Production-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-Native-Clean-Production-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error

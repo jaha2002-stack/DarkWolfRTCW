@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "tr_local.h"
+#include "../opengl/gl_d3d12profile.h"
 #include "../opengl/dw_p02_fog_contract.h"
 
 trGlobals_t tr;
@@ -239,7 +240,7 @@ void R_SetFog( int fogvar, int var1, int var2, float r, float g, float b, float 
 		}
 		glfogsettings[fogvar].hint          = GL_DONT_CARE;
 		glfogsettings[fogvar].registered    = qtrue;
-		ri.Printf(PRINT_ALL,"P02B7G2_FOG_DEF type=%d near=%d far=%d density=%g rgb=%g,%g,%g mode=%d\n",fogvar,var1,var2,density,r,g,b,glfogsettings[fogvar].mode);
+		if (QD3D12_P01Enabled()) ri.Printf(PRINT_ALL,"P02B7G2_FOG_DEF type=%d near=%d far=%d density=%g rgb=%g,%g,%g mode=%d\n",fogvar,var1,var2,density,r,g,b,glfogsettings[fogvar].mode);
 
 		return;
 	}

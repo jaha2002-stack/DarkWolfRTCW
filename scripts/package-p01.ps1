@@ -93,6 +93,8 @@ try {
         'src/cgame/cg_predict.cpp',
         'src/server/sv_game.cpp',
         'src/qcommon/cm_trace.cpp',
+        'src/qcommon/common.cpp',
+        'src/qcommon/dw_p02_native_profile.h',
         'src/opengl/gl_d3d12profile.h',
         'src/opengl/gl_d3d12raylight.cpp',
         'src/opengl/gl_d3d12shim.cpp',

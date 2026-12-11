@@ -3099,7 +3099,7 @@ static bool glRaytracingLightingCreateP02ComputeResolve()
     desc.CS.pShaderBytecode=blob->GetBufferPointer();desc.CS.BytecodeLength=blob->GetBufferSize();
     hr=g_glRaytracingCmd.device->CreateComputePipelineState(&desc,IID_PPV_ARGS(&lighting.p02ComputeResolvePSO));
     if(FAILED(hr)){Com_Printf("P02B6E1_COMPUTE_PSO status=unavailable reason=pso hr=0x%08X\n",(unsigned)hr);return false;}
-    Com_Printf("P02B6E1_COMPUTE_PSO status=ready threads=8x8 shared_hdr_math=1\n");
+    if (QD3D12_P01Enabled()) Com_Printf("P02B6E1_COMPUTE_PSO status=ready threads=8x8 shared_hdr_math=1\n");
     return true;
 }
 
@@ -4044,7 +4044,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	const uint32_t previousMode=g_glRaytracingLighting.constants.independentAlbedo;
 	if(previousMode!=independentMode && !diagnostic)glRaytracingLightingInvalidateOutput();
 	g_glRaytracingLighting.constants.independentAlbedo=independentMode;
-	if(!diagnostic && (previousMode!=independentMode || QD3D12_IsFinalCaptureRequested()))
+	if(!diagnostic && QD3D12_P01Enabled() && (previousMode!=independentMode || QD3D12_IsFinalCaptureRequested()))
 		Com_Printf("P02B6D2_DXR active=%u gate=%s previous=%u bakedCodeSeparate=1 hdrFP16=1 atmosphere=1 exposureInRaw=1\n",independentMode,integrationGate,previousMode);
 	if(!diagnostic && QD3D12_P01Enabled())
 		QD3D12_P01Sample("p02b6e_effective_hdr_mode",double(independentMode));
