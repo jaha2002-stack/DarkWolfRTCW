@@ -5347,7 +5347,7 @@ void QD3D12_EndFrame()
 		snprintf(name, sizeof(name), "screenshots/final-%ux%u-%llu-f%llu-aa%u-lm%u.tga",
 			w.width, w.height, (unsigned long long)GetTickCount64(), frame, mode, g_p02BLightmapAuditMode);
 		const bool readOk = QD3D12_ReadFramebufferRegionRGBA8(0, 0, w.width, w.height, rgba, true);
-		const UINT cw=(std::min)(w.width,960u),ch=(std::max)(1u,(UINT)((UINT64)w.height*cw/w.width));
+		const UINT cw=w.width,ch=w.height; // P02B.7: preserve single-pixel edges and moire evidence
 		std::vector<uint8_t> compact;
 		if(readOk && rgba.size()==size_t(w.width)*w.height*4){
 			compact.resize(size_t(cw)*ch*4);
@@ -5355,7 +5355,8 @@ void QD3D12_EndFrame()
 				memcpy(compact.data()+4*(size_t(y)*cw+x),rgba.data()+4*(size_t(y*w.height/ch)*w.width+x*w.width/cw),4);
 		}
 		const bool saved = !compact.empty() && QD3D12_SaveP02CaptureImage(name,cw,ch,compact.data(),cw*4,-1);
-		Com_Printf("P02B6_COMPACT_FINAL frame=%llu stored=%ux%u native=%ux%u\n",frame,cw,ch,w.width,w.height);
+		Com_Printf("P02B7_NATIVE_FINAL frame=%llu stored=%ux%u native=%ux%u lod=%u aa=%u jitter=%g,%g hdrRequested=%u\n",
+			frame,cw,ch,w.width,w.height,g_gl.textureLODMode,mode,g_gl.jitterX,g_gl.jitterY,g_gl.p02IndependentAlbedo);
 		Com_Printf("P02A_FINAL_CAPTURE frame=%llu requested=%u submitted=%u source=backbuffer size=%ux%u status=%s file=%s\n",
 			frame, g_gl.nativeEdgeAA, mode, w.width, w.height, saved ? "complete" : "failed", name);
 		QD3D12_P01Sample("final_capture_frame", 1.0);
@@ -5498,6 +5499,7 @@ void QD3D12_Present()
 				QD3D12_P01Sample("aa_bench_native_dxr", g_gl.aaBenchmarkNativeDxrFrame ? 1.0 : 0.0);
 				QD3D12_P01Sample("aa_bench_actual_mode", double(g_gl.aaBenchmarkActualMode));
 			}
+			QD3D12_P01Sample("p02b7_lod_mode",double(g_gl.textureLODMode));
 			QD3D12_P01Sample("p02b_lightmap_mode", double(g_p02BLightmapAuditMode));
 			QD3D12_P01Sample("present_sync_interval", double(interval));
 			QD3D12_P01Sample("present_cpu_ms", (after.QuadPart - before.QuadPart) * scale);

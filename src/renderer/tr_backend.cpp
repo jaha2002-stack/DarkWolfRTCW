@@ -1607,6 +1607,14 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		backEnd.refdef.vieworg[1],
 		backEnd.refdef.vieworg[2]);
 
+	// Capture-only camera and projection evidence for stationary shimmer.
+	if(QD3D12_IsFinalCaptureRequested() && !backEnd.viewParms.isPortal){
+		const auto& scene=backEnd.refdef;
+		ri.Printf(PRINT_ALL,"P02B7_VIEW frame=%llu time=%d origin=%.6f,%.6f,%.6f forward=%.7f,%.7f,%.7f up=%.7f,%.7f,%.7f fov=%.4f,%.4f zfar=%g proj8=%g proj9=%g proj10=%g proj14=%g\n",
+			(unsigned long long)QD3D12_CurrentProfileStamp().frame,scene.time,scene.vieworg[0],scene.vieworg[1],scene.vieworg[2],
+			scene.viewaxis[0][0],scene.viewaxis[0][1],scene.viewaxis[0][2],scene.viewaxis[2][0],scene.viewaxis[2][1],scene.viewaxis[2][2],
+			scene.fov_x,scene.fov_y,backEnd.viewParms.zFar,proj.m[8],proj.m[9],proj.m[10],proj.m[14]);
+	}
 	// save original time for entity shader offsets
 	originalTime = backEnd.refdef.floatTime;
 
