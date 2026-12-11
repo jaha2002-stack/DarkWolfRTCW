@@ -9,13 +9,12 @@ $root = $PSScriptRoot
 $output = Join-Path $root 'p02-results'
 $exe = if (Test-Path -LiteralPath (Join-Path $root 'WolfSP_d.exe')) { 'WolfSP_d.exe' } else { 'WolfSP.exe' }
 $validation = $exe -eq 'WolfSP_d.exe'
-Write-Host 'P02B.7B: F1 accepted reference; F2 cutout-only AF16; F3 isolated cutout depth bias. All keep original HDR/AA/opaque LOD.'
-Write-Host 'Under Escape1 bed compare F1/F2/F3 with slow camera motion. F4 DXR off/on is an independent test; restore DXR.'
-Write-Host 'Forest: stand still 10 seconds without captures, then walk and turn. Record whether motion affects world/weapon and whether DXR off changes it.'
-Write-Host 'F12 full-size image. KP_ENTER optional AF benchmark. Wait until P02B7B_BENCH_DONE.'
+Write-Host 'P02B.7C: F1 original geometry; F2 matched coplanar backface suppression (default). F3 automatic A/B/A; wait until P02B7C_COMPARE_DONE.'
+Write-Host 'Escape1 bed: compare F1 and F2 while moving slowly beneath and above the bed. Check no holes, no loss of grid and no pattern interference.'
+Write-Host 'F4 toggles DXR independently; F12 native-resolution capture. Restore DXR and F2 after testing.'
 try {
     & (Join-Path $root 'collect-test-windows.ps1') -GameRoot $root -Executable $exe `
-        -Profile p02-stability.cfg -Label P02B-7B-CutoutDepthStability -OutputRoot $output -Telemetry -PersistResolution -HangDiagnostics -Dred -GpuValidation:$validation -TimeoutSeconds 3600
+        -Profile p02-stability.cfg -Label P02B-7C-CoplanarOwnership -OutputRoot $output -Telemetry -PersistResolution -HangDiagnostics -Dred -GpuValidation:$validation -TimeoutSeconds 3600
 }
 catch {
     Write-Warning $_.Exception.Message

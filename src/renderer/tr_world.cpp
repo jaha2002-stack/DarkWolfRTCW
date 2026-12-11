@@ -27,6 +27,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "tr_local.h"
+#include <vector>
 
 
 
@@ -281,6 +282,10 @@ static int R_DlightSurface( msurface_t *surf, int dlightBits ) {
 R_AddWorldSurface
 ======================
 */
+
+struct P02CoincidentDraw {msurface_t* cut;int index;};
+static std::vector<P02CoincidentDraw> s_p02CoincidentDraws;
+static bool s_p02CoincidentCollect=false;
 static void R_AddWorldSurface( msurface_t *surf, int dlightBits, int modelSurfaceId, trDXRMesh_t *dxrMesh) {
 	if ( surf->viewCount == tr.viewCount ) {
 		return;     // already in this view
@@ -308,7 +313,13 @@ static void R_AddWorldSurface( msurface_t *surf, int dlightBits, int modelSurfac
 	}
 	else
 	{
+		const int index=tr.refdef.numDrawSurfs;
 		R_AddDrawSurf((surfaceBase_t*)surf->data, surf->shader, surf->fogIndex, dlightBits, ATI_TESS_NONE);
+		if(s_p02CoincidentCollect){
+			surf->p02SubmittedView=tr.viewCount;
+			surf->p02SubmittedIndex=index;
+			if(surf->p02OpaquePeer)s_p02CoincidentDraws.push_back({surf,index});
+		}
 	}
 // jmarshall end
 }
@@ -715,5 +726,40 @@ void R_AddWorldSurfaces( void ) {
 	if ( tr.refdef.num_dlights > 32 ) {
 		tr.refdef.num_dlights = 32 ;
 	}
+	const int first=tr.refdef.numDrawSurfs;
+	const bool enabled=r_dwP02CoplanarFix && r_dwP02CoplanarFix->integer==1;
+	const bool capture=QD3D12_IsFinalCaptureRequested();
+	// Avoid special views and respect explicit no-cull/lightmap diagnostics.
+	s_p02CoincidentCollect=(enabled||capture) && !tr.viewParms.isPortal && !tr.viewParms.isMirror &&
+		!(tr.refdef.rdflags&(RDF_SKYBOXPORTAL|RDF_SNOOPERVIEW)) && !r_nocull->integer && !r_lightmap->integer;
+	s_p02CoincidentDraws.clear();
 	R_RecursiveWorldNode( tr.world->nodes, 15, ( 1 << tr.refdef.num_dlights ) - 1 );
+	s_p02CoincidentCollect=false;
+	const int end=tr.refdef.numDrawSurfs;
+	// Existing ring overflow semantics must not be changed by the filter.
+	if(first<0||end<first||end>MAX_DRAWSURFS)return;
+	int eligible=0,removed=0,write=first,read=first;
+	for(const auto& item:s_p02CoincidentDraws){
+		auto* cut=item.cut;auto* peer=cut->p02OpaquePeer;
+		if(!peer||peer->p02SubmittedView!=tr.viewCount||peer->p02SubmittedIndex<first||peer->p02SubmittedIndex>=end||
+			cut->shader->remappedShader||peer->shader->remappedShader||cut->shader->numStates||peer->shader->numStates)continue;
+		const auto* face=reinterpret_cast<const srfSurfaceFace_t*>(cut->data);
+		const auto* opaque=reinterpret_cast<const srfSurfaceFace_t*>(peer->data);
+		const double side=double(DotProduct(tr.or.viewOrigin,face->plane.normal))-face->plane.dist;
+		const double peerSide=double(DotProduct(tr.or.viewOrigin,opaque->plane.normal))-opaque->plane.dist;
+		if(side>=-0.0001||peerSide<=0.0001)continue;
+		++eligible;
+		if(capture)ri.Printf(PRINT_ALL,"P02B7C_VIEW_PAIR cut=%d peer=%d side=%g peerSide=%g mode=%u suppressed=%u\n",
+			int(cut-tr.world->surfaces),int(peer-tr.world->surfaces),side,peerSide,(unsigned)enabled,(unsigned)enabled);
+		if(enabled){
+			while(read<item.index)tr.refdef.drawSurfs[write++]=tr.refdef.drawSurfs[read++];
+			++read;++removed;
+		}
+	}
+	if(removed){
+		while(read<end)tr.refdef.drawSurfs[write++]=tr.refdef.drawSurfs[read++];
+		tr.refdef.numDrawSurfs=write;
+	}
+	if(capture)ri.Printf(PRINT_ALL,"P02B7C_VIEW mode=%u candidates=%u eligible=%d removed=%d before=%d after=%d\n",
+		(unsigned)enabled,(unsigned)s_p02CoincidentDraws.size(),eligible,removed,end-first,tr.refdef.numDrawSurfs-first);
 }

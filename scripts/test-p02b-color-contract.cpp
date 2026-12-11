@@ -1,8 +1,25 @@
+#include "../src/renderer/dw_p02_coplanar_contract.h"
 #include "../src/opengl/dw_p02b_color_contract.h"
 #include <cstdlib>
 #include <cstdio>
 static void ck(bool x,const char* msg){if(!x){std::fprintf(stderr,"FAIL %s\n",msg);std::exit(1);}}
 int main(){
+ using namespace DW_Coplanar;
+ const std::vector<Point> square={{0,0,0},{2,0,0},{2,2,0},{0,2,0}};
+ const Point normal={0,0,1},back={0,0,-1};
+ Boundary a,b,c;
+ ck(build(square,{0,1,2,0,2,3},normal,a),"coplanar boundary A");
+ ck(build(square,{0,3,1,1,3,2},back,b)&&a==b&&opposite(normal,back),"opposite identical boundary different diagonal");
+ auto shifted=square;for(auto& p:shifted)p[2]=0.001f;
+ ck(build(shifted,{0,1,2,0,2,3},normal,c)&&a!=c,"nearby but separate plane");
+ auto partial=square;partial[2][0]=1.5f;
+ ck(build(partial,{0,1,2,0,2,3},normal,c)&&a!=c,"partial overlap excluded");
+ ck(!build(square,{0,1,2,0,2,1},normal,c),"duplicate/reversed overlapping triangles");
+ ck(!build(square,{0,1,2,0,2,4},normal,c),"bad index rejected");
+ ck(!opposite(normal,normal),"same-facing surfaces not paired");
+ auto mid=square;mid.push_back({1,1,0});
+ ck(build(mid,{0,1,4,1,2,4,2,3,4,3,0,4},normal,c)&&a==c,"interior triangulation independent");
+
  ck(std::abs(DW_P02SRGBToLinear(0.5)-0.21404114048223255)<1e-10,"midgray");
  ck(std::abs(DW_P02SRGBToLinear(0.04045)-0.00313080495356)<1e-10,"threshold");
  double prev=-1;

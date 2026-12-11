@@ -749,6 +749,9 @@ typedef struct msurface_s {
 	int viewCount;                      // if == tr.viewCount, already added
 	struct shader_s     *shader;
 	int fogIndex;
+	struct msurface_s* p02OpaquePeer; // exact coincident opposite opaque BSP face
+	int p02SubmittedView;
+	int p02SubmittedIndex;
 
 	surfaceType_t       *data;          // any of srf*_t
 } msurface_t;
@@ -1342,6 +1345,7 @@ extern cvar_t  *r_dxrTextureMips;
 extern cvar_t  *r_dxrTextureAnisotropy;
 extern cvar_t  *r_dxrTextureUVMode;
 extern cvar_t  *r_dxrTextureLODMode;
+extern cvar_t  *r_dwP02CoplanarFix;
 extern cvar_t  *r_dxrNativeEdgeAA;
 extern cvar_t  *r_dxrAABenchPhase;
 extern cvar_t  *r_dxrTextureAudit;

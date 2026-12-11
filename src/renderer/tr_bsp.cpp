@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 // tr_map.c
 
 #include "tr_local.h"
+#include "dw_p02_coplanar_contract.h"
 
 /*
 
@@ -1599,6 +1600,9 @@ static void R_LoadSurfaces( lump_t *surfs, lump_t *verts, lump_t *indexLump ) {
 	R_InitSurfMemory();
 
 	for ( i = 0 ; i < count ; i++, in++, out++ ) {
+		out->p02OpaquePeer=nullptr;
+		out->p02SubmittedView=-1;
+		out->p02SubmittedIndex=-1;
 		switch ( LittleLong( in->surfaceType ) ) {
 		case MST_PATCH:
 			ParseMesh( in, dv, out );
@@ -1642,6 +1646,74 @@ static void R_LoadSurfaces( lump_t *surfs, lump_t *verts, lump_t *indexLump ) {
 R_LoadSubmodels
 =================
 */
+
+static bool R_P02CoplanarStaticShader(const shader_t* sh){
+    return sh && !sh->defaultShader && !sh->isSky && !sh->polygonOffset &&
+        !sh->numDeforms && !sh->numStates && !sh->remappedShader &&
+        sh->numUnfoggedPasses>=1 && sh->numUnfoggedPasses<=2 && sh->stages[0];
+}
+static bool R_P02CoplanarCutout(const shader_t* sh){
+    if(!R_P02CoplanarStaticShader(sh)||sh->cullType!=CT_TWO_SIDED||
+        (sh->sort!=SS_SEE_THROUGH && sh->sort!=SS_OPAQUE))return false;
+    const auto* st=sh->stages[0];const unsigned bits=st->stateBits;
+    return (bits&GLS_ATEST_BITS)==GLS_ATEST_GE_80 &&
+        (bits&GLS_DEPTHMASK_TRUE) && !(bits&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS|GLS_DEPTHTEST_DISABLE|GLS_DEPTHFUNC_EQUAL)) &&
+        st->bundle[0].image[0] && !st->bundle[0].isLightmap && !st->bundle[0].isVideoMap &&
+        st->bundle[0].numImageAnimations<=1 && st->bundle[0].tcGen==TCGEN_TEXTURE;
+}
+static bool R_P02CoplanarOpaque(const shader_t* sh){
+    if(!R_P02CoplanarStaticShader(sh)||sh->cullType!=CT_FRONT_SIDED||sh->sort!=SS_OPAQUE)return false;
+    const unsigned bits=sh->stages[0]->stateBits;
+    return (bits&GLS_DEPTHMASK_TRUE) && !(bits&(GLS_ATEST_BITS|GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS|GLS_DEPTHTEST_DISABLE|GLS_DEPTHFUNC_EQUAL));
+}
+static DW_Coplanar::Point R_P02FaceNormal(const srfSurfaceFace_t* f){
+    return {f->plane.normal[0],f->plane.normal[1],f->plane.normal[2]};
+}
+static bool R_P02FaceBoundary(const srfSurfaceFace_t* f,DW_Coplanar::Boundary& boundary){
+    if(f->numPoints<3||f->numPoints>256||f->numIndices<3||f->numIndices>3072)return false;
+    std::vector<DW_Coplanar::Point> points;points.reserve(f->numPoints);
+    for(int i=0;i<f->numPoints;++i)points.push_back({f->points[i][0],f->points[i][1],f->points[i][2]});
+    const auto* idx=reinterpret_cast<const int*>(reinterpret_cast<const byte*>(f)+f->ofsIndices);
+    return DW_Coplanar::build(points,std::vector<int>(idx,idx+f->numIndices),R_P02FaceNormal(f),boundary);
+}
+// Only the immutable world model. No changes to BSP, collision, RTAS or materials.
+static void R_P02FindCoplanarOppositeFaces(){
+    const auto& world=s_worldData.bmodels[0];
+    std::map<DW_Coplanar::Boundary,std::vector<msurface_t*>> candidates;
+    for(int i=0;i<world.numSurfaces;++i){
+        auto* s=world.firstSurface+i;
+        if(!s->data||*s->data!=SF_FACE||!R_P02CoplanarCutout(s->shader))continue;
+        DW_Coplanar::Boundary boundary;
+        if(R_P02FaceBoundary(reinterpret_cast<const srfSurfaceFace_t*>(s->data),boundary))
+            candidates[std::move(boundary)].push_back(s);
+    }
+    int paired=0;
+    // Ambiguous groups never get suppressed. Count every qualifying opaque peer.
+    std::map<msurface_t*,int> matches;
+    if(!candidates.empty())for(int i=0;i<world.numSurfaces;++i){
+        auto* s=world.firstSurface+i;
+        if(!s->data||*s->data!=SF_FACE||!R_P02CoplanarOpaque(s->shader))continue;
+        DW_Coplanar::Boundary boundary;
+        const auto* opaque=reinterpret_cast<const srfSurfaceFace_t*>(s->data);
+        if(!R_P02FaceBoundary(opaque,boundary))continue;
+        const auto found=candidates.find(boundary);if(found==candidates.end())continue;
+        for(auto* cut:found->second){
+            const auto* face=reinterpret_cast<const srfSurfaceFace_t*>(cut->data);
+            if(cut->fogIndex!=s->fogIndex||!DW_Coplanar::opposite(R_P02FaceNormal(face),R_P02FaceNormal(opaque)))continue;
+            ++matches[cut];cut->p02OpaquePeer=s;
+        }
+    }
+    for(const auto& m:matches){
+        auto* cut=m.first;
+        if(m.second!=1){cut->p02OpaquePeer=nullptr;continue;}
+        ++paired;
+        ri.Printf(PRINT_ALL,"P02B7C_PAIR cut=%d peer=%d cutShader=%s peerShader=%s fog=%d\n",
+            int(cut-s_worldData.surfaces),int(cut->p02OpaquePeer-s_worldData.surfaces),
+            cut->shader->name,cut->p02OpaquePeer->shader->name,cut->fogIndex);
+    }
+    ri.Printf(PRINT_ALL,"P02B7C_MAP map=%s boundaryGroups=%u paired=%d\n",s_worldData.name,(unsigned)candidates.size(),paired);
+}
+
 static void R_LoadSubmodels( lump_t *l ) {
 	dmodel_t    *in;
 	bmodel_t    *out;
@@ -2632,6 +2704,7 @@ void RE_LoadWorldMap( const char *name ) {
 	R_LoadNodesAndLeafs( &header->lumps[LUMP_NODES], &header->lumps[LUMP_LEAFS] );
 	ri.Cmd_ExecuteText( EXEC_NOW, "updatescreen\n" );
 	R_LoadSubmodels( &header->lumps[LUMP_MODELS] );
+	R_P02FindCoplanarOppositeFaces();
 	ri.Cmd_ExecuteText( EXEC_NOW, "updatescreen\n" );
 	R_LoadVisibility( &header->lumps[LUMP_VISIBILITY] );
 	ri.Cmd_ExecuteText( EXEC_NOW, "updatescreen\n" );
