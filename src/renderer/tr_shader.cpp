@@ -27,6 +27,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "tr_local.h"
+#include "dw_p02_authored_fog.h"
 
 // tr_shader.c -- this file deals with the parsing and definition of shaders
 
@@ -1641,6 +1642,13 @@ static qboolean ParseShader( char **text ) {
 			//					density (so old maps or maps that just need softening fog don't have to care about farclip)
 
 			fogDensity = atof( token );
+			// Recover authored distance fog only for proven conflicting material
+			// definitions; do not change other shaders or the original PK3 files.
+			if (DW_AuthoredFog::restore(shader.name,fogColor,fogDensity)) {
+				shader.surfaceFlags |= SURF_SKY;
+				ri.Printf(PRINT_ALL,"P02B7G3_AUTHORED_FOG shader=%s rgb=%g,%g,%g end=%g mode=linear\n",
+					shader.name,fogColor[0],fogColor[1],fogColor[2],fogDensity);
+			}
 			if ( fogDensity >= 1 ) { // linear
 				fogFar      = fogDensity;
 			} else {

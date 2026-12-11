@@ -1,10 +1,26 @@
 #include "../src/renderer/dw_p02_coplanar_contract.h"
 #include "../src/opengl/dw_p02b_color_contract.h"
 #include "../src/opengl/dw_p02_fog_contract.h"
+#include "../src/renderer/dw_p02_authored_fog.h"
 #include <cstdlib>
 #include <cstdio>
 static void ck(bool x,const char* msg){if(!x){std::fprintf(stderr,"FAIL %s\n",msg);std::exit(1);}}
 int main(){
+ {
+ for(const auto& entry:DW_AuthoredFog::original){
+  float rgb[3]={0.15f,0.15f,0.155f},density=0.000375f;
+  ck(DW_AuthoredFog::restore(entry.name,rgb,density),"restore known conflicting sky material");
+  ck(density==entry.distance && rgb[0]==entry.r && rgb[1]==entry.g && rgb[2]==entry.b,"exact original map fog");
+  ck(!DW_AuthoredFog::restore(entry.name,rgb,density),"already original unchanged");
+ }
+ float rgb[3]={0.15f,0.15f,0.155f},density=0.000375f;
+ ck(!DW_AuthoredFog::restore("textures/skies/sky_escape1",rgb,density),"Escape1 accepted fog unchanged");
+ ck(!DW_AuthoredFog::restore("textures/skies/sky_forest",rgb,density),"Forest unchanged");
+ ck(density==0.000375f && rgb[0]==0.15f,"other shaders preserved");
+ density=0.001f;
+ ck(!DW_AuthoredFog::restore("textures/skies/sky_norway",rgb,density),"custom fog unchanged");
+ }
+
  {
  DW_Fog::State f; f.enabled=true;f.start=100;f.end=1000;
  const float m[16]={0,0,-1,0,0,1,0,0,1,0,0,0,0,0,100,1};

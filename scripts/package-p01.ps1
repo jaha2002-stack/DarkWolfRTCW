@@ -100,6 +100,8 @@ try {
         'src/opengl/opengl.h',
         'src/renderer/tr_backend.cpp',
         'src/renderer/tr_bsp.cpp',
+        'src/renderer/tr_shader.cpp',
+        'src/renderer/dw_p02_authored_fog.h',
         'src/renderer/tr_init.cpp',
         'src/renderer/tr_local.h'
     )

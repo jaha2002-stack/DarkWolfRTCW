@@ -1,8 +1,8 @@
-name: DarkWolf P02B.7G Distance Fog Stability
+name: DarkWolf P02B.7G.3 Authored Fog Restoration
 
 on:
   push:
-    branches: [research/p02b-7g-distance-fog-stability]
+    branches: [research/p02b-7g3-authored-fog-restoration]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -103,15 +103,24 @@ jobs:
             if (!$shim.Contains($needle)) { throw "Fog contract missing: $needle" }
           }
           if ($shim.Contains('dc->fogEnabled = g_gl.fog') -or $backend.Contains('glDisable( GL_FOG );')) { throw 'Stale fog state path' }
+      - name: Verify authored material fog compatibility
+        shell: pwsh
+        run: |
+          $shader = Get-Content src/renderer/tr_shader.cpp -Raw
+          if (!$shader.Contains('DW_AuthoredFog::restore(shader.name,fogColor,fogDensity)')) { throw 'Authored fog compatibility missing' }
+          foreach ($file in @('src/opengl/gl_d3d12shim.cpp','src/opengl/gl_d3d12raylight.cpp','src/renderer/tr_main.cpp','src/game/g_active.cpp','src/cgame/cg_view.cpp')) {
+            $diff = git diff --name-only 7e77ede9d05bf8a8a76e626f5146cf1875db3984 HEAD -- $file
+            if ($LASTEXITCODE -ne 0 -or $diff) { throw "Accepted 7G rendering or physics modified: $file" }
+          }
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload 7G test package
+      - name: Upload 7G.3 test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-7G-Distance-Fog-Stability-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-7G3-Authored-Fog-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
