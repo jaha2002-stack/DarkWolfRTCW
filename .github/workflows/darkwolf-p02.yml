@@ -1,8 +1,8 @@
-name: DarkWolf P02B.7C Coplanar Surface Ownership
+name: DarkWolf P02B.7F Player Collision Parity
 
 on:
   push:
-    branches: [research/p02b-7c-coplanar-surface-ownership]
+    branches: [research/p02b-7f-player-collision-parity]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -75,6 +75,16 @@ jobs:
       - name: Unit test color role and sRGB transfer contract
         shell: cmd
         run: scripts\test-p02b-color-contract.cmd
+      - name: Verify player collision parity contract
+        shell: pwsh
+        run: |
+          $server = Get-Content src/game/g_active.cpp -Raw
+          $client = Get-Content src/cgame/cg_predict.cpp -Raw
+          $dispatch = Get-Content src/server/sv_game.cpp -Raw
+          if ($server -notmatch 'if \(dwPlayerCapsule\) \{[\s\S]*?sys->TraceCapsule\(results, start, mins, maxs, end, passEntityNum, contentMask\);') { throw 'Human SP capsule dispatch missing' }
+          if ($client -notmatch 'cg_pmove\.trace = CG_TraceCapsule;') { throw 'Client capsule prediction missing' }
+          if ($dispatch -notmatch '::SV_Trace\(results, start, mins, maxs, end, passEntityNum, contentmask, qtrue\);') { throw 'Server capsule implementation missing' }
+          Write-Host 'P02B.7F source contract PASS (not runtime collision validation)'
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
@@ -84,6 +94,6 @@ jobs:
       - name: Upload test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-7C-Coplanar-Ownership-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-7F-Player-Collision-Parity-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error

@@ -1035,7 +1035,11 @@ void ClientThink_real( gentity_t *ent ) {
 	} else {
 		pm.tracemask = ent->clipmask;
 	}
-	// MrE: always use capsule for AI and player
+	// Original RTCW uses trap_TraceCapsule here, matching CG_TraceCapsule.
+	// Keep AI and non-SP unchanged in this isolated human-player repair.
+	const bool dwHumanSP = g_gametype.integer == GT_SINGLE_PLAYER &&
+		!(ent->r.svFlags & (SVF_CASTAI | SVF_BOT));
+	const bool dwPlayerCapsule = dwHumanSP && sys->Cvar_VariableIntegerValue("g_dwPlayerCapsule") == 1;
 	pm.trace = [](trace_t* results,
 		const vec3_t start,
 		const vec3_t mins,
@@ -1045,6 +1049,12 @@ void ClientThink_real( gentity_t *ent ) {
 		int contentMask) {
 			sys->Trace(results, start, mins, maxs, end, passEntityNum, contentMask);
 		};
+	if (dwPlayerCapsule) {
+		pm.trace = [](trace_t* results, const vec3_t start, const vec3_t mins,
+			const vec3_t maxs, const vec3_t end, int passEntityNum, int contentMask) {
+			sys->TraceCapsule(results, start, mins, maxs, end, passEntityNum, contentMask);
+		};
+	}
 
 	pm.pointcontents = [](const vec3_t point, int passEntityNum) -> int {
 		return sys->PointContents(point, passEntityNum);
@@ -1082,6 +1092,32 @@ void ClientThink_real( gentity_t *ent ) {
 	}
 #endif
 	monsterslick = Pmove( &pm );
+
+	// Read-only matched-shape ground probe (5 Hz maximum) in test profile.
+	// Both traces use the identical authoritative origin, bounds and mask.
+	if (dwHumanSP && sys->Cvar_VariableIntegerValue("g_dwCollisionAudit") == 1 &&
+		pm.ps->pm_type == PM_NORMAL && pm.ps->stats[STAT_HEALTH] > 0) {
+		static int dwLastAudit = -1;
+		static int dwLastShape = -1;
+		if (dwLastAudit < 0 || level.time < dwLastAudit ||
+			level.time - dwLastAudit >= 200 || dwLastShape != int(dwPlayerCapsule)) {
+			dwLastAudit = level.time;
+			dwLastShape = int(dwPlayerCapsule);
+			vec3_t start, end;
+			VectorCopy(pm.ps->origin, start);
+			VectorCopy(pm.ps->origin, end);
+			start[2] += 2.0f;
+			end[2] -= 2.0f;
+			trace_t box, capsule;
+			sys->Trace(&box,start,pm.mins,pm.maxs,end,pm.ps->clientNum,pm.tracemask);
+			sys->TraceCapsule(&capsule,start,pm.mins,pm.maxs,end,pm.ps->clientNum,pm.tracemask);
+			G_Printf("P02B7F_SERVER time=%d cmd=%d capsule=%d x=%.6f y=%.6f z=%.6f vz=%.6f ground=%d boxFrac=%.6f capFrac=%.6f boxZ=%.6f capZ=%.6f boxEnt=%d capEnt=%d boxSolid=%d capSolid=%d boxAll=%d capAll=%d boxNZ=%.6f capNZ=%.6f\n",
+				level.time,pm.ps->commandTime,int(dwPlayerCapsule),pm.ps->origin[0],pm.ps->origin[1],pm.ps->origin[2],pm.ps->velocity[2],pm.ps->groundEntityNum,
+				box.fraction,capsule.fraction,box.endpos[2],capsule.endpos[2],box.entityNum,capsule.entityNum,
+				int(box.startsolid),int(capsule.startsolid),int(box.allsolid),int(capsule.allsolid),
+				box.plane.normal[2],capsule.plane.normal[2]);
+		}
+	}
 
 	if ( monsterslick && !( ent->flags & FL_NO_MONSTERSLICK ) ) {
 		{
