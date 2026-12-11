@@ -1867,7 +1867,7 @@ void    RB_SetGL2D( void ) {
 			  GLS_SRCBLEND_SRC_ALPHA |
 			  GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA );
 
-	glDisable( GL_FOG ); //----(SA)	added
+	R_FogOff(); // Keep renderer fog cache and GL wrapper synchronized.
 
 	glDisable( GL_CULL_FACE );
 	glDisable( GL_CLIP_PLANE0 );

@@ -1,9 +1,25 @@
 #include "../src/renderer/dw_p02_coplanar_contract.h"
 #include "../src/opengl/dw_p02b_color_contract.h"
+#include "../src/opengl/dw_p02_fog_contract.h"
 #include <cstdlib>
 #include <cstdio>
 static void ck(bool x,const char* msg){if(!x){std::fprintf(stderr,"FAIL %s\n",msg);std::exit(1);}}
 int main(){
+ {
+ DW_Fog::State f; f.enabled=true;f.start=100;f.end=1000;
+ const float m[16]={0,0,-1,0,0,1,0,0,1,0,0,0,0,0,100,1};
+ DW_Fog::captureEyeZ(f,m);
+ ck(DW_Fog::eyeDepth(f,200,9,7)==100,"eye depth uses modelview row");
+ ck(DW_Fog::eyeDepth(f,650,9,7)==550,"eye depth independent of lateral coordinates");
+ ck(DW_Fog::factor(f,100)==1 && DW_Fog::factor(f,550)==0.5f && DW_Fog::factor(f,1000)==0,"linear map fog endpoints and midpoint");
+ auto next=f;next.end=2000;ck(!DW_Fog::equal(f,next),"different fog range cannot merge");
+ next=f;next.color[0]=0.5f;ck(!DW_Fog::equal(f,next),"different fog color cannot merge");
+ next=f;next.eyeZ[3]+=1;ck(!DW_Fog::equal(f,next),"different eye row cannot merge");
+ next=f;next.enabled=false;ck(!DW_Fog::equal(f,next)&&DW_Fog::factor(next,1000)==1,"no-fog batch and factor");
+ f.mode=1;f.density=0.001f;ck(std::fabs(DW_Fog::factor(f,1000)-std::exp(-1.0f))<1e-6f,"EXP world units");
+ f.mode=2;ck(std::fabs(DW_Fog::factor(f,2000)-std::exp(-4.0f))<1e-6f,"EXP2 world units");
+ }
+
  {
  using namespace DW_Coplanar;
  const std::vector<Point> square={{0,0,0},{2,0,0},{2,2,0},{0,2,0}};

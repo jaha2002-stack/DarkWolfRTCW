@@ -49,6 +49,8 @@ using Microsoft::WRL::ComPtr;
 #include <process.h>
 #include "gl_d3d12fence.h"
 #include "dw_p02b_color_contract.h"
+#include "dw_p02_fog_contract.h"
+#include <cstddef>
 
 
 #ifndef GL_COMPRESSED_RGB_S3TC_DXT1_EXT
@@ -603,7 +605,10 @@ struct DrawConstants
 	float arbEnv[QD3D12_ARB_MAX_PROGRAM_PARAMETERS][4];
 	float arbLocalVP[QD3D12_ARB_MAX_PROGRAM_PARAMETERS][4];
 	float arbLocalFP[QD3D12_ARB_MAX_PROGRAM_PARAMETERS][4];
+	// Append after existing ARB storage; preserve every existing CB offset.
+	float fogEyeZ[4];
 };
+static_assert(offsetof(DrawConstants,fogEyeZ)==412*16,"Fog eye row HLSL offset");
 
 struct GLBufferObject
 {
@@ -729,6 +734,7 @@ struct BatchKey
 	Mat4 prevMvp;
 	Mat4 modelMatrix;
 
+	DW_Fog::State fogState{};
 	float geometryFlag = 0.0f;
 	float roughness = 0.5f;
 	float materialType = 0.0f;
@@ -817,6 +823,7 @@ static bool BatchKeyEquals(const BatchKey& a, const BatchKey& b)
 		a.depthTest == b.depthTest &&
 		a.depthWrite == b.depthWrite &&
 		a.depthFunc == b.depthFunc &&
+		DW_Fog::equal(a.fogState,b.fogState) &&
 		a.depthBias == b.depthBias &&
 		a.slopeScaledDepthBias == b.slopeScaledDepthBias &&
 		a.geometryFlag == b.geometryFlag &&
@@ -1622,6 +1629,8 @@ cbuffer DrawCB : register(b0)
     float4 gTexComb1Alpha;
     float4 gTexComb1Operand;
     float4 gTexEnvColor1;
+    float4 gFogReservedARB[384];
+    float4 gFogEyeZ;
 };
 
 Texture2D gTex0 : register(t0);
@@ -2007,7 +2016,8 @@ VSOut VSMain(VSIn i)
     o.pos = currClip;
     o.currClip = currClip;
     o.prevClip = prevClip;
-    o.fogCoord = abs(currClip.z / max(abs(currClip.w), 0.00001));
+    // GL fragment-depth fog uses eye-space distance, never projected depth.
+    o.fogCoord = abs(dot(gFogEyeZ, float4(i.pos, 1.0)));
     o.uv0 = i.uv0;
     o.uv1 = i.uv1;
     o.col = i.col;
@@ -2690,6 +2700,15 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
 		const double units = std::round(double(g_gl.polygonOffsetUnits));
 		key.depthBias = INT(std::clamp(units, double(INT_MIN), double(INT_MAX)));
 		key.slopeScaledDepthBias = g_gl.polygonOffsetFactor;
+	}
+	key.fogState.enabled=g_gl.fog;
+	if(key.fogState.enabled){
+		key.fogState.mode=g_gl.fogMode==GL_LINEAR?0u:g_gl.fogMode==GL_EXP2?2u:1u;
+		key.fogState.density=g_gl.fogDensity;
+		key.fogState.start=g_gl.fogStart;
+		key.fogState.end=g_gl.fogEnd;
+		memcpy(key.fogState.color,g_gl.fogColor,sizeof(key.fogState.color));
+		DW_Fog::captureEyeZ(key.fogState,g_gl.modelStack.back().m);
 	}
 	key.mvp = CurrentMVP();
 	key.motionObjectId = g_gl.currentMotionObjectId;
@@ -7134,23 +7153,14 @@ static void QD3D12_FlushQueuedBatches()
 		memcpy(dc->texComb1Operand, batch.key.texComb1Operand, sizeof(dc->texComb1Operand));
 		memcpy(dc->texEnvColor1, batch.key.texEnvColor1, sizeof(dc->texEnvColor1));
 
-		dc->fogEnabled = g_gl.fog ? 1.0f : 0.0f;
-
-		switch (g_gl.fogMode)
-		{
-		case GL_LINEAR: dc->fogMode = 0.0f; break;
-		case GL_EXP:    dc->fogMode = 1.0f; break;
-		case GL_EXP2:   dc->fogMode = 2.0f; break;
-		default:        dc->fogMode = 1.0f; break;
-		}
-
-		dc->fogDensity = g_gl.fogDensity;
-		dc->fogStart = g_gl.fogStart;
-		dc->fogEnd = g_gl.fogEnd;
-		dc->fogColor[0] = g_gl.fogColor[0];
-		dc->fogColor[1] = g_gl.fogColor[1];
-		dc->fogColor[2] = g_gl.fogColor[2];
-		dc->fogColor[3] = g_gl.fogColor[3];
+		const auto& fog=batch.key.fogState;
+		dc->fogEnabled=fog.enabled?1.0f:0.0f;
+		dc->fogMode=float(fog.mode);
+		dc->fogDensity=fog.density;
+		dc->fogStart=fog.start;
+		dc->fogEnd=fog.end;
+		memcpy(dc->fogColor,fog.color,sizeof(dc->fogColor));
+		memcpy(dc->fogEyeZ,fog.eyeZ,sizeof(dc->fogEyeZ));
 		const float activeWidth = (float)QD3D12_ActiveRasterWidth(*g_currentWindow);
 		const float activeHeight = (float)QD3D12_ActiveRasterHeight(*g_currentWindow);
 		dc->renderSize[0] = activeWidth;

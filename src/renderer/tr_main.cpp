@@ -145,18 +145,12 @@ void R_Fog( glfog_t *curfog ) {
 
 // Ridah, allow disabling fog temporarily
 void R_FogOff( void ) {
-	if ( !fogIsOn ) {
-		return;
-	}
 	glDisable( GL_FOG );
 	fogIsOn = qfalse;
 }
 
 void R_FogOn( void ) {
-	if ( fogIsOn ) {
-		return;
-	}
-
+	// GL state can be reset independently during vid_restart.
 //	if(r_uiFullScreen->integer) {	// don't fog in the menu
 //		R_FogOff();
 //		return;

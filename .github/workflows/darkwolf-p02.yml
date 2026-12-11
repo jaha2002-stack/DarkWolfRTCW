@@ -1,8 +1,8 @@
-name: DarkWolf P02B Intermediate Clean Production
+name: DarkWolf P02B.7G Distance Fog Stability
 
 on:
   push:
-    branches: [production/p02b-intermediate-collision-stability]
+    branches: [research/p02b-7g-distance-fog-stability]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -94,15 +94,24 @@ jobs:
           $acceptedShader = Get-Content (Join-Path $env:RUNNER_TEMP 'p01-shader.json') -Raw | ConvertFrom-Json
           if ($acceptedShader.hlslSha256 -ne 'fc24f049e4a64bf7f68374f324ee7c8830673f623cc90aeb2d75db0d1b816c48') { throw 'Accepted HLSL changed' }
           Write-Host 'P02B production source contract PASS (not runtime collision validation)'
+      - name: Verify fog submission and coordinate contract
+        shell: pwsh
+        run: |
+          $shim = Get-Content src/opengl/gl_d3d12shim.cpp -Raw
+          $backend = Get-Content src/renderer/tr_backend.cpp -Raw
+          foreach ($needle in @('DW_Fog::equal(a.fogState,b.fogState)','DW_Fog::captureEyeZ(key.fogState,g_gl.modelStack.back().m)','const auto& fog=batch.key.fogState;','o.fogCoord = abs(dot(gFogEyeZ, float4(i.pos, 1.0)));')) {
+            if (!$shim.Contains($needle)) { throw "Fog contract missing: $needle" }
+          }
+          if ($shim.Contains('dc->fogEnabled = g_gl.fog') -or $backend.Contains('glDisable( GL_FOG );')) { throw 'Stale fog state path' }
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload intermediate production package
+      - name: Upload 7G test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-Intermediate-Clean-Production-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-7G-Distance-Fog-Stability-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
