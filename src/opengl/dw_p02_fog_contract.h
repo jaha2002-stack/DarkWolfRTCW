@@ -3,6 +3,7 @@
 namespace DW_Fog {
 struct State {
     bool enabled=false;
+    bool finalComposition=false;
     unsigned mode=0;
     float density=0, start=0, end=0;
     float color[4]={};
@@ -14,12 +15,16 @@ inline void captureEyeZ(State& s,const float* m){
 inline bool equal(const State& a,const State& b){
     if(a.enabled!=b.enabled)return false;
     if(!a.enabled)return true;
-    if(a.mode!=b.mode||a.density!=b.density||a.start!=b.start||a.end!=b.end)return false;
+    if(a.finalComposition!=b.finalComposition||a.mode!=b.mode||a.density!=b.density||a.start!=b.start||a.end!=b.end)return false;
     for(int i=0;i<4;++i)if(a.color[i]!=b.color[i]||a.eyeZ[i]!=b.eyeZ[i])return false;
     return true;
 }
 inline float eyeDepth(const State& s,float x,float y,float z){
     return std::fabs(s.eyeZ[0]*x+s.eyeZ[1]*y+s.eyeZ[2]*z+s.eyeZ[3]);
+}
+// Only world distance fog that clears the background belongs in final HDR composition.
+inline bool useFinalComposition(bool worldServerFog,bool linear,bool clearBackground){
+    return worldServerFog && linear && clearBackground;
 }
 inline unsigned pack(unsigned flags,float t){
     t=t<0?0:t>1?1:t;return (flags&255u)|(unsigned(std::floor((1-t)*255+0.5f))<<8u);

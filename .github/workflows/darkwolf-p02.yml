@@ -1,8 +1,8 @@
-name: DarkWolf P02B.7G.2 Fog Composition and Horizon
+name: DarkWolf P02B DEF-011 Clean Production Candidate
 
 on:
   push:
-    branches: [research/p02b-7g2-fog-composition]
+    branches: [production/p02b-def011-fog-scope]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -106,15 +106,26 @@ jobs:
             if (!$shim.Contains($needle)) { throw "Fog contract missing: $needle" }
           }
           if ($shim.Contains('dc->fogEnabled = g_gl.fog') -or $backend.Contains('glDisable( GL_FOG );')) { throw 'Stale fog state path' }
+      - name: Verify DEF-011 fog scope and retained DXR
+        shell: pwsh
+        run: |
+          $shim = Get-Content src/opengl/gl_d3d12shim.cpp -Raw
+          $renderer = Get-Content src/renderer/tr_main.cpp -Raw
+          foreach ($needle in @('fog.finalComposition?2.0f:1.0f','if(gFogEnabled<1.5) return i.attr.x;','if(gFogEnabled<1.5) return float4(0.0,0.0,0.0,1.0);','gFogEnabled>1.5 || ComputeFogFactor(i.fogCoord)>=0.999','if(gFogEnabled<1.5) o.fogCoord=abs(o.fogCoord);')) {
+            if (!$shim.Contains($needle)) { throw "DEF-011 fog scope missing: $needle" }
+          }
+          if (!$renderer.Contains('curfog==&glfogsettings[FOG_CURRENT] && glfogNum==FOG_SERVER') -or !$renderer.Contains('glP02WorldFogCompositionui(0);')) { throw 'World fog ownership contract missing' }
+          $diff = git diff --name-only f30749b59e32e2c511fe3df39c90970bb1bd9631 HEAD -- src/opengl/gl_d3d12raylight.cpp src/game/g_active.cpp src/cgame/cg_view.cpp src/renderer/tr_world.cpp src/renderer/tr_bsp.cpp
+          if ($LASTEXITCODE -ne 0 -or $diff) { throw 'Unexpected change to accepted HDR, physics or geometry' }
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload 7G.2 test package
+      - name: Upload DEF-011 production candidate
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-7G2-Fog-Composition-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-DEF011-Clean-Production-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error

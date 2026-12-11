@@ -7,6 +7,10 @@ static void ck(bool x,const char* msg){if(!x){std::fprintf(stderr,"FAIL %s\n",ms
 int main(){
  {
  DW_Fog::State f; f.enabled=true;f.start=100;f.end=1000;
+ ck(DW_Fog::useFinalComposition(true,true,true),"world linear clear fog uses final HDR");
+ for(int mask=0;mask<7;++mask)ck(!DW_Fog::useFinalComposition((mask&1)!=0,(mask&2)!=0,(mask&4)!=0),"other fog retains accepted 7G path");
+ auto differentScope=f; differentScope.finalComposition=true;
+ ck(!DW_Fog::equal(f,differentScope),"different fog composition scopes cannot batch");
  const float m[16]={0,0,-1,0,0,1,0,0,1,0,0,0,0,0,100,1};
  DW_Fog::captureEyeZ(f,m);
  ck(DW_Fog::eyeDepth(f,200,9,7)==100,"eye depth uses modelview row");

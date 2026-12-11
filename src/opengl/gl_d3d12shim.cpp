@@ -1029,6 +1029,7 @@ struct GLState
 	float currentGeometryFlag = 0.0f;
 
 	bool fog = false;
+	bool fogFinalComposition = false;
 	GLenum fogMode = GL_EXP;
 	GLfloat fogDensity = 1.0f;
 	GLfloat fogStart = 0.0f;
@@ -1943,7 +1944,7 @@ float4 BuildTexturedColor(VSOut i, out float4 sourceColor, out float4 bakedRadia
             // the original product in code units, then linearize the whole
             // response once in DXR. The material still comes from the
             // independent, linearly filtered companion, not sceneColor.
-            if(sourceColor.a==1.0 && gTexEnvMode0<1.5){
+            if(sourceColor.a==1.0 && gTexEnvMode0<1.5 && (gFogEnabled>1.5 || ComputeFogFactor(i.fogCoord)>=0.999)){
                 float3 code=P02BakeEncodeRGB(sourceColor.rgb);
                 if(gTexEnvMode0<0.5)code*=primary.rgb;
                 bakedRadiance=float4(code,gMotionPad.w>=7.5?2.0:1.0);
@@ -2019,6 +2020,7 @@ VSOut VSMain(VSIn i)
     o.prevClip = prevClip;
     // GL fragment-depth fog uses eye-space distance, never projected depth.
     o.fogCoord = dot(gFogEyeZ, float4(i.pos, 1.0));
+    if(gFogEnabled<1.5) o.fogCoord=abs(o.fogCoord);
     o.uv0 = i.uv0;
     o.uv1 = i.uv1;
     o.col = i.col;
@@ -2036,12 +2038,14 @@ VSOut VSMain(VSIn i)
 float4 P02AtmosOutput(float4 legacyColor,float fogCoord){
     if(gMotionPad.w>=9.5 && gMotionPad.w<11.5)
         return saturate(legacyColor);
+    if(gFogEnabled<1.5) return float4(0.0,0.0,0.0,1.0);
     float t=ComputeFogFactor(fogCoord);
     return float4(saturate(gFogColor.rgb)*(1.0-t),t);
 }
 // FP32 position.w: preserve all existing low eight geometry/material bits.
 // Upper byte is quantized fixed-function fog opacity (0 means unchanged).
 float P02FogGeometry(VSOut i){
+    if(gFogEnabled<1.5) return i.attr.x;
     return i.attr.x+256.0*floor((1.0-ComputeFogFactor(i.fogCoord))*255.0+0.5);
 }
 PSOut PSMain(VSOut i)
@@ -2711,6 +2715,7 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
 	}
 	key.fogState.enabled=g_gl.fog;
 	if(key.fogState.enabled){
+		key.fogState.finalComposition=g_gl.fogFinalComposition && g_gl.fogMode==GL_LINEAR;
 		key.fogState.mode=g_gl.fogMode==GL_LINEAR?0u:g_gl.fogMode==GL_EXP2?2u:1u;
 		key.fogState.density=g_gl.fogDensity;
 		key.fogState.start=g_gl.fogStart;
@@ -7162,7 +7167,8 @@ static void QD3D12_FlushQueuedBatches()
 		memcpy(dc->texEnvColor1, batch.key.texEnvColor1, sizeof(dc->texEnvColor1));
 
 		const auto& fog=batch.key.fogState;
-		dc->fogEnabled=fog.enabled?1.0f:0.0f;
+		// 0=disabled, 1=accepted 7G raster fog, 2=world distance final composition.
+		dc->fogEnabled=fog.enabled?(fog.finalComposition?2.0f:1.0f):0.0f;
 		dc->fogMode=float(fog.mode);
 		dc->fogDensity=fog.density;
 		dc->fogStart=fog.start;
@@ -10412,6 +10418,11 @@ PROC WINAPI qd3d12_wglGetProcAddress(LPCSTR name) {
 			return table[i].proc;
 	}
 	return nullptr;
+}
+
+void APIENTRY glP02WorldFogCompositionui(GLuint enabled)
+{
+	g_gl.fogFinalComposition = enabled != 0;
 }
 
 void APIENTRY glFogf(GLenum pname, GLfloat param)

@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "tr_local.h"
+#include "../opengl/dw_p02_fog_contract.h"
 
 trGlobals_t tr;
 
@@ -90,6 +91,11 @@ void R_Fog( glfog_t *curfog ) {
 
 
 	R_FogOn();
+	// Distinguish world-authored distance fog from exponential, sky, portal,
+	// and local water/volume fog; do not reclassify by map name or color.
+	glP02WorldFogCompositionui(DW_Fog::useFinalComposition(
+		curfog==&glfogsettings[FOG_CURRENT] && glfogNum==FOG_SERVER,
+		curfog->mode==GL_LINEAR,curfog->clearscreen));
 
 	// TODO: FIXME: only send changes if necessary
 
@@ -145,6 +151,7 @@ void R_Fog( glfog_t *curfog ) {
 
 // Ridah, allow disabling fog temporarily
 void R_FogOff( void ) {
+	glP02WorldFogCompositionui(0);
 	glDisable( GL_FOG );
 	fogIsOn = qfalse;
 }

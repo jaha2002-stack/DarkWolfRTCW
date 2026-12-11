@@ -1522,6 +1522,7 @@ void APIENTRY glFogiv(GLenum pname, const GLint* params);
 void APIENTRY glFogfv(GLenum pname, const GLfloat* params);
 void APIENTRY glFogi(GLenum pname, GLint param);
 void APIENTRY glFogf(GLenum pname, GLfloat param);
+void APIENTRY glP02WorldFogCompositionui(GLuint enabled);
 
 void APIENTRY glGenQueries(GLsizei n, GLuint* ids);
 void APIENTRY glDeleteQueries(GLsizei n, const GLuint* ids);
