@@ -18,6 +18,8 @@ jobs:
         configuration: [Release]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: microsoft/setup-msbuild@v2
       - name: Verify canonical Lab sources
         shell: pwsh
