@@ -1607,6 +1607,18 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		backEnd.refdef.vieworg[1],
 		backEnd.refdef.vieworg[2]);
 
+	// Main-view camera motion evidence, in the existing diagnostic telemetry.
+	// Exclude portal and skybox views, which have unrelated camera origins.
+	if(QD3D12_P01Enabled() && !backEnd.viewParms.isPortal &&
+		!(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL))){
+		const auto& scene=backEnd.refdef;
+		QD3D12_P01Sample("p02b7b_view_x",double(scene.vieworg[0]));
+		QD3D12_P01Sample("p02b7b_view_y",double(scene.vieworg[1]));
+		QD3D12_P01Sample("p02b7b_view_z",double(scene.vieworg[2]));
+		QD3D12_P01Sample("p02b7b_view_fx",double(scene.viewaxis[0][0]));
+		QD3D12_P01Sample("p02b7b_view_fy",double(scene.viewaxis[0][1]));
+		QD3D12_P01Sample("p02b7b_view_fz",double(scene.viewaxis[0][2]));
+	}
 	// Capture-only camera and projection evidence for stationary shimmer.
 	if(QD3D12_IsFinalCaptureRequested() && !backEnd.viewParms.isPortal){
 		const auto& scene=backEnd.refdef;

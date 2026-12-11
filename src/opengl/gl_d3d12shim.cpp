@@ -1179,6 +1179,7 @@ struct GLState
 	UINT textureAnisotropy = 0;
 	UINT textureUVMode = 0;
 	UINT textureLODMode = 0;
+	UINT p02b7CutoutMode = 0;
 	bool textureAudit = false;
 	UINT64 lodDraws[3] = {};
 	UINT64 samplingDraws[3][2] = {};
@@ -2716,6 +2717,26 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
     if((semantic==3||semantic==4||semantic==7)&&key.p02BaseSemantic!=semantic && g_gl.framePhase==QD3D12_FRAME_LOW_RES)++g_gl.p02TerrainRejected;
 	if(coverage && (key.p02BaseSemantic==1||key.p02BaseSemantic==2))key.p02BaseSemantic+=4;
 	if(coverage && key.p02BaseSemantic==8)key.p02BaseSemantic=9;
+	// P02B7B: isolate texture footprint and depth competition independently.
+	// Never modify blended, unvalidated, ARB, HUD, or explicit polygon-offset draws.
+	const bool cutoutCandidate=(key.p02BaseSemantic==5||key.p02BaseSemantic==6||key.p02BaseSemantic==9)
+		&& !g_gl.polygonOffsetFill && g_gl.framePhase==QD3D12_FRAME_LOW_RES
+		&& !g_currentWindow->isPbuffer && key.depthWrite && key.depthTest
+		&& (key.depthFunc==GL_LEQUAL||key.depthFunc==GL_LESS);
+	const bool cutoutAF=cutoutCandidate && tex0->texture && tex0->texture->GetDesc().MipLevels>1
+		&& tex0->minFilter==GL_LINEAR_MIPMAP_LINEAR && tex0->magFilter==GL_LINEAR && key.textureUVMode==2;
+	// 5 can have a following depth-equal lightmap pass; do not bias it.
+	const bool cutoutBias=cutoutCandidate && (key.p02BaseSemantic==6||key.p02BaseSemantic==9);
+	if(g_gl.p02b7CutoutMode==1 && cutoutAF){
+		key.textureAnisotropy=16;key.textureLODMode=0;
+	}
+	if(g_gl.p02b7CutoutMode==2 && cutoutBias){
+		key.depthBias=-32;
+	}
+	if(g_gl.textureAudit && cutoutCandidate && QD3D12_IsFinalCaptureRequested())
+		Com_Printf("P02B7B_CUTOUT frame=%llu id=%u semantic=%u mode=%u afEligible=%u biasEligible=%u af=%u lod=%u depthBias=%d\n",
+			(unsigned long long)QD3D12_CurrentProfileStamp().frame,(unsigned)tex0->glId,key.p02BaseSemantic,g_gl.p02b7CutoutMode,
+			(unsigned)cutoutAF,(unsigned)cutoutBias,key.textureAnisotropy,key.textureLODMode,key.depthBias);
 	// Record actual low-resolution color overlays, not guessed shader names.
 	// Known terrain/lightmap blends retain their established semantics.
 	if(!key.useARBPrograms && g_gl.blend && !(key.depthTest&&key.depthWrite) && (key.colorWriteMask&7) && !key.p02BaseSemantic){
@@ -5500,6 +5521,7 @@ void QD3D12_Present()
 				QD3D12_P01Sample("aa_bench_actual_mode", double(g_gl.aaBenchmarkActualMode));
 			}
 			QD3D12_P01Sample("p02b7_lod_mode",double(g_gl.textureLODMode));
+			QD3D12_P01Sample("p02b7b_cutout_mode",double(g_gl.p02b7CutoutMode));
 			QD3D12_P01Sample("p02b_lightmap_mode", double(g_p02BLightmapAuditMode));
 			QD3D12_P01Sample("present_sync_interval", double(interval));
 			QD3D12_P01Sample("present_cpu_ms", (after.QuadPart - before.QuadPart) * scale);
@@ -11275,7 +11297,10 @@ void APIENTRY glNativeEdgeAAModeui(GLuint mode)
 
 void APIENTRY glTextureLODModeui(GLuint mode)
 {
-	g_gl.textureLODMode = mode <= 2 ? mode : 0u;
+	// Modes 3/4 retain the accepted opaque -0.25 LOD. Only the cutout
+	// experiment differs. Internal LOD indices remain strictly 0..2.
+	g_gl.p02b7CutoutMode=mode==3?1u:mode==4?2u:0u;
+	g_gl.textureLODMode=(mode==3||mode==4)?1u:mode<=2?mode:0u;
 }
 
 void APIENTRY glGeometryFlagf(GLfloat flag)
