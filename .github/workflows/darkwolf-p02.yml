@@ -117,8 +117,15 @@ jobs:
             if (!$shim.Contains($needle)) { throw "DEF-011 fog scope missing: $needle" }
           }
           if (!$renderer.Contains('curfog==&glfogsettings[FOG_CURRENT] && glfogNum==FOG_SERVER') -or !$renderer.Contains('glP02WorldFogCompositionui(0);')) { throw 'World fog ownership contract missing' }
-          $diff = git diff --name-only f30749b59e32e2c511fe3df39c90970bb1bd9631 HEAD -- src/game/g_active.cpp src/cgame/cg_view.cpp src/renderer/tr_world.cpp src/renderer/tr_bsp.cpp
-          if ($LASTEXITCODE -ne 0 -or $diff) { throw 'Unexpected change to accepted HDR, physics or geometry' }
+          $diff = git diff --name-only f30749b59e32e2c511fe3df39c90970bb1bd9631 HEAD -- src/game/g_active.cpp src/cgame/cg_view.cpp src/renderer/tr_world.cpp
+          if ($LASTEXITCODE -ne 0 -or $diff) { throw 'Unexpected change to accepted physics or world geometry' }
+          # The production BSP file may differ only in the opt-in diagnostic gates.
+          $oldBsp = (git show 'f30749b59e32e2c511fe3df39c90970bb1bd9631:src/renderer/tr_bsp.cpp') -join ([string][char]10)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot read accepted BSP source' }
+          $expectedBsp = $oldBsp.Replace('#include "tr_local.h"',('#include "tr_local.h"' + [char]10 + '#include "../opengl/gl_d3d12profile.h"'))
+          $expectedBsp = $expectedBsp.Replace('        ri.Printf(PRINT_ALL,"P02B7C_PAIR','        if (QD3D12_P01Enabled()) ri.Printf(PRINT_ALL,"P02B7C_PAIR').Replace('    ri.Printf(PRINT_ALL,"P02B7C_MAP','    if (QD3D12_P01Enabled()) ri.Printf(PRINT_ALL,"P02B7C_MAP')
+          $actualBsp = (Get-Content src/renderer/tr_bsp.cpp) -join ([string][char]10)
+          if ($actualBsp -cne $expectedBsp) { throw 'BSP differs beyond the three permitted diagnostic-only edits' }
       - name: Verify native startup profile and shader invariance
         shell: pwsh
         run: |
