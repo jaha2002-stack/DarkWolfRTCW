@@ -1,8 +1,8 @@
-name: DarkWolf P02B.8A Visual Defect Closure
+name: DarkWolf P02B.8B Reticle Viewport Alignment
 
 on:
   push:
-    branches: [research/p02b-8a-visual-defect-closure]
+    branches: [research/p02b-8b-reticle-viewport]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -175,15 +175,26 @@ jobs:
           if (!$shim.Contains('void QD3D12_PreloadTexture(GLuint texture)')) { throw 'Missing residency-only preload' }
           $diff = git diff --name-only d86799bb562f94c62f3c1583202bd5848e2bf9d2 HEAD -- src/qcommon/common.cpp src/qcommon/dw_p02_native_profile.h src/game/g_active.cpp src/cgame/cg_view.cpp src/renderer/tr_main.cpp src/renderer/tr_world.cpp src/renderer/tr_bsp.cpp src/opengl/dw_p02_fog_contract.h
           if ($LASTEXITCODE -ne 0 -or $diff) { throw 'Accepted startup, fog, physics or world geometry modified' }
+      - name: Verify reticle-only scope and accepted 8A invariance
+        shell: pwsh
+        run: |
+          $cg = Get-Content src/cgame/cg_draw.cpp -Raw
+          if (!$cg.Contains('CG_AimView().centered(x,y,w,h)') -or !$cg.Contains('CG_AimMask(80,560,color)') -or !$cg.Contains('CG_AimMask(0,640,color)')) { throw 'Unified reticle viewport missing' }
+          if ($cg.Contains('x + cg.refdef.x + 0.5 * ( cg.refdef.width - w )')) { throw 'Double widescreen bias remains' }
+          $changed = @(git diff --name-only 2fbbff3acbb263bb456db4ca16e1cecaa9eee83d HEAD -- src)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted 8A source' }
+          foreach ($file in $changed) {
+            if ($file -notin @('src/cgame/cg_draw.cpp','src/cgame/dw_p02_aim_viewport.h')) { throw "Unrelated engine change: $file" }
+          }
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload P02B.8A test package
+      - name: Upload P02B.8B test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-8A-Visual-Defect-Closure-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-8B-Reticle-Viewport-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error

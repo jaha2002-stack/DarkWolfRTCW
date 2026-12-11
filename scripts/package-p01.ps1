@@ -105,6 +105,7 @@ try {
         'src/renderer/tr_init.cpp',
         'src/renderer/dw_p02_visual_defect_contract.h',
         'src/cgame/cg_draw.cpp',
+        'src/cgame/dw_p02_aim_viewport.h',
         'src/renderer/tr_local.h'
     )
     if ($Stage -eq 'P02') {

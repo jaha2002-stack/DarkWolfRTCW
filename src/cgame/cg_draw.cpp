@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 // active (after loading) gameplay
 
 #include "cg_local.h"
+#include "dw_p02_aim_viewport.h"
 #include "../ui/ui_shared.h"
 
 //----(SA) added to make it easier to raise/lower our statsubar by only changing one thing
@@ -2037,14 +2038,45 @@ CROSSHAIRS
 CG_DrawWeapReticle
 ==============
 */
+// The optical axis and all reticle primitives use the same viewport transform.
+static DW_Aim::View CG_AimView() {
+    return DW_Aim::View({float(cg.refdef.x),float(cg.refdef.y),
+                         float(cg.refdef.width),float(cg.refdef.height)});
+}
+
+static void CG_AimPixelFill(const DW_Aim::Rect& r,const float* color) {
+    if (r.w<=0.0f || r.h<=0.0f) return;
+    sys->R_SetColor(color);
+    sys->R_DrawStretchPic(r.x,r.y,r.w,r.h,0,0,0,1,cgs.media.whiteShader);
+    sys->R_SetColor(NULL);
+}
+
+static void CG_AimFillRect(float x,float y,float w,float h,const float* color) {
+    CG_AimPixelFill(CG_AimView().rect(x,y,w,h),color);
+}
+
+static void CG_AimPic(float x,float y,float w,float h,float s0,float t0,float s1,float t1,qhandle_t shader) {
+    const auto r=CG_AimView().rect(x,y,w,h);
+    if (r.w>0.0f && r.h>0.0f && shader)
+        sys->R_DrawStretchPic(r.x,r.y,r.w,r.h,s0,t0,s1,t1,shader);
+}
+
+static void CG_AimMask(float left,float right,const float* color) {
+    const auto view=CG_AimView();
+    const auto v=view.viewport;
+    const auto opening=view.rect(left,0,right-left,480);
+    CG_AimPixelFill({v.x,v.y,v.w,opening.y-v.y},color);
+    CG_AimPixelFill({v.x,opening.y+opening.h,v.w,v.y+v.h-opening.y-opening.h},color);
+    CG_AimPixelFill({v.x,opening.y,opening.x-v.x,opening.h},color);
+    CG_AimPixelFill({opening.x+opening.w,opening.y,v.x+v.w-opening.x-opening.w,opening.h},color);
+}
+
 static void CG_DrawWeapReticle( void ) {
 	int weap;
 	vec4_t color = {0, 0, 0, 1};
 	vec4_t snoopercolor = {0.7, .8, 0.7, 0};    // greenish
 	float snooperBrightness;
-	float x = 80, y, w = 240, h = 240;
-
-	CG_AdjustFrom640( &x, &y, &w, &h );
+	const float x = 80, w = 240, h = 240;
 
 	weap = cg.weaponSelect;
 
@@ -2058,26 +2090,24 @@ static void CG_DrawWeapReticle( void ) {
 
 
 		// sides
-		CG_FillRect( 0, 0, 80, 480, color );
-		CG_FillRect( 560, 0, 80, 480, color );
+		CG_AimMask(80,560,color);
 
 		// center
 		if ( cgs.media.reticleShaderSimpleQ ) {
-			sys->R_DrawStretchPic( x, 0, w, h, 0, 0, 1, 1, cgs.media.reticleShaderSimpleQ );    // tl
-			sys->R_DrawStretchPic( x + w, 0, w, h, 1, 0, 0, 1, cgs.media.reticleShaderSimpleQ );  // tr
-			sys->R_DrawStretchPic( x, h, w, h, 0, 1, 1, 0, cgs.media.reticleShaderSimpleQ );    // bl
-			sys->R_DrawStretchPic( x + w, h, w, h, 1, 1, 0, 0, cgs.media.reticleShaderSimpleQ );  // br
+			CG_AimPic( x, 0, w, h, 0, 0, 1, 1, cgs.media.reticleShaderSimpleQ );    // tl
+			CG_AimPic( x + w, 0, w, h, 1, 0, 0, 1, cgs.media.reticleShaderSimpleQ );  // tr
+			CG_AimPic( x, h, w, h, 0, 1, 1, 0, cgs.media.reticleShaderSimpleQ );    // bl
+			CG_AimPic( x + w, h, w, h, 1, 1, 0, 0, cgs.media.reticleShaderSimpleQ );  // br
 		}
 
 		// hairs
-		CG_FillRect( 84, 239, 177, 2, color );   // left
-		CG_FillRect( 320, 242, 1, 58, color );   // center top
-		CG_FillRect( 319, 300, 2, 178, color );  // center bot
-		CG_FillRect( 380, 239, 177, 2, color );  // right
+		CG_AimFillRect( 84, 239, 177, 2, color );   // left
+		CG_AimFillRect( 320, 242, 1, 58, color );   // center top
+		CG_AimFillRect( 319, 300, 2, 178, color );  // center bot
+		CG_AimFillRect( 380, 239, 177, 2, color );  // right
 	} else if ( weap == WP_SNOOPERSCOPE ) {
 		// sides
-		CG_FillRect( 0, 0, 80, 480, color );
-		CG_FillRect( 560, 0, 80, 480, color );
+		CG_AimMask(80,560,color);
 
 		// center
 
@@ -2091,52 +2121,51 @@ static void CG_DrawWeapReticle( void ) {
 //----(SA)	end
 
 		if ( cgs.media.snooperShaderSimple ) {
-			CG_DrawPic( 80, 0, 480, 480, cgs.media.snooperShaderSimple );
+			CG_AimPic(80,0,480,480,0,0,1,1,cgs.media.snooperShaderSimple);
 		}
 
 		// hairs
 
-		CG_FillRect( 310, 120, 20, 1, color );   //					-----
-		CG_FillRect( 300, 160, 40, 1, color );   //				-------------
-		CG_FillRect( 310, 200, 20, 1, color );   //					-----
+		CG_AimFillRect( 310, 120, 20, 1, color );   //					-----
+		CG_AimFillRect( 300, 160, 40, 1, color );   //				-------------
+		CG_AimFillRect( 310, 200, 20, 1, color );   //					-----
 
-		CG_FillRect( 140, 239, 360, 1, color );  // horiz ---------------------------
+		CG_AimFillRect( 140, 239, 360, 1, color );  // horiz ---------------------------
 
-		CG_FillRect( 310, 280, 20, 1, color );   //					-----
-		CG_FillRect( 300, 320, 40, 1, color );   //				-------------
-		CG_FillRect( 310, 360, 20, 1, color );   //					-----
+		CG_AimFillRect( 310, 280, 20, 1, color );   //					-----
+		CG_AimFillRect( 300, 320, 40, 1, color );   //				-------------
+		CG_AimFillRect( 310, 360, 20, 1, color );   //					-----
 
 
 
-		CG_FillRect( 400, 220, 1, 40, color );   // l
+		CG_AimFillRect( 400, 220, 1, 40, color );   // l
 
-		CG_FillRect( 319, 60, 1, 360, color );   // vert
+		CG_AimFillRect( 319, 60, 1, 360, color );   // vert
 
-		CG_FillRect( 240, 220, 1, 40, color );   // r
+		CG_AimFillRect( 240, 220, 1, 40, color );   // r
 	} else if ( weap == WP_FG42SCOPE ) {
 		// sides
-		CG_FillRect( 0, 0, 80, 480, color );
-		CG_FillRect( 560, 0, 80, 480, color );
+		CG_AimMask(80,560,color);
 
 		// center
 		if ( cgs.media.reticleShaderSimpleQ ) {
-			sys->R_DrawStretchPic( x,   0, w, h, 0, 0, 1, 1, cgs.media.reticleShaderSimpleQ );  // tl
-			sys->R_DrawStretchPic( x + w, 0, w, h, 1, 0, 0, 1, cgs.media.reticleShaderSimpleQ );  // tr
-			sys->R_DrawStretchPic( x,   h, w, h, 0, 1, 1, 0, cgs.media.reticleShaderSimpleQ );  // bl
-			sys->R_DrawStretchPic( x + w, h, w, h, 1, 1, 0, 0, cgs.media.reticleShaderSimpleQ );  // br
+			CG_AimPic( x,   0, w, h, 0, 0, 1, 1, cgs.media.reticleShaderSimpleQ );  // tl
+			CG_AimPic( x + w, 0, w, h, 1, 0, 0, 1, cgs.media.reticleShaderSimpleQ );  // tr
+			CG_AimPic( x,   h, w, h, 0, 1, 1, 0, cgs.media.reticleShaderSimpleQ );  // bl
+			CG_AimPic( x + w, h, w, h, 1, 1, 0, 0, cgs.media.reticleShaderSimpleQ );  // br
 		}
 
 		// hairs
-		CG_FillRect( 84, 239, 150, 3, color );   // left
-		CG_FillRect( 234, 240, 173, 1, color );  // horiz center
-		CG_FillRect( 407, 239, 150, 3, color );  // right
+		CG_AimFillRect( 84, 239, 150, 3, color );   // left
+		CG_AimFillRect( 234, 240, 173, 1, color );  // horiz center
+		CG_AimFillRect( 407, 239, 150, 3, color );  // right
 
 
-		CG_FillRect( 319, 2,   3, 151, color );  // top center top
-		CG_FillRect( 320, 153, 1, 114, color );  // top center bot
+		CG_AimFillRect( 319, 2,   3, 151, color );  // top center top
+		CG_AimFillRect( 320, 153, 1, 114, color );  // top center bot
 
-		CG_FillRect( 320, 241, 1, 87, color );   // bot center top
-		CG_FillRect( 319, 327, 3, 151, color );  // bot center bot
+		CG_AimFillRect( 320, 241, 1, 87, color );   // bot center top
+		CG_AimFillRect( 319, 327, 3, 151, color );  // bot center bot
 	}
 }
 
@@ -2151,25 +2180,25 @@ CG_DrawBinocReticle
 static void CG_DrawBinocReticle( void ) {
 	// an alternative.  This gives nice sharp lines at the expense of a few extra polys
 	vec4_t color = {0, 0, 0, 1};
-	float x, y, w = 320, h = 240;
+	const float w = 320, h = 240;
+	CG_AimMask(0,640,color);
 
 	if ( cgs.media.binocShaderSimpleQ ) {
-		CG_AdjustFrom640( &x, &y, &w, &h );
-		sys->R_DrawStretchPic( 0, 0, w, h, 0, 0, 1, 1, cgs.media.binocShaderSimpleQ );  // tl
-		sys->R_DrawStretchPic( w, 0, w, h, 1, 0, 0, 1, cgs.media.binocShaderSimpleQ );  // tr
-		sys->R_DrawStretchPic( 0, h, w, h, 0, 1, 1, 0, cgs.media.binocShaderSimpleQ );  // bl
-		sys->R_DrawStretchPic( w, h, w, h, 1, 1, 0, 0, cgs.media.binocShaderSimpleQ );  // br
+		CG_AimPic( 0, 0, w, h, 0, 0, 1, 1, cgs.media.binocShaderSimpleQ );  // tl
+		CG_AimPic( w, 0, w, h, 1, 0, 0, 1, cgs.media.binocShaderSimpleQ );  // tr
+		CG_AimPic( 0, h, w, h, 0, 1, 1, 0, cgs.media.binocShaderSimpleQ );  // bl
+		CG_AimPic( w, h, w, h, 1, 1, 0, 0, cgs.media.binocShaderSimpleQ );  // br
 	}
 
-	CG_FillRect( 146, 239, 348, 1, color );
+	CG_AimFillRect( 146, 239, 348, 1, color );
 
-	CG_FillRect( 188, 234, 1, 13, color );   // ll
-	CG_FillRect( 234, 226, 1, 29, color );   // l
-	CG_FillRect( 274, 234, 1, 13, color );   // lr
-	CG_FillRect( 320, 213, 1, 55, color );   // center
-	CG_FillRect( 360, 234, 1, 13, color );   // rl
-	CG_FillRect( 406, 226, 1, 29, color );   // r
-	CG_FillRect( 452, 234, 1, 13, color );   // rr
+	CG_AimFillRect( 188, 234, 1, 13, color );   // ll
+	CG_AimFillRect( 234, 226, 1, 29, color );   // l
+	CG_AimFillRect( 274, 234, 1, 13, color );   // lr
+	CG_AimFillRect( 320, 213, 1, 55, color );   // center
+	CG_AimFillRect( 360, 234, 1, 13, color );   // rl
+	CG_AimFillRect( 406, 226, 1, 29, color );   // r
+	CG_AimFillRect( 452, 234, 1, 13, color );   // rr
 }
 
 void CG_FinishWeaponChange( int lastweap, int newweap ); // JPW NERVE
@@ -2209,9 +2238,9 @@ static void CG_DrawCrosshair( void ) {
 //		CG_FillRect (319, 242, 2, 16, hcolor);	// vertical
 
 		// option 2
-		CG_FillRect( 305, 240, 30, 2, hcolor );  // horizontal
-		CG_FillRect( 314, 256, 12, 2, hcolor );  // horizontal2
-		CG_FillRect( 319, 242, 2, 32, hcolor );  // vertical
+		CG_AimFillRect( 305, 240, 30, 2, hcolor );  // horizontal
+		CG_AimFillRect( 314, 256, 12, 2, hcolor );  // horizontal2
+		CG_AimFillRect( 319, 242, 2, 32, hcolor );  // vertical
 
 		return;
 	}
@@ -2250,7 +2279,7 @@ static void CG_DrawCrosshair( void ) {
 
 		if ( !friendInSights ) {
 			if ( !cg.snap->ps.leanf ) {     // no crosshair while leaning
-				CG_FillRect( 319, 239, 2, 2, hcolor );      // dot
+				CG_AimFillRect( 319, 239, 2, 2, hcolor );      // dot
 			}
 			return;
 		}
@@ -2339,7 +2368,7 @@ static void CG_DrawCrosshair( void ) {
 
 	x = cg_crosshairX.integer;
 	y = cg_crosshairY.integer;
-	CG_AdjustFrom640( &x, &y, &w, &h );
+	const auto aimRect = CG_AimView().centered(x,y,w,h);
 
 //----(SA)	modified
 	if ( friendInSights ) {
@@ -2351,9 +2380,7 @@ static void CG_DrawCrosshair( void ) {
 
 	// NERVE - SMF - modified, fixes crosshair offset in shifted/scaled 3d views
 	// (SA) also breaks scaled view...
-	sys->R_DrawStretchPic(  x + cg.refdef.x + 0.5 * ( cg.refdef.width - w ),
-							y + cg.refdef.y + 0.5 * ( cg.refdef.height - h ),
-							w, h, 0, 0, 1, 1, hShader );
+	sys->R_DrawStretchPic(aimRect.x,aimRect.y,aimRect.w,aimRect.h,0,0,1,1,hShader);
 }
 
 

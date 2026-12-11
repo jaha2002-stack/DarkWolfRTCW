@@ -2,10 +2,29 @@
 #include "../src/opengl/dw_p02b_color_contract.h"
 #include "../src/opengl/dw_p02_fog_contract.h"
 #include "../src/renderer/dw_p02_visual_defect_contract.h"
+#include "../src/cgame/dw_p02_aim_viewport.h"
 #include <cstdlib>
 #include <cstdio>
 static void ck(bool x,const char* msg){if(!x){std::fprintf(stderr,"FAIL %s\n",msg);std::exit(1);}}
 int main(){
+ {
+ const DW_Aim::Rect views[]={{0,0,640,480},{0,0,1280,720},{0,0,1920,1080},{0,0,3440,1440},{0,0,1280,1024},{192,108,1536,864},{0,81,1920,918}};
+ for(const auto& v:views){
+    const DW_Aim::View a(v);
+    const auto center=a.centered(0,0,24,24);
+    ck(std::fabs(center.x+center.w/2-(v.x+v.w/2))<0.001f,"crosshair centered horizontally");
+    ck(std::fabs(center.y+center.h/2-(v.y+v.h/2))<0.001f,"crosshair centered vertically");
+    const auto moved=a.centered(10,-5,24,24);
+    ck(std::fabs(moved.x-center.x-10*a.scale)<0.001f && std::fabs(moved.y-center.y+5*a.scale)<0.001f,"user offsets applied once");
+    const auto scope=a.rect(80,0,480,480);
+    ck(std::fabs(scope.w-scope.h)<0.001f && std::fabs(scope.x+scope.w/2-(v.x+v.w/2))<0.001f && std::fabs(scope.y+scope.h/2-(v.y+v.h/2))<0.001f,"circular scope centered");
+    const auto q0=a.rect(80,0,240,240), q3=a.rect(320,240,240,240);
+    ck(std::fabs(q0.x+q0.w-q3.x)<0.001f && std::fabs(q0.y+q0.h-q3.y)<0.001f,"scope quadrants meet");
+    const auto full=a.rect(0,0,640,480);
+    ck(full.x>=v.x-0.001f && full.y>=v.y-0.001f && full.x+full.w<=v.x+v.w+0.001f && full.y+full.h<=v.y+v.h+0.001f,"reticles inside viewport");
+ }
+ }
+
  {
  using namespace DW_VisualDefects;
  for(unsigned g=0;g<4;++g)for(unsigned m=0;m<14;++m)for(unsigned f=0;f<256;++f)for(unsigned v=0;v<2;++v){
