@@ -1594,29 +1594,6 @@ void CG_DrawActiveFrame( int serverTime, stereoFrame_t stereoView, qboolean demo
 	CG_CalcShakeCamera();
 	CG_ApplyShakeCamera();
 
-	// Read-only decomposition of predicted position and presentation offsets.
-	// cgame is a separate DLL; use the existing engine console collector.
-	if (!cg.demoPlayback && !cg.renderingThirdPerson && cg.snap &&
-		cg.predictedPlayerState.pm_type == PM_NORMAL) {
-		char audit[16];
-		sys->Cvar_VariableStringBuffer("g_dwCollisionAudit",audit,sizeof(audit));
-		if (audit[0]=='1' && audit[1]=='\0') {
-			static int lastAudit = -1;
-			if (lastAudit < 0 || cg.time < lastAudit || cg.time-lastAudit >= 100) {
-				lastAudit=cg.time;
-				const auto& ps=cg.predictedPlayerState;
-				CG_Printf("P02B7F_CLIENT time=%d cmd=%d snapTime=%d snapCmd=%d predX=%.6f predY=%.6f predZ=%.6f snapZ=%.6f nextZ=%.6f predVZ=%.6f ground=%d snapGround=%d errZ=%.6f errTime=%d eyeZ=%.6f viewHeight=%d step=%.6f stepTime=%d land=%.6f landTime=%d duck=%.6f duckTime=%d kickZ=%.6f\n",
-					cg.time,ps.commandTime,cg.snap->serverTime,cg.snap->ps.commandTime,
-					ps.origin[0],ps.origin[1],ps.origin[2],cg.snap->ps.origin[2],
-					cg.nextSnap ? cg.nextSnap->ps.origin[2] : cg.snap->ps.origin[2],
-					ps.velocity[2],ps.groundEntityNum,cg.snap->ps.groundEntityNum,
-					cg.predictedError[2],cg.predictedErrorTime,cg.refdef.vieworg[2],
-					ps.viewheight,double(cg.stepChange),cg.stepTime,double(cg.landChange),cg.landTime,
-					double(cg.duckChange),cg.duckTime,cg.kick_origin[2]);
-			}
-		}
-	}
-
 	DEBUGTIME
 
 	// RF, draw the skyboxportal
