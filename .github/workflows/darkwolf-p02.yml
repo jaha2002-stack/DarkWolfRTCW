@@ -85,25 +85,12 @@ jobs:
           if ($client -notmatch 'cg_pmove\.trace = CG_TraceCapsule;') { throw 'Client capsule prediction missing' }
           if ($dispatch -notmatch '::SV_Trace\(results, start, mins, maxs, end, passEntityNum, contentmask, qtrue\);') { throw 'Server capsule implementation missing' }
           $view = Get-Content src/cgame/cg_view.cpp -Raw
-          $profile = Get-Content test-cfgs/p02-stability.cfg -Raw
+          $profile = Get-Content test-cfgs/p02-stability.cfg
           if ($server -match 'g_dwPlayerCapsule|g_dwCollisionAudit|P02B7F_SERVER' -or $view -match 'P02B7F_CLIENT|g_dwCollisionAudit') { throw 'Temporary collision diagnostics remain' }
           foreach ($line in @('set r_dwP02CoplanarFix 1','set r_dwP02IndependentAlbedo 3','set r_dxrNativeEdgeAA 1','set com_maxfps 75','set r_swapInterval 1')) {
-            if ($profile -notmatch ('(?m)^' + [regex]::Escape($line) + '\r?
-      - name: Build x64 runtime
-        shell: pwsh
-        run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
-      - name: Package and hash stability tools
-        shell: pwsh
-        run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload intermediate production package
-        uses: actions/upload-artifact@v4
-        with:
-          name: DarkWolf-P02B-Intermediate-Clean-Production-Windows-x64-${{ matrix.configuration }}
-          path: dist/**
-          if-no-files-found: error
-)) { throw "Accepted setting missing: $line" }
+            if ($line -notin $profile) { throw "Accepted setting missing: $line" }
           }
-          if ($profile -match '(?m)^bind F[1-4] ' -or $profile -match 'g_dwPlayerCapsule|g_dwCollisionAudit') { throw 'Diagnostic mode switch remains' }
+          if ($profile -match '^bind F[1-4] |g_dwPlayerCapsule|g_dwCollisionAudit') { throw 'Diagnostic mode switch remains' }
           $acceptedShader = Get-Content (Join-Path $env:RUNNER_TEMP 'p01-shader.json') -Raw | ConvertFrom-Json
           if ($acceptedShader.hlslSha256 -ne 'fc24f049e4a64bf7f68374f324ee7c8830673f623cc90aeb2d75db0d1b816c48') { throw 'Accepted HLSL changed' }
           Write-Host 'P02B production source contract PASS (not runtime collision validation)'
