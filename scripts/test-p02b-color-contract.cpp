@@ -3,10 +3,39 @@
 #include "../src/opengl/dw_p02_fog_contract.h"
 #include "../src/renderer/dw_p02_visual_defect_contract.h"
 #include "../src/cgame/dw_p02_aim_viewport.h"
+#include "../src/opengl/dw_def005_blas_arena.h"
 #include <cstdlib>
 #include <cstdio>
 static void ck(bool x,const char* msg){if(!x){std::fprintf(stderr,"FAIL %s\n",msg);std::exit(1);}}
 int main(){
+ {
+ using namespace DW_BLAS;
+ Size used=0,a=0,b=0,off=0;
+ ck(append(used,36,InputAlignment,a)&&a==0&&append(used,12,InputAlignment,b)&&b==48&&used==60,"static input nonoverlap and alignment");
+ Size overflow=UINT64_MAX-3;
+ ck(!append(overflow,16,InputAlignment,off)&&overflow==UINT64_MAX-3,"input overflow rejected");
+ ck(!DW_BLAS::align(UINT64_MAX,Alignment,off),"AS alignment overflow rejected");
+ std::vector<Size> pages; size_t p=0;
+ ck(resultSlice(pages,1,p,a)&&p==0&&a==0&&pages[0]==256,"first BLAS aligned");
+ ck(resultSlice(pages,257,p,b)&&p==0&&b==256&&pages[0]==768,"distinct aligned BLAS range");
+ ck(resultSlice(pages,PageLimit,p,off)&&p==1&&off==0&&pages[1]==PageLimit,"exact full page");
+ ck(resultSlice(pages,PageLimit+256,p,off)&&p==2&&off==0&&pages[2]==PageLimit+256,"oversized result not dropped");
+ ck(resultSlice(pages,256,p,off)&&p==3&&off==0,"oversized page not reused");
+ Size cursor=0; bool wrap=false;
+ ck(scratchSlice(1024,256,cursor,off,wrap)&&off==0&&!wrap,"scratch first range");
+ ck(scratchSlice(1024,768,cursor,off,wrap)&&off==256&&!wrap&&cursor==1024,"scratch exact fit");
+ ck(scratchSlice(1024,512,cursor,off,wrap)&&off==0&&wrap,"scratch reuse requires barrier");
+ ck(!scratchSlice(1024,1280,cursor,off,wrap),"scratch rejects overrun");
+ ck(!scratchSlice(1024,1,cursor,off,wrap),"scratch rejects unaligned size");
+ ck(addScratchBudget(PageLimit-256,512)==PageLimit,"bounded scratch budget");
+ for(unsigned i=0;i<10000;++i) {
+    const Size bytes=256*(1+(i%17)); const Size old=pages.back();
+    ck(resultSlice(pages,bytes,p,off)&&off%Alignment==0&&off+bytes==pages[p],"many nonoverlapping result slices");
+    if(off) ck(off==old,"page cursor monotone");
+ }
+ std::puts("DEF005 BLAS ARENA CONTRACT PASS");
+ }
+
  {
  const DW_Aim::Rect views[]={{0,0,640,480},{0,0,1280,720},{0,0,1920,1080},{0,0,3440,1440},{0,0,1280,1024},{192,108,1536,864},{0,81,1920,918}};
  for(const auto& v:views){
