@@ -1,8 +1,8 @@
-name: DarkWolf P02B.8B.2 Material-Aware Metallic Specular
+name: DarkWolf P02B.8B.2 Preliminary Clean Production
 
 on:
   push:
-    branches: [research/p02b-8b2-material-aware-specular]
+    branches: [production/p02b-8b2-preliminary-clean]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -210,15 +210,24 @@ jobs:
           foreach ($needle in @('bool cutoutMetal = materialClass == 14u;','if (cutoutMetal && !firstPersonViewModel)','case 15u: mapSpecScale = 0.35; mapSpecPower = 32.0;','case 5u: case 8u: case 14u: strength = 1.0; power = 48.0;')) {
             if (!$ray.Contains($needle)) { throw "Material response contract missing: $needle" }
           }
+      - name: Verify exact owner-accepted runtime and package inputs
+        shell: pwsh
+        run: |
+          $changed = @(git diff --name-only cf9fc5e27c62ede3c49b737a9dcf6d35c0a3ef77 HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare owner-accepted source' }
+          foreach ($file in $changed) {
+            if ($file -notin @('.github/workflows/darkwolf-p02.yml')) { throw "Unexpected production source change: $file" }
+          }
+          Write-Host 'Owner accepted Run 48966556080; previous protected Run 48770842261; no BLAS changes.'
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload P02B.8B.2 test package
+      - name: Upload P02B.8B.2 preliminary clean production package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-8B2-Material-Aware-Specular-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-8B2-Preliminary-Clean-Production-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
