@@ -2757,10 +2757,29 @@ R"DXRHLSL(    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
                 // 0.4 * 8 reproduces the previously tested ambient level 3.2;
                 // local map diffuse is separately strengthened in F2/F3.
                 ambientFill += light.color * (intensity * 0.40);
-                // The camera fill is an ambient surrogate, not a physical flashlight.
-                // Preserve only the existing first-person metallic weapon response.
-                if (!classifiedMetal || !firstPersonViewModel)
+                // World metal uses an angular environment surrogate rather than
+                // a point attached to the player. No distance or camera-light origin.
+                if (!classifiedMetal)
                     continue;
+                if (!firstPersonViewModel)
+                {
+                    if (gEnableSpecular != 0 && gSpecularEnabled != 0 && gSpecularStrength > 0.0 && gCameraSpecular.x > 0.0)
+                    {
+                        float NoV = saturate(dot(N,V));
+                        float3 R = reflect(-V,N);
+                        // Broad, stationary world-space lobes. No narrow head-on
+                        // highlight; grazing response and baked texture tint remain.
+                        float band = pow(saturate(abs(dot(R,float3(0.76249285,0.45749571,0.45749571)))),8.0);
+                        float grazing = pow(1.0-NoV,3.0);
+                        float angular = (0.18+0.82*max(band,grazing))*(0.35+0.65*(1.0-NoV));
+                        float3 tint = lerp(float3(0.16,0.16,0.16),saturate(calibratedBase),0.65);
+                        float3 envSpec = tint*light.color*(intensity*0.40*gCameraSpecular.x*gSpecularStrength*angular);
+                        float peak = max(envSpec.r,max(envSpec.g,envSpec.b));
+                        // Bounded auxiliary specular, not a clamp on real lights.
+                        specularAccum += envSpec*min(1.0,0.85/max(peak,1e-5));
+                    }
+                    continue;
+                }
             }
             float radius = max(light.radius * max(gDynamicLightRadiusScale, 0.01), 0.01);
             float3 toCenter = light.position - worldPos;

@@ -8,6 +8,26 @@
 static void ck(bool x,const char* msg){if(!x){std::fprintf(stderr,"FAIL %s\n",msg);std::exit(1);}}
 int main(){
  {
+ using namespace DW_VisualDefects;
+ ck(environmentSpecular(true,false)&&!environmentSpecular(true,true),"world and weapon specular disjoint");
+ ck(!environmentSpecular(false,false)&&!environmentSpecular(false,true),"dielectric isolation");
+ ck(std::fabs(environmentWeight(1,1)-0.35f)<1e-5f,"front-facing maximum bounded");
+ ck(environmentWeight(0,1)>environmentWeight(1,1),"grazing response");
+ ck(environmentWeight(0.5f,0.0f)>0,"nonzero ambient metal response");
+ for(int n=0;n<=100;++n)for(int a=0;a<=100;++a){
+    const float angular=environmentWeight(n/100.f,a/100.f);
+    ck(angular>=0 && angular<=1.00001f,"bounded angular response");
+    const float red=environmentChannel(.9f,1.f,8.f,1.f,1.f,angular);
+    const float blue=environmentChannel(.2f,.8f,8.f,1.f,1.f,angular);
+    const float scale=environmentPeakScale(red);
+    ck(red*scale<=.85001f && blue*scale<=.85001f,"world-only chromatic peak bound");
+    ck(std::fabs(environmentWeight(n/100.f,-a/100.f)-angular)<1e-6f,"stationary two-sided environment");
+ }
+ ck(environmentChannel(.5f,1.f,8.f,0.f,1.f,1.f)==0,"camera specular toggle");
+ ck(environmentChannel(.5f,1.f,8.f,1.f,0.f,1.f)==0,"specular strength toggle");
+ }
+
+ {
  const DW_Aim::Rect views[]={{0,0,640,480},{0,0,1280,720},{0,0,1920,1080},{0,0,3440,1440},{0,0,1280,1024},{192,108,1536,864},{0,81,1920,918}};
  for(const auto& v:views){
     const DW_Aim::View a(v);
