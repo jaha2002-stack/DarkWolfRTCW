@@ -1101,7 +1101,8 @@ RB_UpdateDrawSurfFlags
 enum DXRSpecularClass {
     DXR_SPEC_UNKNOWN = 1, DXR_SPEC_STONE, DXR_SPEC_BRICK, DXR_SPEC_WOOD,
     DXR_SPEC_METAL, DXR_SPEC_FABRIC, DXR_SPEC_LEATHER, DXR_SPEC_WEAPON,
-    DXR_SPEC_SNOW, DXR_SPEC_VEGETATION, DXR_SPEC_GLASS, DXR_SPEC_SNOW_STONE, DXR_SPEC_BARK
+    DXR_SPEC_SNOW, DXR_SPEC_VEGETATION, DXR_SPEC_GLASS, DXR_SPEC_SNOW_STONE, DXR_SPEC_BARK,
+    DXR_SPEC_CUTOUT_METAL, DXR_SPEC_POLISHED_DIELECTRIC
 };
 static_assert(GEOMETRY_FLAG_NONE == 0 && GEOMETRY_FLAG_SKELETAL == 1 &&
               GEOMETRY_FLAG_UNLIT == 2 && GEOMETRY_FLAG_METAL == 3,
@@ -1186,6 +1187,22 @@ static int RB_DXRClassifySpecular(shader_t *shader)
                  strstr(leaf, "concrete"))
             material = DXR_SPEC_STONE;
     }
+    // Use finalized render stages, not a texture name or alpha channel alone.
+    // Alpha-test metal is a different optical representation even when its
+    // gameplay surface flag is identical to an opaque iron bar.
+    bool alphaTest=false, environment=false;
+    for(int i=0;i<shader->numUnfoggedPasses && i<MAX_SHADER_STAGES;++i){
+        const shaderStage_t* st=shader->stages[i];
+        if(!st) continue;
+        alphaTest |= (st->stateBits & GLS_ATEST_BITS)!=0;
+        for(int b=0;b<NUM_TEXTURE_BUNDLES;++b)
+            environment |= st->bundle[b].image[0] && st->bundle[b].tcGen==TCGEN_ENVIRONMENT_MAPPED;
+    }
+    const bool polishedFamily=(shader->surfaceFlags & SURF_CERAMIC)!=0 ||
+        (!Q_stricmpn(name,"textures/chateau/",17) && !Q_stricmpn(leaf,"marble",6));
+    const bool opaqueCandidate=!shader->isSky && shader->sort==SS_OPAQUE &&
+        !(shader->surfaceFlags & SURF_GLASS);
+    material=int(DW_VisualDefects::refine(unsigned(material),alphaTest,environment,polishedFamily,opaqueCandidate));
     shader->dxrSpecularClass = material;
     // Once per cached shader classification, reuse the existing audit switch.
     // Surface flags include legacy gameplay/footstep hints, not measured optical properties.

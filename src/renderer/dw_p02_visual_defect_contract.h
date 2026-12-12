@@ -8,5 +8,16 @@ constexpr unsigned pack(unsigned geometry,unsigned material,bool viewModel){
 }
 constexpr unsigned material(unsigned packed){return (packed >> 2u) & 15u;}
 constexpr bool viewModel(unsigned packed){return (packed & ViewModelBit)!=0u;}
-constexpr bool cameraSpecular(bool classifiedMetal,bool firstPerson){return classifiedMetal && firstPerson;}
+constexpr unsigned CutoutMetal=14u, PolishedDielectric=15u;
+// The two remaining material slots fit the existing four-bit contract.
+constexpr unsigned refine(unsigned prior,bool alphaTest,bool environment,bool polishedFamily,bool opaqueCandidate){
+    return (prior==5u && alphaTest)?CutoutMetal:
+        ((prior==1u || prior==2u) && !alphaTest && environment && polishedFamily && opaqueCandidate)?PolishedDielectric:prior;
+}
+constexpr bool cameraSpecular(bool classifiedMetal,bool firstPerson,bool cutout=false){
+    return classifiedMetal && (firstPerson || !cutout);
+}
+constexpr bool cutoutAngularSpecular(bool classifiedMetal,bool firstPerson,bool cutout){
+    return classifiedMetal && !firstPerson && cutout;
+}
 }

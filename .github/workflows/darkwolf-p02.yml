@@ -1,8 +1,8 @@
-name: DarkWolf P02B.8B Reticle Viewport Alignment
+name: DarkWolf P02B.8B.2 Material-Aware Metallic Specular
 
 on:
   push:
-    branches: [research/p02b-8b-reticle-viewport]
+    branches: [research/p02b-8b2-material-aware-specular]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -146,11 +146,24 @@ jobs:
           if (!$common.Contains('DW_NativeProfile::accepted') -or !$common.Contains('Cvar_Set("logfile", "0");') -or !$common.Contains('Cvar_Set("r_dxrTextureAudit", "0");')) { throw 'Native startup contract missing' }
           foreach ($file in @('src/opengl/gl_d3d12shim.cpp','src/opengl/gl_d3d12raylight.cpp')) {
             $tag=if ($file.EndsWith('shim.cpp')) {'HLSL'} else {'DXRHLSL'}
-            $old = (git show ('09c6440ca9d1ade9109be12fe3f31f7f74ab3834:' + $file)) -join [char]10
+            $old = (git show ('733046921b5a1e20a7522bf3cabc0b24518964e6:' + $file)) -join [char]10
             if ($LASTEXITCODE -ne 0) { throw 'Cannot load accepted shader source' }
             if ($tag -eq 'DXRHLSL') {
-              $old=$old.Replace('    uint materialClass = packedFlags >> 2u;',('    uint materialClass = (packedFlags >> 2u) & 15u;' + [char]10 + '    bool firstPersonViewModel = (packedFlags & 64u) != 0u;'))
-              $old=$old.Replace(('                if (!classifiedMetal)' + [char]10 + '                    continue;'),('                // The camera fill is an ambient surrogate, not a physical flashlight.' + [char]10 + '                // Preserve only the existing first-person metallic weapon response.' + [char]10 + '                if (!classifiedMetal || !firstPersonViewModel)' + [char]10 + '                    continue;'))
+              $before=('        else if (materialClass == 13u) c = float3(0.34, 0.18, 0.06); // bark')
+              if (!$old.Contains($before)) { throw 'Accepted shader fragment missing' }
+              $old=$old.Replace($before,('        else if (materialClass == 13u) c = float3(0.34, 0.18, 0.06); // bark' + [char]10 + '        else if (materialClass == 14u) c = float3(0.15, 0.65, 0.95); // cutout metal' + [char]10 + '        else if (materialClass == 15u) c = float3(0.85, 0.75, 0.55); // polished dielectric'))
+              $before=('    bool classifiedMetal = metalSurface || materialClass == 5u || materialClass == 8u;')
+              if (!$old.Contains($before)) { throw 'Accepted shader fragment missing' }
+              $old=$old.Replace($before,('    bool cutoutMetal = materialClass == 14u;' + [char]10 + '    bool classifiedMetal = metalSurface || materialClass == 5u || materialClass == 8u || cutoutMetal;'))
+              $before=('            case 7u: mapSpecScale = 0.45; mapSpecPower = 32.0; break;')
+              if (!$old.Contains($before)) { throw 'Accepted shader fragment missing' }
+              $old=$old.Replace($before,('            case 7u: mapSpecScale = 0.45; mapSpecPower = 32.0; break;' + [char]10 + '            case 15u: mapSpecScale = 0.35; mapSpecPower = 32.0; break; // polished dielectric; actual scene lights only'))
+              $before=('                // The camera fill is an ambient surrogate, not a physical flashlight.' + [char]10 + '                // Preserve only the existing first-person metallic weapon response.' + [char]10 + '                if (!classifiedMetal || !firstPersonViewModel)' + [char]10 + '                    continue;')
+              if (!$old.Contains($before)) { throw 'Accepted shader fragment missing' }
+              $old=$old.Replace($before,('                // Restore the exact accepted point response for opaque metal.' + [char]10 + '                // Cutout world geometry has a flat proxy normal: a point at the' + [char]10 + '                // viewer would paint a disk over the whole decorative grille.' + [char]10 + '                if (!classifiedMetal)' + [char]10 + '                    continue;' + [char]10 + '                if (cutoutMetal && !firstPersonViewModel)' + [char]10 + '                {' + [char]10 + '                    if (gEnableSpecular != 0 && gSpecularEnabled != 0 && gSpecularStrength > 0.0 && gCameraSpecular.x > 0.0)' + [char]10 + '                    {' + [char]10 + '                        float NoV = saturate(dot(N,V));' + [char]10 + '                        float3 R = reflect(-V,N);' + [char]10 + '                        float band = pow(saturate(abs(dot(R,float3(0.76249285,0.45749571,0.45749571)))),8.0);' + [char]10 + '                        float angular = (0.12+0.88*max(band,pow(1.0-NoV,3.0)))*(0.15+0.85*(1.0-NoV));' + [char]10 + '                        float3 tint = lerp(float3(0.16,0.16,0.16),saturate(calibratedBase),0.65);' + [char]10 + '                        float3 envSpec=tint*light.color*(intensity*0.40*gCameraSpecular.x*gSpecularStrength*angular);' + [char]10 + '                        float peak=max(envSpec.r,max(envSpec.g,envSpec.b));' + [char]10 + '                        specularAccum+=envSpec*min(1.0,0.22/max(peak,1e-5));' + [char]10 + '                    }' + [char]10 + '                    continue;' + [char]10 + '                }'))
+              $before=('case 5u: case 8u: strength = 1.0; power = 48.0; break; // metal / weapon')
+              if (!$old.Contains($before)) { throw 'Accepted shader fragment missing' }
+              $old=$old.Replace($before,('case 5u: case 8u: case 14u: strength = 1.0; power = 48.0; break; // metal / weapon / cutout metal'))
             }
             $now=Get-Content $file -Raw
             $pattern='(?s)R"'+$tag+'\((.*?)\)'+$tag+'"'
@@ -171,20 +184,31 @@ jobs:
           if ($cg -match 'friendInSights = qfalse;\s*return;\s*if \( cg.renderingThirdPerson') { throw 'Unconditional crosshair return remains' }
           if (!$cg.Contains('CG_DrawWeapReticle();') -or !$cg.Contains('if ( !cg_drawCrosshair.integer )')) { throw 'Original reticle or user option lost' }
           if (!$init.Contains('QD3D12_PreloadTexture(tr.images[i]->texnum);') -or $init.Contains('RB_ShowImages();')) { throw 'Registration still draws texture atlas' }
-          if (!$be.Contains('firstPersonViewModel != oldFirstPersonViewModel') -or !$be.Contains('DW_VisualDefects::pack(unsigned(geometryBits),unsigned(material),firstPersonViewModel)') -or !$ray.Contains('if (!classifiedMetal || !firstPersonViewModel)')) { throw 'Camera specular provenance missing' }
+          if (!$be.Contains('firstPersonViewModel != oldFirstPersonViewModel') -or !$be.Contains('DW_VisualDefects::pack(unsigned(geometryBits),unsigned(material),firstPersonViewModel)') -or !$ray.Contains('if (cutoutMetal && !firstPersonViewModel)')) { throw 'Camera specular provenance missing' }
           if (!$shim.Contains('void QD3D12_PreloadTexture(GLuint texture)')) { throw 'Missing residency-only preload' }
           $diff = git diff --name-only d86799bb562f94c62f3c1583202bd5848e2bf9d2 HEAD -- src/qcommon/common.cpp src/qcommon/dw_p02_native_profile.h src/game/g_active.cpp src/cgame/cg_view.cpp src/renderer/tr_main.cpp src/renderer/tr_world.cpp src/renderer/tr_bsp.cpp src/opengl/dw_p02_fog_contract.h
           if ($LASTEXITCODE -ne 0 -or $diff) { throw 'Accepted startup, fog, physics or world geometry modified' }
-      - name: Verify reticle-only scope and accepted 8A invariance
+      - name: Verify retained reticles and material-only scope
         shell: pwsh
         run: |
           $cg = Get-Content src/cgame/cg_draw.cpp -Raw
           if (!$cg.Contains('CG_AimView().centered(x,y,w,h)') -or !$cg.Contains('CG_AimMask(80,560,color)') -or !$cg.Contains('CG_AimMask(0,640,color)')) { throw 'Unified reticle viewport missing' }
           if ($cg.Contains('x + cg.refdef.x + 0.5 * ( cg.refdef.width - w )')) { throw 'Double widescreen bias remains' }
-          $changed = @(git diff --name-only 2fbbff3acbb263bb456db4ca16e1cecaa9eee83d HEAD -- src)
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted 8A source' }
+          $changed = @(git diff --name-only 733046921b5a1e20a7522bf3cabc0b24518964e6 HEAD -- src)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted 8B source' }
           foreach ($file in $changed) {
-            if ($file -notin @('src/cgame/cg_draw.cpp','src/cgame/dw_p02_aim_viewport.h')) { throw "Unrelated engine change: $file" }
+            if ($file -notin @('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp')) { throw "Unrelated engine change: $file" }
+          }
+      - name: Verify finalized material-stage classification
+        shell: pwsh
+        run: |
+          $be=Get-Content src/renderer/tr_backend.cpp -Raw
+          $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
+          foreach ($needle in @('st->stateBits & GLS_ATEST_BITS','TCGEN_ENVIRONMENT_MAPPED','DW_VisualDefects::refine(unsigned(material),alphaTest,environment,polishedFamily,opaqueCandidate)')) {
+            if (!$be.Contains($needle)) { throw "Material evidence contract missing: $needle" }
+          }
+          foreach ($needle in @('bool cutoutMetal = materialClass == 14u;','if (cutoutMetal && !firstPersonViewModel)','case 15u: mapSpecScale = 0.35; mapSpecPower = 32.0;','case 5u: case 8u: case 14u: strength = 1.0; power = 48.0;')) {
+            if (!$ray.Contains($needle)) { throw "Material response contract missing: $needle" }
           }
       - name: Build x64 runtime
         shell: pwsh
@@ -192,9 +216,9 @@ jobs:
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload P02B.8B test package
+      - name: Upload P02B.8B.2 test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-8B-Reticle-Viewport-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-8B2-Material-Aware-Specular-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error

@@ -27,12 +27,22 @@ int main(){
 
  {
  using namespace DW_VisualDefects;
- for(unsigned g=0;g<4;++g)for(unsigned m=0;m<14;++m)for(unsigned f=0;f<256;++f)for(unsigned v=0;v<2;++v){
+ for(unsigned g=0;g<4;++g)for(unsigned m=0;m<16;++m)for(unsigned f=0;f<256;++f)for(unsigned v=0;v<2;++v){
    const unsigned p=DW_Fog::pack(pack(g,m,v!=0),1.0f-float(f)/255.0f);
    ck((p&3u)==g && material(p)==m && viewModel(p)==(v!=0) && (p>>8u)==f,"viewmodel, material, geometry and fog independent");
  }
  ck(cameraSpecular(true,true),"retain metallic viewmodel specular");
- ck(!cameraSpecular(true,false),"no fake camera-light highlight on world metal");
+ ck(cameraSpecular(true,false),"opaque world metal restores exact accepted point specular");
+ ck(!cameraSpecular(true,false,true),"no camera point highlight on cutout world metal");
+ ck(cameraSpecular(true,true,true),"weapon response retained even on cutout");
+ ck(cutoutAngularSpecular(true,false,true)&&!cutoutAngularSpecular(true,true,true)&&!cutoutAngularSpecular(true,false,false),"cutout angular ownership");
+ ck(refine(5,true,false,false,true)==CutoutMetal,"alpha test distinguishes metal from opaque");
+ ck(refine(5,false,false,false,true)==5,"opaque iron retains old material");
+ ck(refine(1,false,true,true,true)==PolishedDielectric,"authored polished dielectric");
+ ck(refine(2,false,true,true,true)==PolishedDielectric,"authored polished stone");
+ ck(refine(1,false,false,true,true)==1,"ceramic flag alone does not prove gloss");
+ ck(refine(1,true,true,true,true)==1 && refine(1,false,true,true,false)==1,"no promotion of alpha or transparent dielectric");
+ for(unsigned m=3;m<=13;++m)if(m!=5)ck(refine(m,true,true,true,true)==m,"other accepted materials unchanged");
  ck(!cameraSpecular(false,true)&&!cameraSpecular(false,false),"nonmetal accepted camera rejection");
  }
 

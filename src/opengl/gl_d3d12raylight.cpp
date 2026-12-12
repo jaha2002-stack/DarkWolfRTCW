@@ -2647,6 +2647,8 @@ void RayGen()
         else if (materialClass == 11u) c = float3(0.05, 0.65, 0.60); // glass
         else if (materialClass == 12u) c = float3(0.45, 0.70, 0.85); // snowy masonry
         else if (materialClass == 13u) c = float3(0.34, 0.18, 0.06); // bark
+        else if (materialClass == 14u) c = float3(0.15, 0.65, 0.95); // cutout metal
+        else if (materialClass == 15u) c = float3(0.85, 0.75, 0.55); // polished dielectric
         gOutputTex[pixel] = float4(c, albedoSample.a);
         return;
     }
@@ -2654,7 +2656,8 @@ void RayGen()
     // V2.3.1: opt-in split. Preserve metallic/weapon specular while removing
     // position-dependent camera diffuse and nonmetal camera highlights.
     bool independentFill = gCameraSpecular.w >= 0.5;
-    bool classifiedMetal = metalSurface || materialClass == 5u || materialClass == 8u;
+    bool cutoutMetal = materialClass == 14u;
+    bool classifiedMetal = metalSurface || materialClass == 5u || materialClass == 8u || cutoutMetal;
     bool boundedDielectric = gCameraSpecular.w >= 2.5 && !classifiedMetal;
     float mapSpecScale = 1.0;
     float mapSpecPower = 0.0;
@@ -2669,6 +2672,7 @@ void RayGen()
             case 4u: mapSpecScale = 0.30; mapSpecPower = 24.0; break;
             case 6u: mapSpecScale = 0.18; mapSpecPower = 16.0; break;
             case 7u: mapSpecScale = 0.45; mapSpecPower = 32.0; break;
+            case 15u: mapSpecScale = 0.35; mapSpecPower = 32.0; break; // polished dielectric; actual scene lights only
         }
     }
 
@@ -2757,10 +2761,26 @@ R"DXRHLSL(    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
                 // 0.4 * 8 reproduces the previously tested ambient level 3.2;
                 // local map diffuse is separately strengthened in F2/F3.
                 ambientFill += light.color * (intensity * 0.40);
-                // The camera fill is an ambient surrogate, not a physical flashlight.
-                // Preserve only the existing first-person metallic weapon response.
-                if (!classifiedMetal || !firstPersonViewModel)
+                // Restore the exact accepted point response for opaque metal.
+                // Cutout world geometry has a flat proxy normal: a point at the
+                // viewer would paint a disk over the whole decorative grille.
+                if (!classifiedMetal)
                     continue;
+                if (cutoutMetal && !firstPersonViewModel)
+                {
+                    if (gEnableSpecular != 0 && gSpecularEnabled != 0 && gSpecularStrength > 0.0 && gCameraSpecular.x > 0.0)
+                    {
+                        float NoV = saturate(dot(N,V));
+                        float3 R = reflect(-V,N);
+                        float band = pow(saturate(abs(dot(R,float3(0.76249285,0.45749571,0.45749571)))),8.0);
+                        float angular = (0.12+0.88*max(band,pow(1.0-NoV,3.0)))*(0.15+0.85*(1.0-NoV));
+                        float3 tint = lerp(float3(0.16,0.16,0.16),saturate(calibratedBase),0.65);
+                        float3 envSpec=tint*light.color*(intensity*0.40*gCameraSpecular.x*gSpecularStrength*angular);
+                        float peak=max(envSpec.r,max(envSpec.g,envSpec.b));
+                        specularAccum+=envSpec*min(1.0,0.22/max(peak,1e-5));
+                    }
+                    continue;
+                }
             }
             float radius = max(light.radius * max(gDynamicLightRadiusScale, 0.01), 0.01);
             float3 toCenter = light.position - worldPos;
@@ -2814,7 +2834,7 @@ R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
                     {
                         case 3u: strength = 0.20; power = 16.0; break; // brick
                         case 4u: strength = 0.35; power = 24.0; break; // wood
-                        case 5u: case 8u: strength = 1.0; power = 48.0; break; // metal / weapon
+                        case 5u: case 8u: case 14u: strength = 1.0; power = 48.0; break; // metal / weapon / cutout metal
                         case 6u: strength = 0.20; power = 16.0; break; // fabric
                         case 7u: strength = 0.50; power = 32.0; break; // leather
                         default:
