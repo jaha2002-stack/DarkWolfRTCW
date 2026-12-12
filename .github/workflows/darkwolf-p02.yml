@@ -1,8 +1,8 @@
-name: DarkWolf P02B.8B.2 Preliminary Clean Production
+name: DarkWolf DEF-005 BLAS Allocation and Batch Stability
 
 on:
   push:
-    branches: [production/p02b-8b2-preliminary-clean]
+    branches: [research/def005-blas-allocation-stability]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -188,7 +188,7 @@ jobs:
           if (!$shim.Contains('void QD3D12_PreloadTexture(GLuint texture)')) { throw 'Missing residency-only preload' }
           $diff = git diff --name-only d86799bb562f94c62f3c1583202bd5848e2bf9d2 HEAD -- src/qcommon/common.cpp src/qcommon/dw_p02_native_profile.h src/game/g_active.cpp src/cgame/cg_view.cpp src/renderer/tr_main.cpp src/renderer/tr_world.cpp src/renderer/tr_bsp.cpp src/opengl/dw_p02_fog_contract.h
           if ($LASTEXITCODE -ne 0 -or $diff) { throw 'Accepted startup, fog, physics or world geometry modified' }
-      - name: Verify retained reticles and material-only scope
+      - name: Verify retained reticles and material/AS-only scope
         shell: pwsh
         run: |
           $cg = Get-Content src/cgame/cg_draw.cpp -Raw
@@ -197,7 +197,7 @@ jobs:
           $changed = @(git diff --name-only 733046921b5a1e20a7522bf3cabc0b24518964e6 HEAD -- src)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted 8B source' }
           foreach ($file in $changed) {
-            if ($file -notin @('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp')) { throw "Unrelated engine change: $file" }
+            if ($file -notin @('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h')) { throw "Unrelated engine change: $file" }
           }
       - name: Verify finalized material-stage classification
         shell: pwsh
@@ -210,24 +210,34 @@ jobs:
           foreach ($needle in @('bool cutoutMetal = materialClass == 14u;','if (cutoutMetal && !firstPersonViewModel)','case 15u: mapSpecScale = 0.35; mapSpecPower = 32.0;','case 5u: case 8u: case 14u: strength = 1.0; power = 48.0;')) {
             if (!$ray.Contains($needle)) { throw "Material response contract missing: $needle" }
           }
-      - name: Verify exact owner-accepted runtime and package inputs
+      - name: Verify DEF-005 scope and AS lifetime contract
         shell: pwsh
         run: |
-          $changed = @(git diff --name-only cf9fc5e27c62ede3c49b737a9dcf6d35c0a3ef77 HEAD)
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare owner-accepted source' }
-          foreach ($file in $changed) {
-            if ($file -notin @('.github/workflows/darkwolf-p02.yml')) { throw "Unexpected production source change: $file" }
+          $changed = @(git diff --name-only 5350d29f73aa0115624f2b9af7357ad63b00e437 HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted source' }
+          $allowed = @('.github/workflows/darkwolf-p02.yml','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','docs/p02/DEF005_BLAS.md')
+          foreach ($file in $changed) { if ($file -notin $allowed) { throw "Unexpected DEF005 change: $file" } }
+          $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
+          $old = (git show '5350d29f73aa0115624f2b9af7357ad63b00e437:src/opengl/gl_d3d12raylight.cpp') -join [char]10
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot load accepted AS source' }
+          foreach ($needle in @('glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS input reuse")','glRaytracingWaitFenceValue(blasFenceValue, "BLAS submission", "cpu_blas_fence_wait_ms")','glRaytracingWaitFenceValue(g_glRaytracingCmd.nextFenceValue, "map unload")','DW_BLAS::resultSlice','DW_BLAS::scratchSlice','reuse.UAV.pResource = g_glRaytracingScene.blasScratchArena.resource.Get();','uav.UAV.pResource = nullptr;','DARKWOLF_DEF005_LEGACY','mesh->blasResult[0].gpuVA = page.gpuVA + info.resultOffset;','if (pooled) g_glRaytracingScene.staticBlasUpload = glRaytracingBuffer_t{};')) {
+            if (!$ray.Contains($needle)) { throw "Missing DEF005 contract: $needle" }
           }
-          Write-Host 'Owner accepted Run 48966556080; previous protected Run 48770842261; no BLAS changes.'
+          foreach ($pattern in @('(?s)static int glRaytracingBuildSceneInternal\(void\).*?(?=// Scene public API)','(?s)int glRaytracingUpdateMesh\(.*?(?=void glRaytracingDeleteMesh)','(?s)int glRaytracingBuildScene\(void\).*?(?=ID3D12Resource\* glRaytracingGetTopLevelAS)')) {
+            $a=[regex]::Match(($old -replace '\r\n',[string][char]10),$pattern)
+            $b=[regex]::Match(($ray -replace '\r\n',[string][char]10),$pattern)
+            if (!$a.Success -or !$b.Success -or $a.Value -cne $b.Value) { throw 'Accepted TLAS or dynamic geometry policy changed' }
+          }
+          Write-Host 'DEF005 scope, source fences, dynamic geometry and TLAS invariance PASS'
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload P02B.8B.2 preliminary clean production package
+      - name: Upload DEF005 BLAS test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-8B2-Preliminary-Clean-Production-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-DEF005-BLAS-Allocation-Stability-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
