@@ -99,6 +99,7 @@ try {
         'src/opengl/gl_d3d12raylight.cpp',
         'src/opengl/gl_d3d12shim.cpp',
         'src/opengl/dw_p02_fog_contract.h',
+        'src/opengl/dw_def005_blas_arena.h',
         'src/opengl/opengl.h',
         'src/renderer/tr_backend.cpp',
         'src/renderer/tr_bsp.cpp',
