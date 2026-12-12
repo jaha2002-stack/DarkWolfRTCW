@@ -25,6 +25,7 @@ extern void __cdecl Com_Printf(const char* fmt, ...);
 #include <assert.h>
 #include "gl_d3d12fence.h"
 #include "dw_p02b_color_contract.h"
+#include "dw_def005_blas_arena.h"
 
 #pragma comment(lib, "dxcompiler.lib")
 #pragma comment(lib, "d3dcompiler.lib")
@@ -646,6 +647,9 @@ struct glRaytracingSceneState_t
 	uint32_t nextInstanceHandle;
 
 	glRaytracingSceneUploadBuffer_t instanceDescUpload[2];
+	// Keep temporary BLAS allocations alive until the submitted fence completes.
+	glRaytracingBuffer_t blasScratchArena;
+	glRaytracingBuffer_t staticBlasUpload;
 	glRaytracingBuffer_t tlasScratch;
 	glRaytracingBuffer_t tlasResult[2];
 
@@ -1036,6 +1040,13 @@ static int glRaytracingUploadCachedInstanceDescs(void)
 
 static int glRaytracingUploadMeshBuffers(glRaytracingMeshRecord_t* mesh);
 
+static_assert(DW_BLAS::Alignment == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT, "DXR AS alignment");
+static bool glRaytracingUsePooledBlas(void)
+{
+    if (!QD3D12_P01Enabled()) return true;
+    char mode[2] = {};
+    return !(GetEnvironmentVariableA("DARKWOLF_DEF005_LEGACY", mode, sizeof(mode)) == 1 && mode[0] == '1');
+}
 static int glRaytracingBuildDirtyMeshesInternal(void)
 {
 	QD3D12HangScope watch("BLAS build");
@@ -1059,6 +1070,7 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS input reuse"))
 		return 0;
 	QD3D12_P01Sample("blas_dirty_meshes", double(dirtyMeshes.size()));
+	const bool pooled = glRaytracingUsePooledBlas();
 	QD3D12CpuTimer prepare("cpu_blas_prepare_ms");
 	struct glRaytracingMeshBuildInfo_t
 	{
@@ -1068,21 +1080,69 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC buildDesc;
 		ID3D12Resource* barrierResource;
 		int newBlasIndex;
+		bool staticInput, needsStaticSlice;
+		UINT64 vertexOffset, indexOffset, scratchBytes, resultBytes, resultOffset;
+		size_t resultPage;
 	};
 
 	std::vector<glRaytracingMeshBuildInfo_t> builds;
 	builds.resize(dirtyMeshes.size());
-	size_t refitCount = 0;
-
+	size_t refitCount = 0, staticCount = 0, staticResultCount = 0;
+	UINT64 staticInputBytes = 0, scratchBudget = 0, largestScratch = 0, staticResultBytes = 0;
+	std::vector<DW_BLAS::Size> resultPageSizes;
+	// Static input ranges are disjoint; dynamic meshes keep dedicated uploads.
 	for (size_t i = 0; i < dirtyMeshes.size(); ++i)
 	{
-		glRaytracingMeshRecord_t* mesh = dirtyMeshes[i];
-		if (mesh->needsUpload && !glRaytracingUploadMeshBuffers(mesh))
+		auto& info = builds[i];
+		info = {};
+		info.mesh = dirtyMeshes[i];
+		auto* mesh = info.mesh;
+		if (!mesh->descCpu.allowUpdate) ++staticCount;
+		info.staticInput = pooled && !mesh->descCpu.allowUpdate;
+		if (info.staticInput &&
+			(!DW_BLAS::append(staticInputBytes, UINT64(mesh->verticesCpu.size()) * sizeof(glRaytracingVertex_t), DW_BLAS::InputAlignment, info.vertexOffset) ||
+			 !DW_BLAS::append(staticInputBytes, UINT64(mesh->indicesCpu.size()) * sizeof(uint32_t), DW_BLAS::InputAlignment, info.indexOffset)))
+		{
+			glRaytracingFatal("BLAS static upload size overflow");
 			return 0;
-
+		}
+	}
+	if (staticInputBytes)
+	{
+		auto& upload = g_glRaytracingScene.staticBlasUpload;
+		if (!upload.resource || upload.size < staticInputBytes)
+		{
+			auto replacement = glRaytracingCreateBuffer(g_glRaytracingCmd.device.Get(), staticInputBytes,
+				D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+			if (!replacement.resource) return 0;
+			upload = std::move(replacement);
+		}
+		void* mapped = nullptr;
+		const D3D12_RANGE noRead = {0, 0};
+		const HRESULT hr = upload.resource->Map(0, &noRead, &mapped);
+		if (FAILED(hr) || !mapped)
+		{
+			glRaytracingHandleFailure(FAILED(hr) ? hr : E_FAIL, "BLAS static upload Map", __FILE__, __LINE__);
+			return 0;
+		}
+		for (const auto& info : builds)
+		{
+			if (!info.staticInput) continue;
+			const auto* mesh = info.mesh;
+			memcpy(static_cast<unsigned char*>(mapped) + info.vertexOffset, mesh->verticesCpu.data(),
+				mesh->verticesCpu.size() * sizeof(glRaytracingVertex_t));
+			memcpy(static_cast<unsigned char*>(mapped) + info.indexOffset, mesh->indicesCpu.data(),
+				mesh->indicesCpu.size() * sizeof(uint32_t));
+		}
+		const D3D12_RANGE written = {0, static_cast<SIZE_T>(staticInputBytes)};
+		upload.resource->Unmap(0, &written);
+	}
+	for (size_t i = 0; i < dirtyMeshes.size(); ++i)
+	{
 		glRaytracingMeshBuildInfo_t& info = builds[i];
-		memset(&info, 0, sizeof(info));
-		info.mesh = mesh;
+		glRaytracingMeshRecord_t* mesh = info.mesh;
+		if (!info.staticInput && mesh->needsUpload && !glRaytracingUploadMeshBuffers(mesh))
+			return 0;
 
 		info.geomDesc.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
 		info.geomDesc.Flags = mesh->descCpu.opaque
@@ -1093,8 +1153,10 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 		info.geomDesc.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
 		info.geomDesc.Triangles.IndexCount = (UINT)mesh->indicesCpu.size();
 		info.geomDesc.Triangles.VertexCount = (UINT)mesh->verticesCpu.size();
-		info.geomDesc.Triangles.IndexBuffer = mesh->indexBuffer.gpuVA;
-		info.geomDesc.Triangles.VertexBuffer.StartAddress = mesh->vertexBuffer.gpuVA;
+		info.geomDesc.Triangles.IndexBuffer = info.staticInput
+			? g_glRaytracingScene.staticBlasUpload.gpuVA + info.indexOffset : mesh->indexBuffer.gpuVA;
+		info.geomDesc.Triangles.VertexBuffer.StartAddress = info.staticInput
+			? g_glRaytracingScene.staticBlasUpload.gpuVA + info.vertexOffset : mesh->vertexBuffer.gpuVA;
 		info.geomDesc.Triangles.VertexBuffer.StrideInBytes = sizeof(glRaytracingVertex_t);
 
 		info.inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
@@ -1123,24 +1185,81 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 			++refitCount;
 		}
 
-		if (!glRaytracingEnsureMeshScratch(mesh,
-			(std::max)(prebuild.ScratchDataSizeInBytes, prebuild.UpdateScratchDataSizeInBytes)))
+		if (!DW_BLAS::align((std::max)(prebuild.ScratchDataSizeInBytes, prebuild.UpdateScratchDataSizeInBytes), DW_BLAS::Alignment, info.scratchBytes) ||
+			!DW_BLAS::align(prebuild.ResultDataMaxSizeInBytes, DW_BLAS::Alignment, info.resultBytes) || !info.scratchBytes)
+		{
+			glRaytracingFatal("BLAS invalid prebuild size");
 			return 0;
-		if (!glRaytracingEnsureMeshResultBuffers(mesh, prebuild.ResultDataMaxSizeInBytes))
-			return 0;
-
+		}
+		scratchBudget = DW_BLAS::addScratchBudget(scratchBudget, info.scratchBytes);
+		largestScratch = (std::max)(largestScratch, info.scratchBytes);
+		if (!mesh->descCpu.allowUpdate && (!mesh->blasResult[0].resource || mesh->blasResultSize < info.resultBytes))
+		{
+			++staticResultCount;
+			staticResultBytes += info.resultBytes;
+			if (pooled)
+			{
+				info.needsStaticSlice = true;
+				if (!DW_BLAS::resultSlice(resultPageSizes, info.resultBytes, info.resultPage, info.resultOffset)) return 0;
+			}
+		}
+	}
+	std::vector<glRaytracingBuffer_t> resultPages;
+	UINT64 scratchCapacity = 0;
+	if (pooled)
+	{
+		scratchCapacity = (std::max)(scratchBudget, largestScratch);
+		auto& arena = g_glRaytracingScene.blasScratchArena;
+		if (!arena.resource || arena.size < scratchCapacity)
+		{
+			auto replacement = glRaytracingCreateBuffer(g_glRaytracingCmd.device.Get(), scratchCapacity,
+				D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+			if (!replacement.resource) return 0;
+			arena = std::move(replacement);
+		}
+		scratchCapacity = arena.size;
+		resultPages.reserve(resultPageSizes.size());
+		for (auto bytes : resultPageSizes)
+		{
+			auto page = glRaytracingCreateBuffer(g_glRaytracingCmd.device.Get(), bytes,
+				D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+				D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+			if (!page.resource) return 0;
+			resultPages.push_back(std::move(page));
+		}
+	}
+	for (auto& info : builds)
+	{
+		auto* mesh = info.mesh;
+		const int oldIndex = mesh->currentBlasIndex & 1;
+		if (info.needsStaticSlice)
+		{
+			const auto& page = resultPages[info.resultPage];
+			glRaytracingRetainReplacedBlas(mesh->blasResult[0]);
+			mesh->blasResult[0].resource = page.resource;
+			mesh->blasResult[0].gpuVA = page.gpuVA + info.resultOffset;
+			mesh->blasResult[0].size = info.resultBytes;
+			mesh->blasResultSize = info.resultBytes;
+		}
+		if (!pooled && !glRaytracingEnsureMeshScratch(mesh, info.scratchBytes)) return 0;
+		if (!glRaytracingEnsureMeshResultBuffers(mesh, info.resultBytes)) return 0;
 		info.newBlasIndex = (mesh->descCpu.allowUpdate && mesh->blasBuilt) ? (oldIndex ^ 1) : oldIndex;
-
 		info.buildDesc.Inputs = info.inputs;
-		info.buildDesc.ScratchAccelerationStructureData = mesh->blasScratch.gpuVA;
+		info.buildDesc.ScratchAccelerationStructureData = pooled ? 0 : mesh->blasScratch.gpuVA;
 		info.buildDesc.DestAccelerationStructureData = mesh->blasResult[info.newBlasIndex].gpuVA;
-		info.buildDesc.SourceAccelerationStructureData = 0;
-
-		if (canRefit)
-			info.buildDesc.SourceAccelerationStructureData = mesh->blasResult[oldIndex].gpuVA;
-
+		info.buildDesc.SourceAccelerationStructureData =
+			(info.inputs.Flags & D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE)
+			? mesh->blasResult[oldIndex].gpuVA : 0;
 		info.barrierResource = mesh->blasResult[info.newBlasIndex].resource.Get();
 	}
+	QD3D12_P01Sample("def005_pooled", pooled ? 1.0 : 0.0);
+	QD3D12_P01Sample("def005_static_meshes", double(staticCount));
+	QD3D12_P01Sample("def005_dynamic_meshes", double(builds.size() - staticCount));
+	QD3D12_P01Sample("def005_static_upload_bytes", double(staticInputBytes));
+	QD3D12_P01Sample("def005_new_static_results", double(staticResultCount));
+	QD3D12_P01Sample("def005_static_result_bytes", double(staticResultBytes));
+	QD3D12_P01Sample("def005_static_result_allocations", double(pooled ? resultPages.size() : staticResultCount));
+	QD3D12_P01Sample("def005_scratch_capacity_bytes", double(scratchCapacity));
 
 	QD3D12_P01Sample("blas_refit_meshes", double(refitCount));
 	prepare.Finish();
@@ -1148,15 +1267,47 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 	if (!glRaytracingBeginBlasCmd())
 		return 0;
 
-	for (size_t i = 0; i < builds.size(); ++i)
+	UINT64 scratchCursor = 0;
+	size_t wraps = 0;
+	for (auto& info : builds)
 	{
-		g_glRaytracingCmd.blasCmdList->BuildRaytracingAccelerationStructure(&builds[i].buildDesc, 0, nullptr);
-
+		if (pooled)
+		{
+			UINT64 offset = 0;
+			bool wrap = false;
+			if (!DW_BLAS::scratchSlice(scratchCapacity, info.scratchBytes, scratchCursor, offset, wrap))
+			{
+				glRaytracingFatal("BLAS scratch range invalid");
+				g_glRaytracingCmd.blasCmdList->Close();
+				return 0;
+			}
+			if (wrap)
+			{
+				D3D12_RESOURCE_BARRIER reuse = {};
+				reuse.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+				reuse.UAV.pResource = g_glRaytracingScene.blasScratchArena.resource.Get();
+				g_glRaytracingCmd.blasCmdList->ResourceBarrier(1, &reuse);
+				++wraps;
+			}
+			info.buildDesc.ScratchAccelerationStructureData = g_glRaytracingScene.blasScratchArena.gpuVA + offset;
+		}
+		g_glRaytracingCmd.blasCmdList->BuildRaytracingAccelerationStructure(&info.buildDesc, 0, nullptr);
+		if (!pooled)
+		{
+			D3D12_RESOURCE_BARRIER uav = {};
+			uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+			uav.UAV.pResource = info.barrierResource;
+			g_glRaytracingCmd.blasCmdList->ResourceBarrier(1, &uav);
+		}
+	}
+	if (pooled)
+	{
 		D3D12_RESOURCE_BARRIER uav = {};
 		uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-		uav.UAV.pResource = builds[i].barrierResource;
+		uav.UAV.pResource = nullptr;
 		g_glRaytracingCmd.blasCmdList->ResourceBarrier(1, &uav);
 	}
+	QD3D12_P01Sample("def005_scratch_wraps", double(wraps));
 
 	const UINT64 blasFenceValue = glRaytracingEndBlasCmd();
 	submit.Finish();
@@ -1166,6 +1317,8 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 	if (!glRaytracingWaitFenceValue(blasFenceValue, "BLAS submission", "cpu_blas_fence_wait_ms"))
 		return 0;
 	g_glRaytracingCmd.profile.Collect(P01_BLAS, "gpu_blas_ms", g_glRaytracingCmd.fence.Get(), blasFenceValue);
+	// Only release staging after the successful fence; CPU geometry is retained.
+	if (pooled) g_glRaytracingScene.staticBlasUpload = glRaytracingBuffer_t{};
 
 	for (size_t i = 0; i < builds.size(); ++i)
 	{
@@ -1483,6 +1636,8 @@ void glRaytracingClear(void)
 		g_glRaytracingScene.tlasResult[i] = glRaytracingBuffer_t{};
 	}
 
+	g_glRaytracingScene.blasScratchArena = glRaytracingBuffer_t{};
+	g_glRaytracingScene.staticBlasUpload = glRaytracingBuffer_t{};
 	g_glRaytracingScene.tlasScratch = glRaytracingBuffer_t{};
 	g_glRaytracingScene.activeInstanceCount = 0;
 	g_glRaytracingScene.builtInstanceCount = 0;
@@ -1510,12 +1665,13 @@ glRaytracingMeshHandle_t glRaytracingCreateMesh(const glRaytracingMeshDesc_t* de
 	mesh.descCpu.indices = nullptr;
 	mesh.dirty = 1;
 
-	g_glRaytracingScene.meshes.push_back(mesh);
+	const auto handle = mesh.handle;
+	g_glRaytracingScene.meshes.push_back(std::move(mesh));
 	const size_t newIndex = g_glRaytracingScene.meshes.size() - 1;
-	glRaytracingEnsureMeshHandleTable(mesh.handle);
-	g_glRaytracingScene.meshHandleToIndex[mesh.handle] = (int)newIndex;
+	glRaytracingEnsureMeshHandleTable(handle);
+	g_glRaytracingScene.meshHandleToIndex[handle] = (int)newIndex;
 
-	return mesh.handle;
+	return handle;
 }
 
 int glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytracingMeshDesc_t* desc, bool comparePose)
