@@ -1608,6 +1608,13 @@ typedef struct glRaytracingMeshDesc_s
 	int                         opaque;
 } glRaytracingMeshDesc_t;
 
+// InstanceID tags read by the Lab shadow-hit diagnostic. InstanceMask still controls visibility.
+enum
+{
+    GL_RAYTRACING_INSTANCE_BAKED_SUBMODEL = 2,
+    GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH = 4
+};
+
 typedef struct glRaytracingInstanceDesc_s
 {
 	uint32_t meshHandle;
@@ -1646,8 +1653,85 @@ typedef struct glRaytracingLight_s
 	uint32_t           samples;
 	uint32_t           twoSided;
 	float              persistant;
-	float              pad1;
+	float              skipLegacyShadow;
 } glRaytracingLight_t;
+
+typedef struct glRaytracingEffectsOptions_s
+{
+	uint32_t shadowsEnabled;
+	float shadowStrength;
+	uint32_t shadowSamples;
+	float shadowSoftness;
+
+	float shadowMaxDistance;
+	uint32_t shadowCullMode;
+	uint32_t contactShadows;
+	float contactShadowLength;
+
+	uint32_t sunEnabled;
+	float sunIntensity;
+	float sunAngularRadius;
+	uint32_t sunSamples;
+
+	float sunDirection[4];
+	float sunColor[4];
+
+	uint32_t dynamicLightsEnabled;
+	uint32_t dynamicLightShadows;
+	uint32_t maxLights;
+	float dynamicLightIntensityScale;
+
+	float dynamicLightRadiusScale;
+	uint32_t aoEnabled;
+	uint32_t aoSamples;
+	float aoRadius;
+
+	float aoStrength;
+	uint32_t reflectionsEnabled;
+	uint32_t reflectionSamples;
+	float reflectionStrength;
+
+	float reflectionMaxDistance;
+	float reflectionRoughness;
+	uint32_t giEnabled;
+	uint32_t giSamples;
+
+	float giStrength;
+	float giMaxDistance;
+	uint32_t denoiserEnabled;
+	uint32_t denoiserRadius;
+
+	float denoiserStrength;
+	float denoiserDepthSigma;
+	float denoiserNormalSigma;
+	uint32_t temporalEnabled;
+
+	float temporalWeight;
+	float temporalClamp;
+	float temporalResetThreshold;
+	uint32_t skyEnabled;
+
+	float skyStrength;
+	uint32_t skySamples;
+	float skyMaxDistance;
+	uint32_t specularEnabled;
+
+	float specularStrength;
+	float specularPower;
+	float shadowMinVisibility;
+	uint32_t tonemapMode;
+
+	float hdrWhitePoint;
+	float bloomStrength;
+	float bloomThreshold;
+	float saturation;
+
+	float contrast;
+	float outputGamma;
+	uint32_t frameIndex;
+	uint32_t debugEffect;
+} glRaytracingEffectsOptions_t;
+
 
 typedef struct glRaytracingLightingPassDesc_s
 {
@@ -1695,6 +1779,11 @@ uint32_t                   glRaytracingGetInstanceCount(void);
 bool                       glRaytracingLightingInit(void);
 void                       glRaytracingLightingShutdown(void);
 bool                       glRaytracingLightingIsInitialized(void);
+void                       glRaytracingSetCleanVisualSafetyOptions(int safeMode, int errorLimit, int fenceWaitMs);
+void                       glRaytracingSetCleanVisualPerformanceOptions(int asyncSubmit, int buildInterval, int dispatchInterval);
+void                       glRaytracingLightingSetEffectsOptions(const glRaytracingEffectsOptions_t* options);
+void                       glRaytracingLightingResetHistory(void);
+int                        glRaytracingHasDeviceLost(void);
 
 void                       glRaytracingLightingClearLights(bool clearPersistant);
 bool                       glRaytracingLightingAddLight(const glRaytracingLight_t* light);
@@ -1707,6 +1796,9 @@ void                       glRaytracingLightingSetNormalReconstructSign(float si
 void                       glRaytracingLightingEnableSpecular(int enable);
 void                       glRaytracingLightingEnableHalfLambert(int enable);
 void                       glRaytracingLightingSetShadowBias(float bias);
+void                       glRaytracingLightingSetExposure(float exposure);
+void                       glRaytracingLightingSetLegacyBlend(float legacyBlend);
+void                       glRaytracingLightingSetDebugMode(uint32_t mode);
 
 bool                       glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass);
 
@@ -1735,6 +1827,13 @@ ID3D12Device* QD3D12_GetDevice(void);
 ID3D12CommandQueue* QD3D12_GetQueue(void);
 ID3D12GraphicsCommandList* QD3D12_GetCommandList(void);
 ID3D12Resource* QD3D12_GetCurrentBackBuffer(void);
+void QD3D12_SetUpscalerBackend(int backend);
+void QD3D12_SetUpscalerQuality(int quality);
+void QD3D12_SetUpscalerSharpness(float sharpness);
+void QD3D12_EnableRayAIDenoise(int enabled);
+void QD3D12_EnableDLSSRayReconstruction(int enabled);
+void QD3D12_EnableFSRRayRegeneration(int enabled);
+void QD3D12_ResetTemporalHistory(void);
 
 static float glRaytracingSqrtf(float x)
 {

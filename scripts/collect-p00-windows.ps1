@@ -14,7 +14,19 @@ param(
 
     [string]$SavePath,
 
-    [string]$OutputRoot = (Join-Path (Get-Location) 'p00-results')
+    [string]$OutputRoot = (Join-Path (Get-Location) 'p00-results'),
+
+    [ValidateSet('WolfSP.exe', 'WolfSP_d.exe')]
+    [string]$Executable = 'WolfSP.exe',
+
+    [string]$DemoPath,
+
+    [switch]$CaptureDemo,
+    [switch]$Telemetry,
+    [switch]$GpuValidation,
+
+    [ValidateRange(0, 3600)]
+    [int]$TimeoutSeconds = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,7 +37,7 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 $root = (Resolve-Path -LiteralPath $GameRoot).Path
-$exe = Join-Path $root 'WolfSP.exe'
+$exe = Join-Path $root $Executable
 $main = Join-Path $root 'main'
 $cfg = Join-Path $main $Profile
 foreach ($path in @($exe, $cfg)) {
@@ -73,9 +85,28 @@ if ($SavePath) {
         Set-Content -LiteralPath (Join-Path $evidence 'SAVE_SHA256.txt') -Encoding utf8
 }
 
+$demoDir = Join-Path $homePath 'main/demos'
+$demoName = 'p01route.dm_49'
+if ($DemoPath) {
+    $demo = Get-Item -LiteralPath $DemoPath
+    if ($demo.PSIsContainer -or $demo.Extension -ne '.dm_49') {
+        throw 'DemoPath must point to an RTCW protocol 49 demo.'
+    }
+    $null = New-Item -ItemType Directory -Path $demoDir -Force
+    Copy-Item -LiteralPath $demo.FullName -Destination (Join-Path $demoDir $demoName)
+    '{0}  {1}' -f (Get-FileHash -LiteralPath $demo.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $demoName |
+        Set-Content -LiteralPath (Join-Path $evidence 'DEMO_SHA256.txt') -Encoding utf8
+}
+
 $common = Join-Path $main 'dxr_lab_common.cfg'
 $files = @(Get-Item -LiteralPath $exe, $cfg, $common) + $pk3 +
     @(Get-ChildItem -LiteralPath $root, $main -Filter '*.dll' -File)
+if ($Telemetry -or $CaptureDemo) {
+    $p01Common = Join-Path $main 'p01-common.cfg'
+    $manifest = Join-Path $root 'BUILD-MANIFEST.json'
+    Copy-Item -LiteralPath $common, $p01Common, $manifest -Destination $evidence
+    $files += Get-Item -LiteralPath $p01Common, $manifest
+}
 if ($Profile -eq 'p00-shadows.cfg') {
     $baseline = Join-Path $main 'p00-dxr.cfg'
     Copy-Item -LiteralPath $baseline -Destination $evidence
@@ -105,13 +136,42 @@ $launch.UseShellExecute = $false
 # WolfSP reads the raw WinMain command line. Avoid a backslash before a closing quote.
 $basePath = Join-Path $root '.'
 $launch.Arguments =
-    '+set fs_basepath "{0}" +set fs_homepath "{1}" +exec {2} +set developer 1 +set logfile 2' -f $basePath, $homePath, $Profile
+    '+set fs_basepath "{0}" +set fs_homepath "{1}" +exec {2}' -f $basePath, $homePath, $Profile
+
+if ($DemoPath) {
+    # Apply the resolution and mode before first renderer initialization.
+    $dxr = if ($Profile -eq 'p01-dxr.cfg') { 1 } else { 0 }
+    $launch.Arguments += " +set r_mode -1 +set r_customwidth 1280 +set r_customheight 720 +set r_fullscreen 0 +set r_smp 0 +set r_dxr $dxr"
+    $launch.EnvironmentVariables['DARKWOLF_P01_REPLAY'] = '1'
+}
+
+$telemetryPath = Join-Path $evidence 'timings.csv'
+if ($Telemetry) {
+    $launch.EnvironmentVariables['DARKWOLF_P01_TELEMETRY'] = $telemetryPath
+}
+if ($GpuValidation) {
+    $launch.EnvironmentVariables['DARKWOLF_P00_DRED'] = '1'
+    $launch.EnvironmentVariables['DARKWOLF_P01_GPU_VALIDATION'] = '1'
+}
+if (!$Telemetry -and !$CaptureDemo) {
+    $launch.Arguments += ' +set developer 1 +set logfile 2'
+}
 
 $started = [DateTime]::UtcNow
+$timedOut = $false
 $exitCode = $null
+$processId = $null
 try {
     $game = [Diagnostics.Process]::Start($launch)
     try {
+        $processId = $game.Id
+        if ($TimeoutSeconds -and !$game.WaitForExit(1000 * $TimeoutSeconds)) {
+            $timedOut = $true
+            [void]$game.CloseMainWindow()
+            if (!$game.WaitForExit(10000)) {
+                $game.Kill()
+            }
+        }
         $game.WaitForExit()
         $exitCode = $game.ExitCode
     }
@@ -131,9 +191,38 @@ finally {
         }
     }
 
+    if ($DemoPath -and $null -ne $exitCode -and $exitCode -ne 0) {
+        # Keep the exception code, module and offset when Windows reports a crash.
+        $faults = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000; StartTime = $started.ToLocalTime() } -ErrorAction SilentlyContinue
+        foreach ($fault in $faults) {
+            $fields = @{}
+            $xml = [xml]$fault.ToXml()
+            foreach ($field in $xml.GetElementsByTagName('Data')) {
+                if ($field -is [Xml.XmlElement] -and $field.HasAttribute('Name')) {
+                    $fields[$field.GetAttribute('Name')] = $field.InnerText
+                }
+            }
+            if ($fields['AppName'] -eq $Executable -and $fields['ProcessId'] -eq ('0x{0:x}' -f $processId)) {
+                [ordered]@{
+                    app = $fields['AppName']
+                    module = $fields['ModuleName']
+                    moduleVersion = $fields['ModuleVersion']
+                    exceptionCode = $fields['ExceptionCode']
+                    faultingOffset = $fields['FaultingOffset']
+                } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'crash.json') -Encoding utf8
+                break
+            }
+        }
+    }
+
     $screenshots = Join-Path $homePath 'main/screenshots'
     if (Test-Path -LiteralPath $screenshots -PathType Container) {
         Copy-Item -LiteralPath $screenshots -Destination $evidence -Recurse
+    }
+
+    $demoFile = Join-Path $demoDir $demoName
+    if ($CaptureDemo -and (Test-Path -LiteralPath $demoFile -PathType Leaf)) {
+        Copy-Item -LiteralPath $demoFile -Destination $evidence
     }
 
     [ordered]@{
@@ -143,6 +232,7 @@ finally {
         finishUtc = [DateTime]::UtcNow.ToString('o')
         exitCode = $exitCode
         engineLogs = $copied
+        timedOut = $timedOut
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'run.json') -Encoding utf8
 
     $zip = "$run.zip"
@@ -150,9 +240,13 @@ finally {
     Write-Output "Evidence: $zip"
 }
 
-if ($null -eq $exitCode -or $exitCode -ne 0 -or $copied -eq 0) {
+if ($timedOut -or $null -eq $exitCode -or $exitCode -ne 0 -or $copied -eq 0) {
     if ($exitCode -eq -1073741515) {
         throw "Windows loader failed (0xC0000135, DLL not found). Send $zip."
     }
     throw "Incomplete run: engine exit=$exitCode, current engine logs=$copied. Inspect $zip."
+}
+
+if ($Telemetry -and !(Test-Path -LiteralPath $telemetryPath -PathType Leaf)) {
+    throw "No P01 telemetry. Send $zip."
 }

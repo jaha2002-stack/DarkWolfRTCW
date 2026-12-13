@@ -1318,5 +1318,5 @@ SV_GetModelInfo
 ===================
 */
 qboolean SV_GetModelInfo( int clientNum, char *modelName, animModelInfo_t **modelInfo ) {
-	return gvm->GetModelInfo( clientNum, modelName, modelInfo );
+	return gvm ? gvm->GetModelInfo( clientNum, modelName, modelInfo ) : qfalse;
 }

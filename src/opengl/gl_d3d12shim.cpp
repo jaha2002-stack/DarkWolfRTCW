@@ -11,6 +11,7 @@
 #include <string>
 #include <unordered_map>
 #include <array>
+#include <atomic>
 #include <algorithm>
 #include <assert.h>
 #include <stdio.h>
@@ -45,6 +46,7 @@ using Microsoft::WRL::ComPtr;
 
 #include "opengl.h"
 #include "gl_d3d12arb.h"
+#include "gl_d3d12profile.h"
 
 
 #ifndef GL_COMPRESSED_RGB_S3TC_DXT1_EXT
@@ -151,6 +153,65 @@ bool QD3D12_P00DiagnosticsEnabled()
 {
 	char value[2] = {};
 	return GetEnvironmentVariableA("DARKWOLF_P00_DRED", value, sizeof(value)) == 1 && value[0] == '1';
+}
+
+static bool QD3D12_EnvFlag(const char* name)
+{
+	char value[2] = {};
+	return GetEnvironmentVariableA(name, value, sizeof(value)) == 1 && value[0] == '1';
+}
+
+static FILE* QD3D12_P01OpenTelemetry()
+{
+	wchar_t path[32768];
+	const DWORD size = GetEnvironmentVariableW(L"DARKWOLF_P01_TELEMETRY", path, _countof(path));
+	if (!size || size >= _countof(path))
+		return nullptr;
+
+	FILE* file = nullptr;
+	if (_wfopen_s(&file, path, L"wb") != 0)
+		return nullptr;
+
+	fputs("wall_ms,replay,metric,value\n", file);
+	return file;
+}
+
+static FILE* QD3D12_P01Telemetry()
+{
+	static FILE* file = QD3D12_P01OpenTelemetry();
+	return file;
+}
+
+bool QD3D12_P01Enabled()
+{
+	return QD3D12_P01Telemetry() != nullptr;
+}
+
+static std::atomic<bool> g_p01Replay{ false };
+
+void QD3D12_P01SetReplay(bool replay)
+{
+	g_p01Replay.store(replay, std::memory_order_relaxed);
+}
+
+void QD3D12_P01Sample(const char* metric, double value)
+{
+	if (FILE* file = QD3D12_P01Telemetry())
+		fprintf(file, "%llu,%u,%s,%.6f\n", GetTickCount64(), unsigned(g_p01Replay.load(std::memory_order_relaxed)), metric, value);
+}
+
+void QD3D12_P01Fallback(const char* reason)
+{
+	if (!QD3D12_P01Enabled())
+		return;
+
+	static ULONGLONG nextLog = 0;
+	const ULONGLONG now = GetTickCount64();
+	if (now >= nextLog)
+	{
+		Com_Printf("P01_FALLBACK reason=%s\n", reason);
+		nextLog = now + 1000;
+	}
 }
 
 static void QD3D12_ReportFatalDiagnostic(const char* message);
@@ -684,6 +745,10 @@ struct QD3D12Window
 
 	UploadRing upload;
 	FrameResources frames[QD3D12_FrameCount];
+	QD3D12TimestampQueries<QD3D12_FrameCount * 2> profile;
+	bool profileInitialized = false;
+	LONGLONG previousPresentTick = 0;
+	bool previousPresentReplay = false;
 };
 
 struct QD3D12Window* AllocD3D12Window() {
@@ -937,6 +1002,9 @@ struct GLState
 	UINT nextSrvIndex = 1;
 
 	ComPtr<IDXGIFactory4> factory;
+	ComPtr<IDXGIAdapter3> profileAdapter;
+	ComPtr<ID3D12InfoQueue> validationMessages;
+	ULONGLONG nextProfileReport = 0;
 	ComPtr<ID3D12Device> device;
 	ComPtr<ID3D12CommandQueue> queue;
 
@@ -1005,7 +1073,7 @@ static GLState g_gl;
 
 static void QD3D12_ReportFatalDiagnostic(const char* message)
 {
-	if (!QD3D12_P00DiagnosticsEnabled())
+	if (!QD3D12_P00DiagnosticsEnabled() && !QD3D12_P01Enabled())
 		return;
 
 	Com_Printf("P00 D3D12 failure: %s\n", message);
@@ -3428,9 +3496,9 @@ static void QD3D12_RunUpscalerOrBlit(QD3D12Window& w)
 
 static void QD3D12_CreateDevice()
 {
-	QD3D12_InitStreamlineEarly();
-	const bool diagnostics = QD3D12_P00DiagnosticsEnabled();
-	if (diagnostics)
+	const bool diagnostics = QD3D12_P00DiagnosticsEnabled() || QD3D12_P01Enabled();
+	const bool validateGpu = QD3D12_EnvFlag("DARKWOLF_P01_GPU_VALIDATION");
+	if (QD3D12_P00DiagnosticsEnabled())
 	{
 		ComPtr<ID3D12DeviceRemovedExtendedDataSettings> settings;
 		const HRESULT hr = D3D12GetDebugInterface(IID_PPV_ARGS(&settings));
@@ -3441,20 +3509,33 @@ static void QD3D12_CreateDevice()
 		}
 		Com_Printf("P00 DRED setup HRESULT=0x%08X\n", (unsigned)hr);
 	}
+	bool debugLayer = validateGpu;
 #if defined(_DEBUG)
-	{
-		ComPtr<ID3D12Debug> debug;
-		if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
-			debug->EnableDebugLayer();
-	}
+	debugLayer = true;
 #endif
+	if (debugLayer)
+	{
+		ComPtr<ID3D12Debug1> debug;
+		const HRESULT debugHr = D3D12GetDebugInterface(IID_PPV_ARGS(&debug));
+		if (SUCCEEDED(debugHr))
+		{
+			debug->EnableDebugLayer();
+			debug->SetEnableGPUBasedValidation(validateGpu ? TRUE : FALSE);
+		}
+		Com_Printf("P01_VALIDATION requested=%u gpu=%u hr=0x%08X\n",
+			unsigned(debugLayer), unsigned(validateGpu), unsigned(debugHr));
+	}
 
+	QD3D12_InitStreamlineEarly();
 	QD3D12_CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&g_gl.factory)));
 	QD3D12_CHECK(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&g_gl.device)));
 
 	D3D12_COMMAND_QUEUE_DESC qd{};
 	qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
 	QD3D12_CHECK(g_gl.device->CreateCommandQueue(&qd, IID_PPV_ARGS(&g_gl.queue)));
+
+	if (debugLayer && SUCCEEDED(g_gl.device.As(&g_gl.validationMessages)))
+		g_gl.validationMessages->SetMessageCountLimit(256);
 
 	if (diagnostics)
 	{
@@ -3464,6 +3545,21 @@ static void QD3D12_CreateDevice()
 		const HRESULT tierHr = g_gl.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options, sizeof(options));
 		Com_Printf("P00 D3D12 adapter LUID=%08X:%08X DXR tier=%u tierHr=0x%08X\n",
 			(unsigned)luid.HighPart, (unsigned)luid.LowPart, (unsigned)options.RaytracingTier, (unsigned)tierHr);
+		if (QD3D12_P01Enabled())
+		{
+			ComPtr<IDXGIAdapter3> adapter;
+			const HRESULT adapterHr = g_gl.factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter));
+			if (SUCCEEDED(adapterHr))
+			{
+				DXGI_ADAPTER_DESC desc = {};
+				if (SUCCEEDED(adapter->GetDesc(&desc)))
+					Com_Printf("P01_ADAPTER name=%ls vendor=0x%04X device=0x%04X dedicated=%llu\n",
+						desc.Description, desc.VendorId, desc.DeviceId, UINT64(desc.DedicatedVideoMemory));
+				g_gl.profileAdapter = std::move(adapter);
+			}
+			else
+				Com_Printf("P01_ADAPTER hr=0x%08X\n", unsigned(adapterHr));
+		}
 	}
 
 	QD3D12_StreamlineOnDeviceCreated();
@@ -4566,6 +4662,18 @@ void QD3D12_BeginFrame()
 	QD3D12_CHECK(fr.cmdAlloc->Reset());
 	QD3D12_CHECK(g_gl.cmdList->Reset(fr.cmdAlloc.Get(), nullptr));
 
+	if (!w.isPbuffer && QD3D12_P01Enabled())
+	{
+		if (!w.profileInitialized)
+		{
+			w.profile.Init(g_gl.device.Get(), g_gl.queue.Get());
+			w.profileInitialized = true;
+		}
+		w.profile.Collect(w.frameIndex, "gpu_frame_queue_ms", g_gl.fence.Get(), fr.fenceValue);
+		w.profile.Collect(w.frameIndex + QD3D12_FrameCount, "gpu_composite_ms", g_gl.fence.Get(), fr.fenceValue);
+		w.profile.Begin(g_gl.cmdList.Get(), w.frameIndex);
+	}
+
 	QD3D12_BindTargetsForCurrentPhase(w);
 
 	const float normalClear[4] = { 0.0f, 0.0f, 1.0f, 0.5f };
@@ -4611,6 +4719,7 @@ void QD3D12_EndFrame()
 	}
 
 	QD3D12_TransitionResource(g_gl.cmdList.Get(), w.backBuffers[w.frameIndex].Get(), w.backBufferState[w.frameIndex], D3D12_RESOURCE_STATE_PRESENT);
+	w.profile.End(g_gl.cmdList.Get(), w.frameIndex);
 
 	QD3D12_CHECK(g_gl.cmdList->Close());
 	ID3D12CommandList* lists[] = { g_gl.cmdList.Get() };
@@ -4627,12 +4736,83 @@ void QD3D12_EndFrame()
 	QD3D12_UpdateViewportState();
 }
 
+static void QD3D12_P01ReportWindow(const QD3D12Window& w)
+{
+	const ULONGLONG now = GetTickCount64();
+	if (now < g_gl.nextProfileReport)
+		return;
+	g_gl.nextProfileReport = now + 1000;
+
+	if (g_gl.profileAdapter)
+	{
+		DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+		const HRESULT hr = g_gl.profileAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info);
+		if (SUCCEEDED(hr))
+		{
+			QD3D12_P01Sample("local_vram_bytes", double(info.CurrentUsage));
+			QD3D12_P01Sample("local_vram_budget_bytes", double(info.Budget));
+		}
+		else
+			Com_Printf("P01_VRAM hr=0x%08X\n", unsigned(hr));
+	}
+	if (g_gl.validationMessages)
+	{
+		auto* queue = g_gl.validationMessages.Get();
+		const UINT64 count = queue->GetNumStoredMessages();
+		for (UINT64 i = 0; i < count && i < 8; ++i)
+		{
+			SIZE_T bytes = 0;
+			queue->GetMessage(i, nullptr, &bytes);
+			if (!bytes || bytes > 16384)
+				continue;
+			std::vector<UINT64> storage((bytes + sizeof(UINT64) - 1) / sizeof(UINT64));
+			auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
+			if (SUCCEEDED(queue->GetMessage(i, message, &bytes)))
+				Com_Printf("P01_D3D12_MESSAGE severity=%u id=%u %s\n",
+					unsigned(message->Severity), unsigned(message->ID), message->pDescription);
+		}
+		queue->ClearStoredMessages();
+	}
+	if (FILE* file = QD3D12_P01Telemetry())
+	{
+		Com_Printf("P01_FRAME render=%ux%u display=%ux%u hresult=0x%08X\n",
+			w.renderWidth, w.renderHeight, w.width, w.height,
+			unsigned(g_gl.device->GetDeviceRemovedReason()));
+		fflush(file);
+	}
+}
+
 void QD3D12_Present()
 {
 	QD3D12Window& w = *g_currentWindow;
 
 	if (w.swapChain)
+	{
+		const bool profile = QD3D12_P01Enabled();
+		LARGE_INTEGER before = {}, after = {};
+		if (profile)
+			QueryPerformanceCounter(&before);
 		QD3D12_CHECK(w.swapChain->Present(0, DXGI_PRESENT_ALLOW_TEARING));
+
+		if (profile)
+		{
+			QueryPerformanceCounter(&after);
+			static const LONGLONG frequency = []()
+			{
+				LARGE_INTEGER result = {};
+				QueryPerformanceFrequency(&result);
+				return result.QuadPart;
+			}();
+			const double scale = 1000.0 / frequency;
+			QD3D12_P01Sample("present_cpu_ms", (after.QuadPart - before.QuadPart) * scale);
+			const bool replay = g_p01Replay.load(std::memory_order_relaxed);
+			if (w.previousPresentTick && w.previousPresentReplay == replay)
+				QD3D12_P01Sample("frame_ms", (after.QuadPart - w.previousPresentTick) * scale);
+			w.previousPresentTick = after.QuadPart;
+			w.previousPresentReplay = replay;
+			QD3D12_P01ReportWindow(w);
+		}
+	}
 
 	FrameResources& fr = w.frames[w.frameIndex];
 	const UINT64 signalValue = g_gl.nextFenceValue++;
@@ -9567,20 +9747,39 @@ void glLightScene(void)
 	const int height = (int)g_currentWindow->renderHeight;
 
 	if (width <= 0 || height <= 0)
+	{
+		QD3D12_P01Fallback("zero_render_size");
 		return;
+	}
 
 	if (!g_gl.device || !g_gl.cmdList)
+	{
+		QD3D12_P01Fallback("no_device_or_list");
 		return;
+	}
+
+	if (!glRaytracingLightingIsInitialized())
+	{
+		QD3D12_P01Fallback("lighting_not_initialized");
+		return;
+	}
 
 	QD3D12_EnsureFrameOpen();
 
 	TextureResource* lightingTex = QD3D12_EnsureLightingTexture(width, height);
 	if (!lightingTex || !lightingTex->texture)
+	{
+		QD3D12_P01Fallback("lighting_texture_missing");
 		return;
-
-	glRaytracingBuildScene();
+	}
 
 	QD3D12_FlushQueuedBatches();
+
+	if (!glRaytracingBuildScene())
+	{
+		QD3D12_P01Fallback("acceleration_structure_unavailable");
+		return;
+	}
 
 	ID3D12GraphicsCommandList* cl = g_gl.cmdList.Get();
 	ID3D12Resource* sceneColor = g_currentWindow->sceneColorBuffers[g_currentWindow->frameIndex].Get();
@@ -9590,7 +9789,10 @@ void glLightScene(void)
 	ID3D12Resource* tlas = glRaytracingGetTopLevelAS();
 
 	if (!sceneColor || !sceneNormal || !scenePosition || !sceneDepth || !tlas)
+	{
+		QD3D12_P01Fallback("frame_inputs_or_tlas_missing");
 		return;
+	}
 
 	QD3D12_TransitionResource(
 		cl,
@@ -9653,6 +9855,7 @@ void glLightScene(void)
 
 	if (!glRaytracingLightingExecute(&pass))
 	{
+		QD3D12_P01Fallback("lighting_execute_failed");
 		QD3D12_TransitionResource(
 			cl,
 			sceneColor,
@@ -9679,8 +9882,11 @@ void glLightScene(void)
 		return;
 	}
 
-	g_lightingTextureState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+	// glRaytracingLightingExecute leaves the output texture in SRV state.
+	g_lightingTextureState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
+	const UINT compositeQuery = g_currentWindow->frameIndex + QD3D12_FrameCount;
+	g_currentWindow->profile.Begin(cl, compositeQuery);
 	QD3D12_RunRayAIDenoiseIfEnabled(cl, *g_currentWindow, lightingTex->texture.Get());
 
 	QD3D12_TransitionResource(
@@ -9731,6 +9937,7 @@ void glLightScene(void)
 	}
 
 	QD3D12_ResolveSceneToOutputAndEnterNativePhase(*g_currentWindow);
+	g_currentWindow->profile.End(cl, compositeQuery);
 }
 
 ID3D12Resource* QD3D12_GetCurrentBackBuffer()

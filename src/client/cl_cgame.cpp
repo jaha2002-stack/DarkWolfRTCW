@@ -967,7 +967,9 @@ public:
 
 	virtual void SendMoveSpeedsToGame(int entnum, char* movespeeds) override
 	{
-		::SV_SendMoveSpeedsToGame(entnum, movespeeds);
+		if ( !clc.demoplaying ) {
+			::SV_SendMoveSpeedsToGame(entnum, movespeeds);
+		}
 	}
 
 	virtual int CIN_PlayCinematic(const char* arg0, int xpos, int ypos, int width, int height, int bits) override
@@ -1016,6 +1018,10 @@ public:
 
 	virtual qboolean GetModelInfo(int clientNum, char* modelName, animModelInfo_t** modelInfo) override
 	{
+		// Standalone demos have no game VM to supply server-owned model data.
+		if ( clc.demoplaying ) {
+			return qfalse;
+		}
 		return ::SV_GetModelInfo(clientNum, modelName, modelInfo);
 	}
 

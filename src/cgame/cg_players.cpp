@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
  *
 */
 
+#include <memory>
 #include "cg_local.h"
 
 #define SWING_RIGHT 1
@@ -181,7 +182,7 @@ CG_CalcMoveSpeeds
 void CG_CalcMoveSpeeds( clientInfo_t *ci ) {
 	char *tags[2] = {"tag_footleft", "tag_footright"};
 	vec3_t oldPos[2];
-	refEntity_t refent;
+	refEntity_t refent = {};
 	animation_t *anim;
 	int i, j, k;
 	float totalSpeed;
@@ -323,68 +324,48 @@ CG_ParseAnimationFiles
 ======================
 */
 
-#if 0   // RF, this entire function not used anymore, since we now grab all this stuff from the server
+static qboolean CG_ReadAnimationFile( const char *filename, char *text, size_t capacity ) {
+	fileHandle_t file = 0;
+	const int length = sys->FS_FOpenFile( filename, &file, FS_READ );
+	if ( !file ) {
+		return qfalse;
+	}
+	const bool readable = length > 0 && static_cast<size_t>( length ) < capacity;
+	if ( readable ) {
+		sys->FS_Read( text, length, file );
+		text[length] = '\0';
+	}
+	sys->FS_FCloseFile( file );
+	return readable ? qtrue : qfalse;
+}
 
-static qboolean CG_ParseAnimationFiles( const char *modelname, clientInfo_t *ci, int client ) {
+static qboolean CG_ParseAnimationFiles( const char *modelName, clientInfo_t *ci ) {
 	char text[100000];
 	char filename[MAX_QPATH];
-	fileHandle_t f;
-	int len;
+	animModelInfo_t *info = ci->modelInfo;
 
-	// set the name of the model in the modelinfo structure
-	Q_strncpyz( ci->modelInfo->modelname, modelname, sizeof( ci->modelInfo->modelname ) );
-
-	// load the cfg file
-	Com_sprintf( filename, sizeof( filename ), "models/players/%s/wolfanim.cfg", modelname );
-	len = sys->FS_FOpenFile( filename, &f, FS_READ );
-	if ( len <= 0 ) {
+	Com_sprintf( filename, sizeof( filename ), "models/players/%s/wolfanim.cfg", modelName );
+	if ( !CG_ReadAnimationFile( filename, text, sizeof( text ) ) ||
+		 !BG_AnimParseAnimConfig( info, filename, text ) ) {
 		return qfalse;
 	}
-	if ( len >= sizeof( text ) - 1 ) {
-		CG_Printf( "File %s too long\n", filename );
-		return qfalse;
-	}
-	sys->FS_Read( text, len, f );
-	text[len] = 0;
-	sys->FS_FCloseFile( f );
-
-	// parse the text
-	BG_AnimParseAnimConfig( ci->modelInfo, filename, text );
-
-	if ( ci->isSkeletal != ci->modelInfo->isSkeletal ) {
-		CG_Error( "Mis-match in %s, loaded skeletal model, but file does not specify SKELETAL\n", filename );
+	if ( ci->isSkeletal != info->isSkeletal ) {
+		CG_Error( "Skeletal model and animation configuration disagree: %s", filename );
 	}
 
-	// calc movespeed values if required
+	Com_sprintf( filename, sizeof( filename ), "models/players/%s/wolfanim.script", modelName );
+	if ( !CG_ReadAnimationFile( filename, text, sizeof( text ) ) ) {
+		Q_strncpyz( filename, "models/players/default.script", sizeof( filename ) );
+		if ( info->version > 1 || !CG_ReadAnimationFile( filename, text, sizeof( text ) ) ) {
+			return qfalse;
+		}
+	}
+
+	Q_strncpyz( info->modelname, modelName, sizeof( info->modelname ) );
 	CG_CalcMoveSpeeds( ci );
-
-	// load the script file
-	Com_sprintf( filename, sizeof( filename ), "models/players/%s/wolfanim.script", modelname );
-	len = sys->FS_FOpenFile( filename, &f, FS_READ );
-	if ( len <= 0 ) {
-		if ( ci->modelInfo->version > 1 ) {
-			return qfalse;
-		}
-		// try loading the default script for old legacy models
-		Com_sprintf( filename, sizeof( filename ), "models/players/default.script", modelname );
-		len = sys->FS_FOpenFile( filename, &f, FS_READ );
-		if ( len <= 0 ) {
-			return qfalse;
-		}
-	}
-	if ( len >= sizeof( text ) - 1 ) {
-		CG_Printf( "File %s too long\n", filename );
-		return qfalse;
-	}
-	sys->FS_Read( text, len, f );
-	text[len] = 0;
-	sys->FS_FCloseFile( f );
-
-	// parse the text
-	BG_AnimParseAnimScript( ci->modelInfo, &cgs.animScriptData, ci->clientNum, filename, text );
+	BG_AnimParseAnimScript( info, &cgs.animScriptData, ci->clientNum, filename, text );
 	return qtrue;
 }
-#endif
 
 /*
 ==========================
@@ -501,9 +482,12 @@ CG_CheckForExistingModelInfo
 ==================
 */
 extern animScriptData_t *globalScriptData;
-qboolean CG_CheckForExistingModelInfo( clientInfo_t *ci, char *modelName, animModelInfo_t **modelInfo ) {
+// Owned by the client DLL for playback without a game VM.
+static std::unique_ptr<animModelInfo_t> cg_localModelInfo[MAX_ANIMSCRIPT_MODELS];
+
+static qboolean CG_CheckForExistingModelInfo( clientInfo_t *ci, char *modelName, animModelInfo_t **modelInfo ) {
 	int i;
-	animModelInfo_t *trav; // *firstFree=NULL; // TTimo: unused
+	animModelInfo_t *trav;
 
 	globalScriptData = &cgs.animScriptData;
 
@@ -518,22 +502,24 @@ qboolean CG_CheckForExistingModelInfo( clientInfo_t *ci, char *modelName, animMo
 				return qtrue;
 			}
 		} else {
-			// if we fell down to here, then we have found a free slot
-
-			// request it from the server (game module)
-			if ( sys->GetModelInfo( ci->clientNum, modelName, &cgs.animScriptData.modelInfo[i] ) ) {
-
-				// success
-				cgs.animScriptData.clientModels[ci->clientNum] = i + 1;
-				*modelInfo = cgs.animScriptData.modelInfo[i];
-				// calc movespeed/footstep values
+			auto &slot = cgs.animScriptData.modelInfo[i];
+			cgs.animScriptData.clientModels[ci->clientNum] = i + 1;
+			if ( sys->GetModelInfo( ci->clientNum, modelName, &slot ) ) {
+				*modelInfo = slot;
 				CG_CalcMoveSpeeds( ci );
-				return qfalse;  // we need to cache all the assets for this character
-
+			} else {
+				cg_localModelInfo[i].reset( new animModelInfo_t{} );
+				slot = cg_localModelInfo[i].get();
+				*modelInfo = slot;
+				if ( !CG_ParseAnimationFiles( modelName, ci ) ) {
+					*modelInfo = nullptr;
+					slot = nullptr;
+					cgs.animScriptData.clientModels[ci->clientNum] = 0;
+					cg_localModelInfo[i].reset();
+					CG_Error( "Unable to load animation files for model %s", modelName );
+				}
 			}
-
-			// huh!?
-			CG_Error( "CG_CheckForExistingModelInfo: unable to optain modelInfo from server" );
+			return qfalse;  // cache this character's additional assets
 		}
 
 	}
@@ -679,12 +665,6 @@ static qboolean CG_RegisterClientModelname( clientInfo_t *ci, const char *modelN
 
 	// look for this model in the list of models already opened
 	if ( !CG_CheckForExistingModelInfo( ci, (char *)modelName, &ci->modelInfo ) ) {
-/*
-		if ( !CG_ParseAnimationFiles( modelName, ci, ci->clientNum ) ) {
-			Com_Printf( "Failed to load animation file %s\n", filename );
-			return qfalse;
-		}
-*/
 		// special case, only cache certain shaders/models for certain characters
 		if ( !Q_strcasecmp( (char *)modelName, "zombie" ) ) {
 			cgs.media.zombieSpiritWallShader = sys->R_RegisterShader( "zombieDeathWindTrail" );

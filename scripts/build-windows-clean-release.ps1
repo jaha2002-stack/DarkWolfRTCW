@@ -6,6 +6,8 @@ param(
     [ValidateSet('x64')]
     [string]$Platform = 'x64',
 
+    [switch]$P01,
+
     [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 )
 
@@ -70,7 +72,17 @@ function Invoke-MSBuildProject {
     }
 
     Write-Host "Building $Project"
-    & $msbuild @args
+    if ($P01 -and $env:GITHUB_ACTIONS -eq 'true') {
+        $output = & $msbuild @args 2>&1 | ForEach-Object { $_.ToString() }
+        $output | Write-Host
+        if ($LASTEXITCODE -ne 0) {
+            $output | Select-String -Pattern '\berror\s+[A-Z]+\d+:' | Select-Object -First 6 |
+                ForEach-Object { Write-Host "::error::$($_.Line.Trim().Replace('%', '%25'))" }
+        }
+    }
+    else {
+        & $msbuild @args
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "MSBuild failed for $Project with exit code $LASTEXITCODE"
     }
@@ -121,7 +133,11 @@ try {
         }
     }
 
-    foreach ($pattern in @('OpenAL32.dll','dxcompiler.dll','dxil.dll','D3D12Core.dll','d3d12SDKLayers.dll')) {
+    $runtimeLibraries = @('OpenAL32.dll', 'dxcompiler.dll', 'dxil.dll')
+    if (!$P01) {
+        $runtimeLibraries += @('D3D12Core.dll', 'd3d12SDKLayers.dll')
+    }
+    foreach ($pattern in $runtimeLibraries) {
         Get-ChildItem -Path $RepoRoot -Filter $pattern -File -ErrorAction SilentlyContinue | ForEach-Object {
             Copy-Item -LiteralPath $_.FullName -Destination $dist -Force
             Write-Host "Copied $($_.Name)"
@@ -143,6 +159,24 @@ try {
     $licenseDir = Join-Path $dist 'licenses/streamline'
     New-Item -ItemType Directory -Path $licenseDir -Force | Out-Null
     Copy-Item -Path (Join-Path $RepoRoot 'docs/p00/streamline/*') -Destination $licenseDir
+
+    if ($P01) {
+        $suffix = if ($Configuration -eq 'Debug') { '_d' } else { '' }
+        $names = @("WolfSP$suffix.exe", "main/cgamex64$suffix.dll", "main/qagamex64$suffix.dll", "main/uix64$suffix.dll")
+        foreach ($file in $names) {
+            if (!(Test-Path -LiteralPath (Join-Path $dist $file) -PathType Leaf)) {
+                throw "Missing x64 $Configuration output: $file"
+            }
+        }
+        Get-ChildItem -LiteralPath $dist, (Join-Path $dist 'main') -File |
+            Where-Object { $_.Name -match '^(WolfSP|cgamex64|qagamex64|uix64)(_d)?\.(exe|dll)$' } |
+            Where-Object { $_.BaseName.EndsWith('_d') -ne ($Configuration -eq 'Debug') } |
+            Remove-Item -Force
+        if ($Configuration -eq 'Debug') {
+            Copy-Item -LiteralPath (Join-Path $RepoRoot 'src/Debug/WolfSP.pdb') -Destination $dist
+        }
+        return
+    }
 
     if ($Configuration -eq 'Release') {
         foreach ($file in @('RUN_P00_DXR_DIAGNOSTICS.bat', 'RUN_P00_SHADOW_DIAGNOSTICS.bat', 'collect-p00-windows.ps1')) {
