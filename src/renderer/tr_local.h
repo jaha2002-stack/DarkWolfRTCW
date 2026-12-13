@@ -61,9 +61,8 @@ long myftol( float f );
 #define MAX_STATES_PER_SHADER 32
 #define MAX_STATE_NAME 32
 
-#define MAX_DXR_SURFACES 32
+#define MAX_DXR_SURFACES 32 // Inline cache. Larger brush models allocate the rest in the map hunk.
 
-// can't be increased without changing bit packing for drawsurfs
 struct trDXRSurface_t {
 	glRaytracingInstanceHandle_t dxrInstanceHandle;
 	glRaytracingMeshHandle_t dxrMeshHandle;
@@ -74,6 +73,18 @@ struct trDXRMesh_t {
 	int cachedFrame = -1;
 	int currentFrame = 0;
 	trDXRSurface_t dxrSurfaces[MAX_DXR_SURFACES];
+	trDXRSurface_t* extraBrushSurfaces = nullptr;
+	int extraBrushSurfaceCount = 0;
+
+	trDXRSurface_t* Surface(int index)
+	{
+		if (index < 0)
+			return nullptr;
+		if (index < MAX_DXR_SURFACES)
+			return &dxrSurfaces[index];
+		const int extraIndex = index - MAX_DXR_SURFACES;
+		return extraIndex < extraBrushSurfaceCount ? &extraBrushSurfaces[extraIndex] : nullptr;
+	}
 };
 
 // a trRefEntity_t has all the information passed in by
@@ -92,6 +103,7 @@ typedef struct {
 	float brightness;
 
 	trDXRMesh_t dxrMesh;
+	trDXRMesh_t dxrPersonalShadowMesh;
 } trRefEntity_t;
 
 typedef struct {
@@ -480,6 +492,8 @@ typedef struct {
 	int x, y, width, height;
 	float fov_x, fov_y;
 	vec3_t vieworg;
+	vec3_t dxrFillOrigin;
+	bool p02LightCapture;
 	vec3_t viewaxis[3];             // transformation matrix
 
 	int time;                       // time in milliseconds for shader effects and other time dependent rendering issues
@@ -607,6 +621,7 @@ typedef struct drawSurf_s {
 	trDXRMesh_t* dxrMesh;
 	GeometryFlag_t geoFlag;
 	int dxrSurfaceId;
+	bool dxrShadowOnly;
 	class surfaceBase_t *surface;       // any of surface*_t
 } drawSurf_t;
 
@@ -962,6 +977,7 @@ typedef struct {
 	qboolean vertexes2D;        // shader needs to be finished
 	trRefEntity_t entity2D;     // currentEntity will point at this when doing 2D rendering
 	qboolean raytraceRendered;
+	bool dxrPersonalShadow;
 } backEndState_t;
 
 /*
@@ -1167,6 +1183,7 @@ extern cvar_t   *r_dxrSunAngularRadius;
 extern cvar_t   *r_dxrSunShadowSamples;
 extern cvar_t   *r_dxrDynamicLights;
 extern cvar_t   *r_dxrMaxLights;
+extern cvar_t   *r_dxrLocalLightSelection;
 extern cvar_t   *r_dxrDynamicLightIntensityScale;
 extern cvar_t   *r_dxrDynamicLightRadiusScale;
 extern cvar_t   *r_dxrDynamicLightShadows;
@@ -1188,6 +1205,8 @@ extern cvar_t   *r_dxrGIStrength;
 extern cvar_t   *r_dxrGISamples;
 extern cvar_t   *r_dxrGIMaxDistance;
 extern cvar_t   *r_dxrSpecular;
+extern cvar_t   *r_dxrMetalSpecular;
+extern cvar_t   *r_dxrSceneLightGain;
 extern cvar_t   *r_dxrSpecularStrength;
 extern cvar_t   *r_dxrSpecularPower;
 extern cvar_t   *r_dxrDenoiser;
@@ -1354,7 +1373,9 @@ void R_DecomposeSort( unsigned sort, int *entityNum, shader_t **shader,
 					  int *fogNum, int *dlightMap, int *atiTess );
 
 // GR - add tessellation flag
-void R_AddDrawSurf( surfaceBase_t *surface, shader_t *shader, int fogIndex, int dlightMap, int atiTess, int dxrSurfaceId = -1, trDXRMesh_t* dxrMesh = NULL, GeometryFlag_t flag = GEOMETRY_FLAG_NONE);
+bool R_DXRPersonalShadow(const trRefEntity_t* ent);
+bool R_DXRIsAdditiveEffect(const shader_t* shader);
+void R_AddDrawSurf( surfaceBase_t *surface, shader_t *shader, int fogIndex, int dlightMap, int atiTess, int dxrSurfaceId = -1, trDXRMesh_t* dxrMesh = NULL, GeometryFlag_t flag = GEOMETRY_FLAG_NONE, bool dxrShadowOnly = false);
 
 
 #define CULL_IN     0       // completely unclipped
@@ -1456,6 +1477,7 @@ void    R_ImageList_f( void );
 void    R_SkinList_f( void );
 void    R_ScreenShot_f( void );
 void    R_ScreenShotJPEG_f( void );
+void    R_P02LightCapture_f( void );
 
 void    R_InitFogTable( void );
 float   R_FogFactor( float s, float t );
@@ -1563,6 +1585,7 @@ typedef struct shaderCommands_s
 
 	int numIndexes;
 	int numVertexes;
+	unsigned batchSerial;
 
 	qboolean ATI_tess;
 

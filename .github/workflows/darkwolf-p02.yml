@@ -1,0 +1,64 @@
+name: DarkWolf P02 Windows
+
+on:
+  push:
+    branches: [research/p02-dxr-lifetime]
+    paths-ignore: ['docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Release, Debug]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: Verify canonical Lab sources
+        shell: pwsh
+        run: ./scripts/verify-dxr-cleanvisual-rt-effects-lab.ps1
+      - name: Fetch and verify DXC 1.8.2505.1
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'dxc.zip'
+          Invoke-WebRequest https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/dxc_2025_07_14.zip -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne '9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4') {
+            throw 'Unexpected SHA-256 for the Windows DXC archive.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'p01-dxc')
+      - name: Compile shader and verify the P02 lighting shader
+        shell: pwsh
+        run: |
+          $manifest = Join-Path $env:RUNNER_TEMP 'p01-shader.json'
+          pwsh -NoProfile -File ./scripts/validate-dxr-cleanvisual-rt-effects-lab-hlsl.ps1 -CompilerPath (Join-Path $env:RUNNER_TEMP 'p01-dxc/bin/x64/dxc.exe') -ManifestPath $manifest
+          if ($LASTEXITCODE -ne 0) { throw 'DXR HLSL validation failed.' }
+          $shader = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+          if ($shader.hlslSha256 -notin @(
+            'fbacb5b35e9c31af463c847f1317dc27df040e4a25730e7572d0f6d3c5d96ae7',
+            'c5aa37f3c65dfd6b3a3d6dae5570aeb6e1a6aedf0240e72c49d7965ad9049a39',
+            '1ae7e9a21cf692ebf57de3d10e8d71a36f470dd14a37389725266565de54e29e',
+            '270d13dbeb861f9b2fec7d2f4bd332e65d76f453b416ec609e82a2985942dc0d',
+            '53a9677fd25ccc4dede81c09184a10a64c2a3d08161e632cc4994d943a8bb4cb',
+            'ccccd27614e522e9f580f922e4c259138a38d85c1806cb43b2aacfb8d1c26dc5',
+            'b2fc19a51135ed5b84951344e58f20a5601ce58ea0b784b9cc1fbad9c4605aef',
+            '099493cdb6694b8f712f4854a41934f25028f1d1039c8079433c6f0b2141c4c1'
+          )) {
+            throw "Unexpected change to the P02 lighting shader: $($shader.hlslSha256)"
+          }
+      - name: Build x64 runtime
+        shell: pwsh
+        run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
+      - name: Package and hash stability tools
+        shell: pwsh
+        run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
+      - name: Upload test package
+        uses: actions/upload-artifact@v4
+        with:
+          name: DarkWolf-P02-Metal-Shadows-Windows-x64-${{ matrix.configuration }}
+          path: dist/**
+          if-no-files-found: error

@@ -1577,12 +1577,40 @@ recurse:
 
 //==========================================================================================
 
+bool R_DXRPersonalShadow(const trRefEntity_t* ent)
+{
+	return r_dxr && r_dxr->integer &&
+		!(tr.refdef.rdflags & (RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL)) &&
+		!(ent->e.renderfx & (RF_NOSHADOW | RF_FIRST_PERSON | RF_DEPTHHACK));
+}
+
+bool R_DXRIsAdditiveEffect(const shader_t* shader)
+{
+	if (shader->remappedShader)
+		shader = shader->remappedShader;
+	if (!shader->numUnfoggedPasses)
+		return false;
+
+	for (int i = 0; i < shader->numUnfoggedPasses; ++i)
+	{
+		const shaderStage_t* stage = shader->stages[i];
+		if (!stage)
+			return false;
+		const unsigned state = stage->stateBits;
+		const unsigned srcBlend = state & GLS_SRCBLEND_BITS;
+		if ((state & GLS_DEPTHMASK_TRUE) || (state & GLS_DSTBLEND_BITS) != GLS_DSTBLEND_ONE ||
+			(srcBlend != GLS_SRCBLEND_ONE && srcBlend != GLS_SRCBLEND_SRC_ALPHA))
+			return false;
+	}
+	return true;
+}
+
 /*
 =================
 R_AddDrawSurf
 =================
 */
-void R_AddDrawSurf(surfaceBase_t *surface, shader_t *shader, int fogIndex, int dlightMap, int atiTess, int dxrSurfaceId, trDXRMesh_t *dxrMesh, GeometryFlag_t flag) {
+void R_AddDrawSurf(surfaceBase_t *surface, shader_t *shader, int fogIndex, int dlightMap, int atiTess, int dxrSurfaceId, trDXRMesh_t *dxrMesh, GeometryFlag_t flag, bool dxrShadowOnly) {
 	int index;
 
 	// instead of checking for overflow, we just mask the index
@@ -1595,7 +1623,19 @@ void R_AddDrawSurf(surfaceBase_t *surface, shader_t *shader, int fogIndex, int d
 									  | ( atiTess << QSORT_ATI_TESS_SHIFT )
 									  | tr.shiftedEntityNum | ( fogIndex << QSORT_FOGNUM_SHIFT ) | (int)dlightMap;
 	tr.refdef.drawSurfs[index].surface = surface;
+	// View-space hands and weapons do not exist at this transform in the world.
+	if (dxrMesh && tr.currentEntityNum != ENTITYNUM_WORLD && tr.currentEntity)
+	{
+		const int renderfx = tr.currentEntity->e.renderfx;
+		if ((renderfx & (RF_FIRST_PERSON | RF_DEPTHHACK)) ||
+			((renderfx & RF_THIRD_PERSON) && !dxrShadowOnly))
+			dxrMesh = nullptr;
+	}
+	// Pure additive stages contribute light and have no solid silhouette.
+	if (dxrMesh && R_DXRIsAdditiveEffect(shader))
+		dxrMesh = nullptr;
 	tr.refdef.drawSurfs[index].dxrMesh = dxrMesh;
+	tr.refdef.drawSurfs[index].dxrShadowOnly = dxrShadowOnly;
 	tr.refdef.drawSurfs[index].geoFlag = flag;
 	tr.refdef.drawSurfs[index].dxrSurfaceId = dxrSurfaceId;
 	tr.refdef.numDrawSurfs++;
@@ -1658,6 +1698,9 @@ void R_SortDrawSurfs( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		if ( shader->sort > SS_PORTAL ) {
 			break;
 		}
+
+		if (drawSurfs[i].dxrShadowOnly)
+			continue;
 
 		// no shader should ever have this sort type
 		if ( shader->sort == SS_BAD ) {

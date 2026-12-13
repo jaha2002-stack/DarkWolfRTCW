@@ -407,6 +407,74 @@ void RE_AddCoronaToScene( const vec3_t org, float r, float g, float b, float sca
 	cor->flags = flags;
 }
 
+static void R_TraceDXRFillOffset(trRefdef_t& scene, const vec3_t offset)
+{
+	const vec3_t mins = {-2.0f, -2.0f, -2.0f};
+	const vec3_t maxs = {2.0f, 2.0f, 2.0f};
+	vec3_t end;
+	VectorAdd(scene.dxrFillOrigin, offset, end);
+
+	trace_t hit;
+	CM_BoxTrace(&hit, scene.dxrFillOrigin, end, mins, maxs, 0, CONTENTS_SOLID, qtrue);
+	if (hit.startsolid || hit.allsolid)
+		return;
+
+	// Restrict the second trace to the part of the segment the world allows.
+	VectorCopy(hit.endpos, end);
+	for (int i = 0; i < scene.num_entities; ++i)
+	{
+		refEntity_t& entity = scene.entities[i].e;
+		if (entity.reType != RT_MODEL || entity.nonNormalizedAxes)
+			continue;
+
+		const model_t* model = R_GetModelByHandle(entity.hModel);
+		if (model->type != MOD_BRUSH)
+			continue;
+
+		const auto inlineIndex = model->bmodel - tr.world->bmodels;
+		if (inlineIndex <= 0 || inlineIndex >= CM_NumInlineModels())
+			continue;
+
+		vec3_t angles;
+		AxisToAngles(entity.axis, angles);
+		CM_TransformedBoxTrace(&hit, scene.dxrFillOrigin, end, mins, maxs,
+			CM_InlineModel(static_cast<int>(inlineIndex)), CONTENTS_SOLID,
+			entity.origin, angles, qtrue);
+		if (hit.startsolid || hit.allsolid)
+			return;
+		VectorCopy(hit.endpos, end);
+	}
+	VectorCopy(end, scene.dxrFillOrigin);
+}
+
+static bool s_p02LightCaptureRequested = false;
+
+void R_P02LightCapture_f(void)
+{
+	if (!tr.world || !r_dxr || !r_dxr->integer || glConfig.smpActive)
+	{
+		ri.Printf(PRINT_ALL, "P02_LIGHT_CAPTURE rejected: a world view with DXR on and r_smp 0 is required\n");
+		return;
+	}
+	s_p02LightCaptureRequested = true;
+}
+
+static void R_SetDXRFillOrigin(trRefdef_t& scene)
+{
+	VectorCopy(scene.vieworg, scene.dxrFillOrigin);
+	const bool pointFill = r_dxrFallbackLight && r_dxrFallbackLight->integer != 0 && r_dxrFallbackLight->integer != 2;
+	if (!r_dxr || !r_dxr->integer || (!pointFill && !scene.p02LightCapture) ||
+		(scene.rdflags & (RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL)) || CM_NumInlineModels() < 1)
+		return;
+
+	// Separate the light and view rays, independent of the camera yaw and pitch.
+	// Raise the source first to keep some parallax when a nearby wall clips the side offset.
+	const vec3_t rise = {0.0f, 0.0f, 48.0f};
+	const vec3_t side = {80.0f, 48.0f, 0.0f};
+	R_TraceDXRFillOffset(scene, rise);
+	R_TraceDXRFillOffset(scene, side);
+}
+
 /*
 @@@@@@@@@@@@@@@@@@@@@
 RE_RenderScene
@@ -494,6 +562,10 @@ void RE_RenderScene( const refdef_t *fd ) {
 
 	tr.refdef.num_entities = r_numentities - r_firstSceneEntity;
 	tr.refdef.entities = &backEndData[tr.smpFrame]->entities[r_firstSceneEntity];
+	tr.refdef.p02LightCapture = s_p02LightCaptureRequested && !(fd->rdflags & (RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL));
+	if (tr.refdef.p02LightCapture)
+		s_p02LightCaptureRequested = false;
+	R_SetDXRFillOrigin(tr.refdef);
 
 	tr.refdef.num_dlights = r_numdlights - r_firstSceneDlight;
 	tr.refdef.dlights = &backEndData[tr.smpFrame]->dlights[r_firstSceneDlight];

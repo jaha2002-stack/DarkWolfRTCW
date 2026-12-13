@@ -4,7 +4,15 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+struct QD3D12ProfileStamp
+{
+	UINT64 frame = 0;
+	bool replay = false;
+};
+
 bool QD3D12_P01Enabled();
+QD3D12ProfileStamp QD3D12_CurrentProfileStamp();
+void QD3D12_P01SampleAt(const char* metric, double value, QD3D12ProfileStamp stamp);
 void QD3D12_P01Sample(const char* metric, double value);
 
 class QD3D12CpuTimer
@@ -13,10 +21,18 @@ public:
 	explicit QD3D12CpuTimer(const char* name) : metric(name)
 	{
 		if (QD3D12_P01Enabled())
+		{
+			stamp = QD3D12_CurrentProfileStamp();
 			QueryPerformanceCounter(&start);
+		}
 	}
 
 	~QD3D12CpuTimer()
+	{
+		Finish();
+	}
+
+	void Finish()
 	{
 		if (!start.QuadPart)
 			return;
@@ -29,11 +45,13 @@ public:
 
 		LARGE_INTEGER end = {};
 		QueryPerformanceCounter(&end);
-		QD3D12_P01Sample(metric, 1000.0 * (end.QuadPart - start.QuadPart) / frequency);
+		QD3D12_P01SampleAt(metric, 1000.0 * (end.QuadPart - start.QuadPart) / frequency, stamp);
+		start.QuadPart = 0;
 	}
 
 private:
 	const char* metric;
+	QD3D12ProfileStamp stamp;
 	LARGE_INTEGER start = {};
 };
 
@@ -75,7 +93,10 @@ public:
 	void Begin(ID3D12GraphicsCommandList* list, UINT pass)
 	{
 		if (readback)
+		{
+			stamps[pass] = QD3D12_CurrentProfileStamp();
 			list->EndQuery(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, pass * 2);
+		}
 	}
 
 	void End(ID3D12GraphicsCommandList* list, UINT pass)
@@ -109,7 +130,7 @@ public:
 
 		const UINT64* ticks = static_cast<const UINT64*>(mapped) + pass * 2;
 		if (ticks[1] >= ticks[0])
-			QD3D12_P01Sample(metric, 1000.0 * (ticks[1] - ticks[0]) / frequency);
+			QD3D12_P01SampleAt(metric, 1000.0 * (ticks[1] - ticks[0]) / frequency, stamps[pass]);
 		const D3D12_RANGE written = { 0, 0 };
 		readback->Unmap(0, &written);
 	}
@@ -119,4 +140,5 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12Resource> readback;
 	UINT64 frequency = 0;
 	bool pending[PassCount] = {};
+	QD3D12ProfileStamp stamps[PassCount];
 };

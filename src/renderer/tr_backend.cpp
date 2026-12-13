@@ -27,6 +27,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "tr_local.h"
+#include "../opengl/gl_d3d12profile.h"
 
 backEndData_t   *backEndData[SMP_FRAMES];
 backEndState_t backEnd;
@@ -903,19 +904,8 @@ static void RB_CopyModelMatrixToDXRTransform(const float* modelMatrix, float out
 
 void RB_UpdateDXRInstance(trDXRMesh_t* mesh, int surfaceId, uint32_t instanceID, const float* modelMatrix)
 {
-	if (!mesh)
-	{
-		return;
-	}
-
-	if (surfaceId < 0 || surfaceId >= MAX_DXR_SURFACES)
-	{
-		return;
-	}
-
-	trDXRSurface_t* surf = &mesh->dxrSurfaces[surfaceId];
-
-	if (!surf->dxrMeshHandle)
+	trDXRSurface_t* surf = mesh ? mesh->Surface(surfaceId) : nullptr;
+	if (!surf || !surf->dxrMeshHandle)
 	{
 		return;
 	}
@@ -925,7 +915,8 @@ void RB_UpdateDXRInstance(trDXRMesh_t* mesh, int surfaceId, uint32_t instanceID,
 	desc.instanceID = instanceID;
 	if (R_GetModelByHandle(backEnd.currentEntity->e.hModel)->type == MOD_BRUSH)
 		desc.instanceID = GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH;
-	desc.mask = 0xFF;
+	// The fill at the eye cannot be occluded by its own avatar.
+	desc.mask = instanceID == GL_RAYTRACING_INSTANCE_PERSONAL_SHADOW ? 0x80 : 0xFF;
 
 	RB_CopyModelMatrixToDXRTransform(modelMatrix, desc.transform);
 
@@ -992,14 +983,10 @@ RB_UpdateDXRMesh
 ==================
 */
 
-void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int startVertex, int endVertex, int startIndex, int endIndex)
+void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int startVertex, int endVertex, int startIndex, int endIndex, bool comparePose = false)
 {
-	if (!mesh)
-	{
-		return;
-	}
-
-	if (surfaceId < 0 || surfaceId >= MAX_DXR_SURFACES)
+	trDXRSurface_t* surf = mesh ? mesh->Surface(surfaceId) : nullptr;
+	if (!surf)
 	{
 		return;
 	}
@@ -1030,12 +1017,10 @@ void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 	const int vertexCount = endVertex - startVertex;
 	const int indexCount = endIndex - startIndex;
 
-	trDXRSurface_t* surf = &mesh->dxrSurfaces[surfaceId];
-
 	// Deduplicate per surface, not per brush model. The previous whole-mesh
 	// shortcut dropped every surface after the first one and removed thin
 	// shadow casters such as iron doors, grilles and torch brackets.
-	if (surf->cachedFrame == currentFrame)
+	if (!comparePose && surf->cachedFrame == currentFrame)
 	{
 		return;
 	}
@@ -1079,13 +1064,30 @@ void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 	}
 	else
 	{
-		if (!glRaytracingUpdateMesh(surf->dxrMeshHandle, &desc))
+		if (!glRaytracingUpdateMesh(surf->dxrMeshHandle, &desc, comparePose))
 		{
 			glRaytracingDeleteMesh(surf->dxrMeshHandle);
 			surf->dxrMeshHandle = glRaytracingCreateMesh(&desc);
 		}
 	}
 
+}
+
+static void RB_UpdateDrawSurfDXR(const drawSurf_t& draw, const orientationr_t& entityMatrix,
+	int startVertex, int startIndex, unsigned startBatch)
+{
+	if (!draw.dxrMesh)
+		return;
+
+	// The raster pose also depends on interpolation, torso pose and LOD.
+	const surfaceType_t type = draw.surface->surfaceType;
+	const bool animated = type == SF_MD3 || type == SF_MDC || type == SF_MDS || type == SF_MDR;
+	// Single-batch surfaces start at zero if their overflow check flushed the batch.
+	if (tess.batchSerial != startBatch && (animated || type == SF_FACE || type == SF_TRIANGLES))
+		startVertex = startIndex = 0;
+	RB_UpdateDXRMesh(draw.dxrMesh, backEnd.currentEntity->e.frame, draw.dxrSurfaceId,
+		startVertex, tess.numVertexes, startIndex, tess.numIndexes, animated);
+	RB_UpdateDXRInstance(draw.dxrMesh, draw.dxrSurfaceId, 0, entityMatrix.modelMatrix);
 }
 
 /*
@@ -1095,13 +1097,13 @@ RB_UpdateDrawSurfFlags
 */
 void RB_UpdateDrawSurfFlags(drawSurf_t* surf, shader_t *shader)
 {
-	// The base flag is the geometry flag. 
-	glGeometryFlagf(surf->geoFlag);
-
-	// Now check to see if we will override it.
-	if (shader->stages[0] != NULL && shader->stages[0]->bundle != NULL && shader->stages[0]->bundle[0].light > 0) {
-		glGeometryFlagf(GEOMETRY_FLAG_UNLIT);
-	}
+	GeometryFlag_t flag = surf->geoFlag;
+	if (shader->stages[0] && shader->stages[0]->bundle[0].light > 0)
+		flag = GEOMETRY_FLAG_UNLIT;
+	else if (flag == GEOMETRY_FLAG_NONE && r_dxrMetalSpecular && r_dxrMetalSpecular->integer &&
+		(shader->surfaceFlags & SURF_METAL))
+		flag = GEOMETRY_FLAG_METAL;
+	glGeometryFlagf(flag);
 }
 
 void QD3D12_P01Fallback(const char* reason);
@@ -1111,11 +1113,6 @@ static qboolean RB_DXRShouldRenderLighting(void)
 	if (r_dxr && !r_dxr->integer)
 	{
 		QD3D12_P01Fallback("disabled");
-		return qfalse;
-	}
-
-	if (backEnd.refdef.rdflags & RDF_SKYBOXPORTAL)
-	{
 		return qfalse;
 	}
 
@@ -1134,13 +1131,8 @@ static qboolean RB_DXRShouldRenderLighting(void)
 	return qtrue;
 }
 
-static void RB_AddDXRFallbackLightIfNeeded(void)
+static glRaytracingLight_t RB_MakeDXRFill(bool ambient)
 {
-	if (!r_dxrFallbackLight || !r_dxrFallbackLight->integer)
-	{
-		return;
-	}
-
 	const float radius = (r_dxrFallbackLightRadius && r_dxrFallbackLightRadius->value > 1.0f)
 		? r_dxrFallbackLightRadius->value
 		: 900.0f;
@@ -1148,18 +1140,24 @@ static void RB_AddDXRFallbackLightIfNeeded(void)
 		? r_dxrFallbackLightIntensity->value
 		: 6.0f;
 
-	vec3_t lightOrg;
-	VectorCopy(backEnd.refdef.vieworg, lightOrg);
-	VectorMA(lightOrg, 128.0f, backEnd.refdef.viewaxis[0], lightOrg);
-	VectorMA(lightOrg, 72.0f, backEnd.refdef.viewaxis[2], lightOrg);
+	if (ambient)
+	{
+		glRaytracingLight_t fill = {};
+		fill.type = GL_RAYTRACING_LIGHT_TYPE_AMBIENT_FILL;
+		fill.color = {1.00f, 0.96f, 0.90f};
+		fill.intensity = intensity * 0.20f;
+		fill.skipLegacyShadow = 1.0f;
+		return fill;
+	}
 
+	const auto& origin = backEnd.refdef.dxrFillOrigin;
 	glRaytracingLight_t light = glRaytracingLightingMakePointLight(
-		lightOrg[0], lightOrg[1], lightOrg[2],
+		origin[0], origin[1], origin[2],
 		radius,
 		1.00f, 0.96f, 0.90f,
 		intensity);
 	light.skipLegacyShadow = 1.0f;
-	glRaytracingLightingAddLight(&light);
+	return light;
 }
 
 static glRaytracingEffectsOptions_t RB_BuildDXREffectsOptions(void)
@@ -1249,12 +1247,18 @@ static void RB_RunRaytracedLightingPass(void)
 {
 	static int s_lastDXRDebugPrintTime = 0;
 
-	if (backEnd.raytraceRendered || !RB_DXRShouldRenderLighting())
+	if (backEnd.raytraceRendered || (backEnd.refdef.rdflags & RDF_SKYBOXPORTAL))
 	{
 		return;
 	}
 
 	backEnd.raytraceRendered = qtrue;
+	if (!RB_DXRShouldRenderLighting())
+	{
+		// Keep persistent map lights. Frame lights expire even when no rays are traced.
+		glRaytracingLightingClearLights(false);
+		return;
+	}
 
 	glRaytracingSetCleanVisualSafetyOptions(
 		r_dxrSafeMode ? r_dxrSafeMode->integer : 1,
@@ -1311,7 +1315,12 @@ static void RB_RunRaytracedLightingPass(void)
 		glRaytracingLightingSetDebugMode(0);
 	}
 
-	RB_AddDXRFallbackLightIfNeeded();
+	if (r_dxrFallbackLight && r_dxrFallbackLight->integer)
+		glRaytracingLightingSetCameraFill(RB_MakeDXRFill(r_dxrFallbackLight->integer == 2));
+	const bool localLightSelection = r_dxrLocalLightSelection && r_dxrLocalLightSelection->integer;
+	glRaytracingLightingSetLocalLightSelection(localLightSelection);
+	const float sceneLightGain = r_dxrSceneLightGain ? r_dxrSceneLightGain->value : 1.0f;
+	glRaytracingLightingSetSceneLightGain(sceneLightGain);
 
 	if (r_dxrDebug && r_dxrDebug->integer)
 	{
@@ -1359,8 +1368,65 @@ static void RB_RunRaytracedLightingPass(void)
 	// the same queue. A global glFinish here forces a full GPU idle every frame.
 	if (r_dxrCpuSync && r_dxrCpuSync->integer)
 		glFinish();
-	glLightScene();
+	if (backEnd.refdef.p02LightCapture && !backEnd.viewParms.isPortal)
+	{
+		const auto& scene = backEnd.refdef;
+		const uint64_t frame = QD3D12_CurrentProfileStamp().frame;
+		ri.Printf(PRINT_ALL,
+			"P02_CAPTURE_VIEW frame=%llu time=%d origin=%.4f,%.4f,%.4f forward=%.5f,%.5f,%.5f up=%.5f,%.5f,%.5f fov=%.3f,%.3f\n",
+			frame, scene.time, scene.vieworg[0], scene.vieworg[1], scene.vieworg[2],
+			scene.viewaxis[0][0], scene.viewaxis[0][1], scene.viewaxis[0][2],
+			scene.viewaxis[2][0], scene.viewaxis[2][1], scene.viewaxis[2][2], scene.fov_x, scene.fov_y);
+		const auto ambient = RB_MakeDXRFill(true);
+		glP02LightCapture_t capture = localLightSelection
+			? glP02LightCapture_t{{{"prefix", ambient, false}, {"local", ambient, true}}}
+			: glP02LightCapture_t{{{"point", RB_MakeDXRFill(false), false}, {"ambient", ambient, false}}};
+		if (localLightSelection && sceneLightGain > 1.0f)
+			capture = {{{"local", ambient, true}, {"boosted", ambient, true, sceneLightGain}}};
+		glLightScene(&capture);
+	}
+	else
+	{
+		glLightScene();
+	}
 	glRaytracingLightingClearLights(false);
+}
+
+static void RB_UpdatePersonalShadows(const drawSurf_t* drawSurfs, int count)
+{
+	if (!r_dxr || !r_dxr->integer ||
+		(backEnd.refdef.rdflags & (RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL)))
+		return;
+
+	trRefEntity_t* previousEntity = backEnd.currentEntity;
+	glRaytracingBeginPersonalShadows();
+	backEnd.dxrPersonalShadow = true;
+	for (int i = 0; i < count; ++i)
+	{
+		const drawSurf_t& draw = drawSurfs[i];
+		if (!draw.dxrShadowOnly || !draw.dxrMesh)
+			continue;
+
+		shader_t* shader;
+		int entityNum, fogNum, dlighted, atiTess;
+		R_DecomposeSort(draw.sort, &entityNum, &shader, &fogNum, &dlighted, &atiTess);
+		backEnd.currentEntity = &backEnd.refdef.entities[entityNum];
+		orientationr_t worldTransform;
+		R_RotateForEntity(backEnd.currentEntity, nullptr, &worldTransform);
+		RB_BeginSurface(shader, fogNum);
+		rb_surfaceTable[draw.surface->surfaceType](draw.surface);
+		if (tess.numVertexes && tess.numIndexes)
+		{
+			RB_UpdateDXRMesh(draw.dxrMesh, backEnd.currentEntity->e.frame, draw.dxrSurfaceId,
+				0, tess.numVertexes, 0, tess.numIndexes, true);
+			RB_UpdateDXRInstance(draw.dxrMesh, draw.dxrSurfaceId,
+				GL_RAYTRACING_INSTANCE_PERSONAL_SHADOW, worldTransform.modelMatrix);
+		}
+		tess.numVertexes = tess.numIndexes = 0;
+	}
+	backEnd.dxrPersonalShadow = false;
+	glRaytracingEndPersonalShadows();
+	backEnd.currentEntity = previousEntity;
 }
 
 /*
@@ -1413,6 +1479,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 	// clear the z buffer, set the modelview, etc
 	RB_BeginDrawingView();
+	RB_UpdatePersonalShadows(drawSurfs, numDrawSurfs);
 
 	// draw everything
 	oldEntityNum = -1;
@@ -1429,20 +1496,19 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	backEnd.pc.c_surfaces += numDrawSurfs;
 
 	orientationr_t entityMatrix;
-	trDXRMesh_t* dxrMesh = NULL;
 	for ( i = 0, drawSurf = drawSurfs ; i < numDrawSurfs ; i++, drawSurf++ ) {
+		if (drawSurf->dxrShadowOnly)
+			continue;
+
 		if ( drawSurf->sort == oldSort ) {
 			// fast path, same as previous sort
 			oldNumVerts = tess.numVertexes;
 			oldNumIndex = tess.numIndexes;
+			const unsigned startBatch = tess.batchSerial;
 
 			rb_surfaceTable[ drawSurf->surface->surfaceType ]( drawSurf->surface );
 		
-			if (dxrMesh)
-			{
-				RB_UpdateDXRMesh(dxrMesh, backEnd.currentEntity->e.frame, drawSurf->dxrSurfaceId, oldNumVerts, tess.numVertexes, oldNumIndex, tess.numIndexes);
-				RB_UpdateDXRInstance(dxrMesh, drawSurf->dxrSurfaceId, 0, entityMatrix.modelMatrix);
-			}
+			RB_UpdateDrawSurfDXR(*drawSurf, entityMatrix, oldNumVerts, oldNumIndex, startBatch);
 /*
 			// RF, convert the newly created vertexes into dust particles, and overwrite
 			if (backEnd.currentEntity->e.reFlags & REFLAG_ZOMBIEFX) {
@@ -1537,8 +1603,6 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 				R_TransformDlights( backEnd.refdef.num_dlights, backEnd.refdef.dlights, &backEnd.or );
 			}
 
-			dxrMesh = drawSurf->dxrMesh;
-
 			glLoadMatrixf( backEnd.or.modelMatrix );
 			glLoadModelMatrixf(entityMatrix.modelMatrix);
 
@@ -1561,16 +1625,12 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		// vertex positions and normals, and convert them into dust particles
 		oldNumVerts = tess.numVertexes;
 		oldNumIndex = tess.numIndexes;
+		const unsigned startBatch = tess.batchSerial;
 
 		// add the triangles for this surface
 		rb_surfaceTable[ drawSurf->surface->surfaceType]( drawSurf->surface );
 
-		dxrMesh = drawSurf->dxrMesh;
-		if (dxrMesh)
-		{
-			RB_UpdateDXRMesh(dxrMesh, backEnd.currentEntity->e.frame, drawSurf->dxrSurfaceId, oldNumVerts, tess.numVertexes, oldNumIndex, tess.numIndexes);
-			RB_UpdateDXRInstance(dxrMesh, drawSurf->dxrSurfaceId, 0, entityMatrix.modelMatrix);
-		}
+		RB_UpdateDrawSurfDXR(*drawSurf, entityMatrix, oldNumVerts, oldNumIndex, startBatch);
 
 		// RF, convert the newly created vertexes into dust particles, and overwrite
 		if ( backEnd.currentEntity->e.reFlags & REFLAG_ZOMBIEFX ) {

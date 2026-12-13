@@ -1,0 +1,63 @@
+name: DarkWolf P02 Hardware Kit
+
+on:
+  push:
+    branches: [research/p02-dxr-lifetime]
+    paths:
+      - '.github/workflows/darkwolf-p02-hardware-kit.yml'
+      - 'docs/p02/gpu/**'
+      - 'scripts/collect-p00-windows.ps1'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  kit:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the x64 DXGI adapter probe
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
+              -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x64 tools not found.' }
+          New-Item -ItemType Directory kit | Out-Null
+          Copy-Item docs/p02/gpu/README.md, docs/p02/gpu/Run-P02-HardwareSmoke.ps1, scripts/collect-p00-windows.ps1 kit/
+          $dev = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          $build = Join-Path $env:RUNNER_TEMP 'build-p02-probe.cmd'
+          @"
+          @echo off
+          call "$dev" -no_logo -arch=x64 -host_arch=x64 || exit /b 1
+          cl.exe /nologo /MT /W4 /WX /EHsc /O2 /std:c++17 /Fo:kit\dxr-probe.obj /Fe:kit\dxr-probe.exe docs\p02\gpu\dxr-probe.cpp d3d12.lib dxgi.lib
+          "@ | Set-Content -LiteralPath $build -Encoding ascii
+          & $build
+          if ($LASTEXITCODE -ne 0) { throw 'DXGI probe compilation failed.' }
+          Remove-Item kit/dxr-probe.obj
+      - name: Verify the exact existing Release and the evidence ZIP path
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $buildZip = Join-Path $env:RUNNER_TEMP 'DarkWolf-P02-Windows-x64-Release.zip'
+          $artifact = 'repos/jaha2002-stack/DarkWolfRTCW/actions/artifacts/15978317613/zip'
+          $download = Start-Process gh.exe -ArgumentList @('api', $artifact) -RedirectStandardOutput $buildZip -Wait -PassThru
+          if ($download.ExitCode -ne 0) { throw 'Could not fetch the pinned P02 Release.' }
+          $powershell = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          & $powershell -NoProfile -ExecutionPolicy Bypass -File ./kit/Run-P02-HardwareSmoke.ps1 `
+              -BuildZip $buildZip -OutputRoot $env:RUNNER_TEMP/p02-verify -VerifyOnly
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned build verification failed.' }
+          $proof = Get-ChildItem $env:RUNNER_TEMP/p02-verify -Filter '*.zip' -File
+          Expand-Archive -LiteralPath $proof.FullName -DestinationPath $env:RUNNER_TEMP/p02-proof
+          $status = Get-Content $env:RUNNER_TEMP/p02-proof/status.json -Raw | ConvertFrom-Json
+          if ($status.package -ne 'PASS' -or $status.dispatch -ne 'NOT RUN' -or !$status.verifyOnly) {
+              throw 'Unexpected status in the CI evidence ZIP.'
+          }
+          Copy-Item $env:RUNNER_TEMP/p02-proof/status.json kit/CI-VERIFY.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DarkWolf-P02-Hardware-Kit-86e8125
+          path: kit/
+          if-no-files-found: error

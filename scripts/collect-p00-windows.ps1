@@ -24,9 +24,15 @@ param(
     [switch]$CaptureDemo,
     [switch]$Telemetry,
     [switch]$GpuValidation,
+    [switch]$Dred,
+    [switch]$SoakTelemetry,
+    [switch]$HangDiagnostics,
 
     [ValidateRange(0, 3600)]
-    [int]$TimeoutSeconds = 0
+    [int]$TimeoutSeconds = 0,
+
+    [ValidateRange(0, 300)]
+    [int]$StopAfterSeconds = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,6 +40,9 @@ Set-StrictMode -Version Latest
 
 if ($env:OS -ne 'Windows_NT') {
     throw 'The P00 runtime collector requires Windows.'
+}
+if ($StopAfterSeconds -and $TimeoutSeconds) {
+    throw 'Choose either a planned stop or a failure timeout.'
 }
 
 $root = (Resolve-Path -LiteralPath $GameRoot).Path
@@ -149,8 +158,16 @@ $telemetryPath = Join-Path $evidence 'timings.csv'
 if ($Telemetry) {
     $launch.EnvironmentVariables['DARKWOLF_P01_TELEMETRY'] = $telemetryPath
 }
-if ($GpuValidation) {
+if ($SoakTelemetry) {
+    $launch.EnvironmentVariables['DARKWOLF_P02_SOAK'] = '1'
+}
+if ($HangDiagnostics) {
+    $launch.EnvironmentVariables['DARKWOLF_P02_HANG_LOG'] = Join-Path $evidence 'hang-progress.log'
+}
+if ($Dred -or $GpuValidation) {
     $launch.EnvironmentVariables['DARKWOLF_P00_DRED'] = '1'
+}
+if ($GpuValidation) {
     $launch.EnvironmentVariables['DARKWOLF_P01_GPU_VALIDATION'] = '1'
 }
 if (!$Telemetry -and !$CaptureDemo) {
@@ -159,16 +176,21 @@ if (!$Telemetry -and !$CaptureDemo) {
 
 $started = [DateTime]::UtcNow
 $timedOut = $false
+$plannedStop = $false
 $exitCode = $null
 $processId = $null
 try {
     $game = [Diagnostics.Process]::Start($launch)
     try {
         $processId = $game.Id
-        if ($TimeoutSeconds -and !$game.WaitForExit(1000 * $TimeoutSeconds)) {
-            $timedOut = $true
-            [void]$game.CloseMainWindow()
+        $limit = if ($StopAfterSeconds) { $StopAfterSeconds } else { $TimeoutSeconds }
+        if ($limit -and !$game.WaitForExit(1000 * $limit)) {
+            $game.Refresh()
+            $closeSent = $game.CloseMainWindow()
+            $plannedStop = [bool]($StopAfterSeconds -and $closeSent)
+            $timedOut = !$plannedStop
             if (!$game.WaitForExit(10000)) {
+                $timedOut = $true
                 $game.Kill()
             }
         }
@@ -191,9 +213,12 @@ finally {
         }
     }
 
-    if ($DemoPath -and $null -ne $exitCode -and $exitCode -ne 0) {
-        # Keep the exception code, module and offset when Windows reports a crash.
-        $faults = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000; StartTime = $started.ToLocalTime() } -ErrorAction SilentlyContinue
+    if (($DemoPath -or $Dred) -and $null -ne $exitCode -and $exitCode -ne 0) {
+        # Event 1000 describes a crash. Event 1002 can record an unresponsive process.
+        $eventIds = if ($HangDiagnostics) { @(1000, 1002) } else { @(1000) }
+        $faults = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = $eventIds; StartTime = $started.ToLocalTime() } -ErrorAction SilentlyContinue
+        $foundCrash = $false
+        $foundHang = $false
         foreach ($fault in $faults) {
             $fields = @{}
             $xml = [xml]$fault.ToXml()
@@ -202,7 +227,10 @@ finally {
                     $fields[$field.GetAttribute('Name')] = $field.InnerText
                 }
             }
-            if ($fields['AppName'] -eq $Executable -and $fields['ProcessId'] -eq ('0x{0:x}' -f $processId)) {
+            $processIds = @([string]$processId, ('0x{0:x}' -f $processId), ('{0:x}' -f $processId))
+            if ($fields['AppName'] -ne $Executable -or $fields['ProcessId'] -notin $processIds) { continue }
+
+            if ($fault.Id -eq 1000 -and !$foundCrash) {
                 [ordered]@{
                     app = $fields['AppName']
                     module = $fields['ModuleName']
@@ -210,8 +238,23 @@ finally {
                     exceptionCode = $fields['ExceptionCode']
                     faultingOffset = $fields['FaultingOffset']
                 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'crash.json') -Encoding utf8
-                break
+                $foundCrash = $true
             }
+            if ($fault.Id -eq 1002 -and !$foundHang) {
+                [ordered]@{
+                    app = $fields['AppName']
+                    hangType = $fields['HangType']
+                    timeUtc = $fault.TimeCreated.ToUniversalTime().ToString('o')
+                } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'hang-event.json') -Encoding utf8
+                $foundHang = $true
+            }
+        }
+    }
+
+    if ($HangDiagnostics) {
+        $testSave = Join-Path $homePath 'main/save/p02check.svg'
+        if (Test-Path -LiteralPath $testSave -PathType Leaf) {
+            Copy-Item -LiteralPath $testSave -Destination $evidence
         }
     }
 
@@ -233,6 +276,7 @@ finally {
         exitCode = $exitCode
         engineLogs = $copied
         timedOut = $timedOut
+        plannedStop = $plannedStop
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'run.json') -Encoding utf8
 
     $zip = "$run.zip"

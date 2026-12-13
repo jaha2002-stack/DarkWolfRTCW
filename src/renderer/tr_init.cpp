@@ -111,6 +111,7 @@ cvar_t  *r_dxrSunAngularRadius;
 cvar_t  *r_dxrSunShadowSamples;
 cvar_t  *r_dxrDynamicLights;
 cvar_t  *r_dxrMaxLights;
+cvar_t  *r_dxrLocalLightSelection;
 cvar_t  *r_dxrDynamicLightIntensityScale;
 cvar_t  *r_dxrDynamicLightRadiusScale;
 cvar_t  *r_dxrDynamicLightShadows;
@@ -132,6 +133,8 @@ cvar_t  *r_dxrGIStrength;
 cvar_t  *r_dxrGISamples;
 cvar_t  *r_dxrGIMaxDistance;
 cvar_t  *r_dxrSpecular;
+cvar_t  *r_dxrMetalSpecular;
+cvar_t  *r_dxrSceneLightGain;
 cvar_t  *r_dxrSpecularStrength;
 cvar_t  *r_dxrSpecularPower;
 cvar_t  *r_dxrDenoiser;
@@ -1125,6 +1128,7 @@ void R_Register( void ) {
 	r_dxrSunShadowSamples = ri.Cvar_Get( "r_dxrSunShadowSamples", "2", CVAR_ARCHIVE );
 	r_dxrDynamicLights = ri.Cvar_Get( "r_dxrDynamicLights", "1", CVAR_ARCHIVE );
 	r_dxrMaxLights = ri.Cvar_Get( "r_dxrMaxLights", "16", CVAR_ARCHIVE );
+	r_dxrLocalLightSelection = ri.Cvar_Get( "r_dxrLocalLightSelection", "0", CVAR_ARCHIVE );
 	r_dxrDynamicLightIntensityScale = ri.Cvar_Get( "r_dxrDynamicLightIntensityScale", "1.0", CVAR_ARCHIVE );
 	r_dxrDynamicLightRadiusScale = ri.Cvar_Get( "r_dxrDynamicLightRadiusScale", "1.0", CVAR_ARCHIVE );
 	r_dxrDynamicLightShadows = ri.Cvar_Get( "r_dxrDynamicLightShadows", "1", CVAR_ARCHIVE );
@@ -1146,6 +1150,8 @@ void R_Register( void ) {
 	r_dxrGISamples = ri.Cvar_Get( "r_dxrGISamples", "1", CVAR_ARCHIVE );
 	r_dxrGIMaxDistance = ri.Cvar_Get( "r_dxrGIMaxDistance", "256", CVAR_ARCHIVE );
 	r_dxrSpecular = ri.Cvar_Get( "r_dxrSpecular", "1", CVAR_ARCHIVE );
+	r_dxrMetalSpecular = ri.Cvar_Get( "r_dxrMetalSpecular", "0", 0 );
+	r_dxrSceneLightGain = ri.Cvar_Get( "r_dxrSceneLightGain", "1", 0 );
 	r_dxrSpecularStrength = ri.Cvar_Get( "r_dxrSpecularStrength", "1.0", CVAR_ARCHIVE );
 	r_dxrSpecularPower = ri.Cvar_Get( "r_dxrSpecularPower", "48", CVAR_ARCHIVE );
 	r_dxrDenoiser = ri.Cvar_Get( "r_dxrDenoiser", "0", CVAR_ARCHIVE );
@@ -1280,6 +1286,7 @@ void R_Register( void ) {
 	ri.Cmd_AddCommand( "modelist", R_ModeList_f );
 	ri.Cmd_AddCommand( "screenshot", R_ScreenShot_f );
 	ri.Cmd_AddCommand( "screenshotJPEG", R_ScreenShotJPEG_f );
+	ri.Cmd_AddCommand( "p02LightCapture", R_P02LightCapture_f );
 	ri.Cmd_AddCommand( "gfxinfo", GfxInfo_f );
 	ri.Cmd_AddCommand( "taginfo", R_TagInfo_f );
 
@@ -1399,6 +1406,7 @@ void RE_Shutdown( qboolean destroyWindow ) {
 
 	ri.Cmd_RemoveCommand( "modellist" );
 	ri.Cmd_RemoveCommand( "screenshotJPEG" );
+	ri.Cmd_RemoveCommand( "p02LightCapture" );
 	ri.Cmd_RemoveCommand( "screenshot" );
 	ri.Cmd_RemoveCommand( "imagelist" );
 	ri.Cmd_RemoveCommand( "shaderlist" );

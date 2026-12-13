@@ -173,6 +173,7 @@ void R_MDRAddAnimSurfaces(trRefEntity_t* ent) {
 	header = (mdrHeader_t*)tr.currentModel->modelData;
 
 	personalModel = (ent->e.renderfx & RF_THIRD_PERSON) && !tr.viewParms.isPortal;
+	const bool dxrShadowOnly = personalModel && R_DXRPersonalShadow(ent);
 
 	if (ent->e.renderfx & RF_WRAP_FRAMES)
 	{
@@ -202,7 +203,7 @@ void R_MDRAddAnimSurfaces(trRefEntity_t* ent) {
 	// is outside the view frustum.
 	//
 	cull = R_MDRCullModel(header, ent);
-	if (cull == CULL_OUT) {
+	if (cull == CULL_OUT && !dxrShadowOnly) {
 		return;
 	}
 
@@ -259,6 +260,8 @@ void R_MDRAddAnimSurfaces(trRefEntity_t* ent) {
 
 		if (!personalModel)
 			R_AddDrawSurf((surfaceBase_t *)surface, shader, fogNum, qfalse, ATI_TESS_TRUFORM, i, &ent->dxrMesh, GEOMETRY_FLAG_SKELETAL);
+		else if (dxrShadowOnly && shader->sort == SS_OPAQUE)
+			R_AddDrawSurf((surfaceBase_t *)surface, shader, fogNum, qfalse, ATI_TESS_TRUFORM, i, &ent->dxrPersonalShadowMesh, GEOMETRY_FLAG_SKELETAL, true);
 
 		surface = (mdrSurface_t*)((byte*)surface + surface->ofsEnd);
 	}

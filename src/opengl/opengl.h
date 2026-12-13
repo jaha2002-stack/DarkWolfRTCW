@@ -1535,7 +1535,8 @@ enum GeometryFlag_t
 {
 	GEOMETRY_FLAG_NONE = 0,
 	GEOMETRY_FLAG_SKELETAL,
-	GEOMETRY_FLAG_UNLIT
+	GEOMETRY_FLAG_UNLIT,
+	GEOMETRY_FLAG_METAL
 };
 
 void APIENTRY glGeometryFlagf(GLfloat flag);
@@ -1612,7 +1613,8 @@ typedef struct glRaytracingMeshDesc_s
 enum
 {
     GL_RAYTRACING_INSTANCE_BAKED_SUBMODEL = 2,
-    GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH = 4
+    GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH = 4,
+    GL_RAYTRACING_INSTANCE_PERSONAL_SHADOW = 8
 };
 
 typedef struct glRaytracingInstanceDesc_s
@@ -1759,9 +1761,11 @@ typedef struct glRaytracingLightingPassDesc_s
 int                        glRaytracingInit(void);
 void                       glRaytracingShutdown(void);
 void                       glRaytracingClear(void);
+void                       glRaytracingBeginPersonalShadows(void);
+void                       glRaytracingEndPersonalShadows(void);
 
 glRaytracingMeshHandle_t   glRaytracingCreateMesh(const glRaytracingMeshDesc_t* desc);
-int                        glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytracingMeshDesc_t* desc);
+int                        glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytracingMeshDesc_t* desc, bool comparePose = false);
 void                       glRaytracingDeleteMesh(glRaytracingMeshHandle_t meshHandle);
 
 glRaytracingInstanceHandle_t glRaytracingCreateInstance(const glRaytracingInstanceDesc_t* desc);
@@ -1783,10 +1787,13 @@ void                       glRaytracingSetCleanVisualSafetyOptions(int safeMode,
 void                       glRaytracingSetCleanVisualPerformanceOptions(int asyncSubmit, int buildInterval, int dispatchInterval);
 void                       glRaytracingLightingSetEffectsOptions(const glRaytracingEffectsOptions_t* options);
 void                       glRaytracingLightingResetHistory(void);
+void                       glRaytracingLightingInvalidateOutput(void);
 int                        glRaytracingHasDeviceLost(void);
 
 void                       glRaytracingLightingClearLights(bool clearPersistant);
 bool                       glRaytracingLightingAddLight(const glRaytracingLight_t* light);
+void                       glRaytracingLightingSetCameraFill(const glRaytracingLight_t& light);
+void                       glRaytracingLightingSetLocalLightSelection(bool enabled);
 
 void                       glRaytracingLightingSetAmbient(float r, float g, float b, float intensity);
 void                       glRaytracingLightingSetCameraPosition(float x, float y, float z);
@@ -1798,9 +1805,10 @@ void                       glRaytracingLightingEnableHalfLambert(int enable);
 void                       glRaytracingLightingSetShadowBias(float bias);
 void                       glRaytracingLightingSetExposure(float exposure);
 void                       glRaytracingLightingSetLegacyBlend(float legacyBlend);
+void                       glRaytracingLightingSetSceneLightGain(float gain);
 void                       glRaytracingLightingSetDebugMode(uint32_t mode);
 
-bool                       glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass);
+bool                       glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, bool diagnostic = false);
 
 glRaytracingLight_t        glRaytracingLightingMakePointLight(
 	float px, float py, float pz,
@@ -1821,7 +1829,22 @@ glRaytracingLight_t        glRaytracingLightingMakeRectLight(
 
 uint32_t                   glRaytracingLightingGetLightCount(void);
 
-void                       glLightScene(void);
+struct glP02LightCaptureMode_t
+{
+    const char* name;
+    glRaytracingLight_t fill;
+    bool localLightSelection;
+    float sceneLightGain = 1.0f;
+};
+
+struct glP02LightCapture_t
+{
+    glP02LightCaptureMode_t modes[2];
+};
+
+bool                       glRaytracingLightingExecuteCapture(const glRaytracingLightingPassDesc_t& pass,
+    const glP02LightCaptureMode_t& mode, bool diagnostics, uint64_t frame);
+void                       glLightScene(const glP02LightCapture_t* capture = nullptr);
 
 ID3D12Device* QD3D12_GetDevice(void);
 ID3D12CommandQueue* QD3D12_GetQueue(void);
@@ -1870,6 +1893,7 @@ static void glRaytracingCross3(
 
 static const int GL_RAYTRACING_LIGHT_TYPE_POINT = 0;
 static const int GL_RAYTRACING_LIGHT_TYPE_RECT = 1;
+static const int GL_RAYTRACING_LIGHT_TYPE_AMBIENT_FILL = 2;
 
 void TessellatePolygon(const std::vector<GLVertex>& src, std::vector<GLVertex>& out);
 

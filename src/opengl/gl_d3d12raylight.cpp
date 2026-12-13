@@ -16,13 +16,14 @@ extern void __cdecl Com_Printf(const char* fmt, ...);
 #include <thread>
 #include <atomic>
 #include <algorithm>
+#include <cmath>
 #include <utility>
 #include <string>
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <assert.h>
-#include "gl_d3d12profile.h"
+#include "gl_d3d12fence.h"
 
 #pragma comment(lib, "dxcompiler.lib")
 #pragma comment(lib, "d3dcompiler.lib")
@@ -30,6 +31,7 @@ extern void __cdecl Com_Printf(const char* fmt, ...);
 using Microsoft::WRL::ComPtr;
 
 bool QD3D12_P00DiagnosticsEnabled();
+void QD3D12_ReportFatalDiagnostic(const char* message);
 
 // ============================================================
 // Logging / checks
@@ -151,21 +153,22 @@ static glRaytracingBuffer_t glRaytracingCreateBuffer(
 	return out;
 }
 
-static void glRaytracingMapCopy(ID3D12Resource* res, const void* src, size_t bytes)
+static bool glRaytracingMapCopy(ID3D12Resource* res, const void* src, size_t bytes)
 {
 	if (glRaytracingShouldAbortWork() || !res || !src || bytes == 0)
-		return;
+		return false;
 
 	void* dst = nullptr;
 	HRESULT hr = res->Map(0, nullptr, &dst);
 	if (FAILED(hr) || !dst)
 	{
 		glRaytracingHandleFailure(FAILED(hr) ? hr : E_FAIL, "Map", __FILE__, __LINE__);
-		return;
+		return false;
 	}
 
 	memcpy(dst, src, bytes);
 	res->Unmap(0, nullptr);
+	return true;
 }
 
 static void glRaytracingTransition(
@@ -226,6 +229,7 @@ struct glRaytracingCmdContext_t
 	HANDLE fenceEvent;
 	UINT64 nextFenceValue;
 	bool initialized;
+	bool loggedFirstDispatch = false;
 
 	glRaytracingCmdContext_t()
 	{
@@ -286,25 +290,24 @@ static int glRaytracingCanLogError(void)
 	return 0;
 }
 
+static void glRaytracingStopQueueWork(HRESULT hr, const char* work)
+{
+	if (InterlockedCompareExchange(&g_glRaytracingDeviceLost, 1, 0) != 0)
+		return;
+
+	g_glRaytracingDeviceLostHr = hr;
+	g_glRaytracingDeviceRemovedReason = g_glRaytracingCmd.device
+		? g_glRaytracingCmd.device->GetDeviceRemovedReason() : hr;
+	Com_Printf("P02 DXR queue failure: stage=%s hr=0x%08X removedReason=0x%08X\n",
+		work, unsigned(hr), unsigned(g_glRaytracingDeviceRemovedReason));
+	QD3D12_ReportFatalDiagnostic(work);
+}
+
 static int glRaytracingHandleFailure(HRESULT hr, const char* what, const char* file, int line)
 {
 	if (glRaytracingIsDeviceRemovedLike(hr))
 	{
-		if (InterlockedCompareExchange(&g_glRaytracingDeviceLost, 1, 0) == 0)
-		{
-			g_glRaytracingDeviceLostHr = hr;
-			g_glRaytracingDeviceRemovedReason = hr;
-			if (g_glRaytracingCmd.device)
-				g_glRaytracingDeviceRemovedReason = g_glRaytracingCmd.device->GetDeviceRemovedReason();
-
-			Com_Printf(
-				"^1DXR DEVICE LOST:^7 %s failed 0x%08X at %s:%d, removedReason=0x%08X. Clean-visual DXR is disabled until vid_restart.\n",
-				what ? what : "D3D12 call",
-				(unsigned)hr,
-				file ? file : "?",
-				line,
-				(unsigned)g_glRaytracingDeviceRemovedReason);
-		}
+		glRaytracingStopQueueWork(hr, what);
 		return 0;
 	}
 
@@ -322,7 +325,7 @@ static int glRaytracingHandleFailure(HRESULT hr, const char* what, const char* f
 
 static int glRaytracingShouldAbortWork(void)
 {
-	return g_glRaytracingCleanVisualSafety.safeMode && g_glRaytracingDeviceLost;
+	return g_glRaytracingDeviceLost != 0;
 }
 
 void glRaytracingSetCleanVisualSafetyOptions(int safeMode, int errorLimit, int fenceWaitMs)
@@ -344,65 +347,34 @@ int glRaytracingHasDeviceLost(void)
 	return g_glRaytracingDeviceLost ? 1 : 0;
 }
 
-static void glRaytracingWaitFenceValue(UINT64 value, const char* work)
+static bool glRaytracingWaitFenceValue(UINT64 value, const char* work, const char* metric = "cpu_dxr_fence_wait_ms")
 {
 	if (glRaytracingShouldAbortWork())
-		return;
+		return false;
 
-	if (!value || !g_glRaytracingCmd.fence || !g_glRaytracingCmd.fenceEvent)
-		return;
-
-	if (g_glRaytracingCmd.fence->GetCompletedValue() >= value)
-		return;
-
-	HRESULT hr = g_glRaytracingCmd.fence->SetEventOnCompletion(value, g_glRaytracingCmd.fenceEvent);
+	const DWORD waitMs = g_glRaytracingCleanVisualSafety.safeMode
+		? DWORD(g_glRaytracingCleanVisualSafety.fenceWaitMs) : 30000;
+	const HRESULT hr = QD3D12_WaitForFence(g_glRaytracingCmd.fence.Get(),
+		g_glRaytracingCmd.fenceEvent, value, waitMs, metric, work);
 	if (FAILED(hr))
 	{
-		glRaytracingHandleFailure(hr, "SetEventOnCompletion", __FILE__, __LINE__);
-		return;
+		glRaytracingStopQueueWork(hr, work);
+		return false;
 	}
-
-	const DWORD waitMs = g_glRaytracingCleanVisualSafety.safeMode ? (DWORD)g_glRaytracingCleanVisualSafety.fenceWaitMs : INFINITE;
-	DWORD waitResult;
-	{
-		QD3D12CpuTimer wait("cpu_dxr_fence_wait_ms");
-		waitResult = WaitForSingleObject(g_glRaytracingCmd.fenceEvent, waitMs);
-	}
-	if (waitResult == WAIT_TIMEOUT)
-	{
-		if (QD3D12_P00DiagnosticsEnabled())
-		{
-			Com_Printf("P00 DXR timeout: stage=%s waitMs=%lu requested=%llu completed=%llu lighting=%llu blas=%llu tlas=%llu\n",
-				work, (unsigned long)waitMs, (unsigned long long)value,
-				(unsigned long long)g_glRaytracingCmd.fence->GetCompletedValue(),
-				(unsigned long long)g_glRaytracingCmd.cmdLastFenceValue,
-				(unsigned long long)g_glRaytracingCmd.blasLastFenceValue,
-				(unsigned long long)g_glRaytracingCmd.tlasLastFenceValue);
-		}
-		glRaytracingHandleFailure(DXGI_ERROR_DEVICE_HUNG, "Fence wait timeout", __FILE__, __LINE__);
-		return;
-	}
-	if (waitResult != WAIT_OBJECT_0)
-	{
-		glRaytracingHandleFailure(E_FAIL, "Fence wait failed", __FILE__, __LINE__);
-		return;
-	}
+	return true;
 }
 
 static UINT64 glRaytracingSignalQueue(void)
 {
-	if (!g_glRaytracingCmd.queue || !g_glRaytracingCmd.fence)
+	const UINT64 value = g_glRaytracingCmd.nextFenceValue + 1;
+	const HRESULT hr = g_glRaytracingCmd.queue->Signal(g_glRaytracingCmd.fence.Get(), value);
+	if (FAILED(hr))
+	{
+		glRaytracingStopQueueWork(hr, "Signal");
 		return 0;
-
-	const UINT64 value = ++g_glRaytracingCmd.nextFenceValue;
-	g_glRaytracingCmd.queue->Signal(g_glRaytracingCmd.fence.Get(), value);
+	}
+	g_glRaytracingCmd.nextFenceValue = value;
 	return value;
-}
-
-static void glRaytracingWaitIdle(void)
-{
-	UINT64 value = glRaytracingSignalQueue();
-	glRaytracingWaitFenceValue(value, "queue idle");
 }
 
 static int glRaytracingInitCmdContext(void)
@@ -462,7 +434,6 @@ static int glRaytracingInitCmdContext(void)
 
 	if (QD3D12_P00DiagnosticsEnabled())
 		g_glRaytracingCmd.blasCmdList->SetName(L"P00 DXR BLAS");
-	g_glRaytracingCmd.profile.End(g_glRaytracingCmd.blasCmdList.Get(), P01_BLAS);
 	GLR_CHECK(g_glRaytracingCmd.blasCmdList->Close());
 
 	GLR_CHECK(g_glRaytracingCmd.device->CreateCommandAllocator(
@@ -478,7 +449,6 @@ static int glRaytracingInitCmdContext(void)
 
 	if (QD3D12_P00DiagnosticsEnabled())
 		g_glRaytracingCmd.tlasCmdList->SetName(L"P00 DXR TLAS");
-	g_glRaytracingCmd.profile.End(g_glRaytracingCmd.tlasCmdList.Get(), P01_TLAS);
 	GLR_CHECK(g_glRaytracingCmd.tlasCmdList->Close());
 
 	GLR_CHECK(g_glRaytracingCmd.device->CreateFence(
@@ -500,11 +470,6 @@ static int glRaytracingInitCmdContext(void)
 
 static void glRaytracingShutdownCmdContext(void)
 {
-	if (!g_glRaytracingCmd.initialized)
-		return;
-
-	glRaytracingWaitIdle();
-
 	if (g_glRaytracingCmd.fenceEvent)
 	{
 		CloseHandle(g_glRaytracingCmd.fenceEvent);
@@ -516,11 +481,7 @@ static void glRaytracingShutdownCmdContext(void)
 
 static int glRaytracingBeginCmd(void)
 {
-	if (glRaytracingShouldAbortWork())
-		return 0;
-
-	glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "lighting list");
-	if (glRaytracingShouldAbortWork())
+	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "lighting list"))
 		return 0;
 	g_glRaytracingCmd.profile.Collect(P01_DISPATCH, "gpu_dispatch_ms",
 		g_glRaytracingCmd.fence.Get(), g_glRaytracingCmd.cmdLastFenceValue);
@@ -534,27 +495,24 @@ static int glRaytracingBeginCmd(void)
 
 static int glRaytracingEndCmd(void)
 {
-	GLR_CHECK(g_glRaytracingCmd.cmdList->Close());
+	{
+		QD3D12HangScope watch("DXR lighting Close");
+		GLR_CHECK(g_glRaytracingCmd.cmdList->Close());
+	}
 
 	ID3D12CommandList* lists[] = { g_glRaytracingCmd.cmdList.Get() };
-	g_glRaytracingCmd.queue->ExecuteCommandLists(1, lists);
+	{
+		QD3D12HangScope watch("DXR lighting ExecuteCommandLists");
+		g_glRaytracingCmd.queue->ExecuteCommandLists(1, lists);
+	}
 
+	QD3D12HangScope watch("DXR lighting Signal");
 	g_glRaytracingCmd.cmdLastFenceValue = glRaytracingSignalQueue();
-
-	return 1;
+	return g_glRaytracingCmd.cmdLastFenceValue != 0;
 }
 
 static int glRaytracingBeginBlasCmd(void)
 {
-	if (glRaytracingShouldAbortWork())
-		return 0;
-
-	glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS list");
-	if (glRaytracingShouldAbortWork())
-		return 0;
-	g_glRaytracingCmd.profile.Collect(P01_BLAS, "gpu_blas_ms",
-		g_glRaytracingCmd.fence.Get(), g_glRaytracingCmd.blasLastFenceValue);
-
 	GLR_CHECK(g_glRaytracingCmd.blasCmdAlloc->Reset());
 	GLR_CHECK(g_glRaytracingCmd.blasCmdList->Reset(g_glRaytracingCmd.blasCmdAlloc.Get(), nullptr));
 	g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.blasCmdList.Get(), P01_BLAS);
@@ -563,6 +521,7 @@ static int glRaytracingBeginBlasCmd(void)
 
 static UINT64 glRaytracingEndBlasCmd(void)
 {
+	g_glRaytracingCmd.profile.End(g_glRaytracingCmd.blasCmdList.Get(), P01_BLAS);
 	GLR_CHECK(g_glRaytracingCmd.blasCmdList->Close());
 
 	ID3D12CommandList* lists[] = { g_glRaytracingCmd.blasCmdList.Get() };
@@ -574,15 +533,6 @@ static UINT64 glRaytracingEndBlasCmd(void)
 
 static int glRaytracingBeginTlasCmd(void)
 {
-	if (glRaytracingShouldAbortWork())
-		return 0;
-
-	glRaytracingWaitFenceValue(g_glRaytracingCmd.tlasLastFenceValue, "TLAS list");
-	if (glRaytracingShouldAbortWork())
-		return 0;
-	g_glRaytracingCmd.profile.Collect(P01_TLAS, "gpu_tlas_ms",
-		g_glRaytracingCmd.fence.Get(), g_glRaytracingCmd.tlasLastFenceValue);
-
 	GLR_CHECK(g_glRaytracingCmd.tlasCmdAlloc->Reset());
 	GLR_CHECK(g_glRaytracingCmd.tlasCmdList->Reset(g_glRaytracingCmd.tlasCmdAlloc.Get(), nullptr));
 	g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.tlasCmdList.Get(), P01_TLAS);
@@ -591,6 +541,7 @@ static int glRaytracingBeginTlasCmd(void)
 
 static UINT64 glRaytracingEndTlasCmd(void)
 {
+	g_glRaytracingCmd.profile.End(g_glRaytracingCmd.tlasCmdList.Get(), P01_TLAS);
 	GLR_CHECK(g_glRaytracingCmd.tlasCmdList->Close());
 
 	ID3D12CommandList* lists[] = { g_glRaytracingCmd.tlasCmdList.Get() };
@@ -626,6 +577,7 @@ struct glRaytracingMeshRecord_t
 	int blasBuilt;
 	int dirty;
 	int currentBlasIndex;
+	bool needsUpload = true;
 
 	glRaytracingMeshRecord_t()
 	{
@@ -642,6 +594,7 @@ struct glRaytracingMeshRecord_t
 
 struct glRaytracingInstanceRecord_t
 {
+	uint64_t personalShadowFrame = 0;
 	uint32_t handle;
 	int      alive;
 	glRaytracingInstanceDesc_t descCpu;
@@ -685,6 +638,8 @@ struct glRaytracingSceneState_t
 
 	std::vector<int> meshHandleToIndex;
 	std::vector<int> instanceHandleToIndex;
+	std::vector<glRaytracingInstanceHandle_t> personalShadows;
+	uint64_t personalShadowFrame = 0;
 
 	uint32_t nextMeshHandle;
 	uint32_t nextInstanceHandle;
@@ -692,9 +647,6 @@ struct glRaytracingSceneState_t
 	glRaytracingSceneUploadBuffer_t instanceDescUpload[2];
 	glRaytracingBuffer_t tlasScratch;
 	glRaytracingBuffer_t tlasResult[2];
-
-	UINT64 tlasScratchSize;
-	UINT64 tlasResultSize;
 
 	int initialized;
 
@@ -710,8 +662,6 @@ struct glRaytracingSceneState_t
 	{
 		nextMeshHandle = 1;
 		nextInstanceHandle = 1;
-		tlasScratchSize = 0;
-		tlasResultSize = 0;
 		initialized = 0;
 
 		activeInstanceCount = 0;
@@ -801,7 +751,7 @@ static int glRaytracingEnsureTLASBuffers(
 	}
 
 	const UINT64 requiredScratch = glRaytracingAlignUp(
-		prebuild.ScratchDataSizeInBytes,
+		(std::max)(prebuild.ScratchDataSizeInBytes, prebuild.UpdateScratchDataSizeInBytes),
 		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
 
 	const UINT64 requiredResult = glRaytracingAlignUp(
@@ -809,7 +759,7 @@ static int glRaytracingEnsureTLASBuffers(
 		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
 
 	if (!g_glRaytracingScene.tlasScratch.resource ||
-		g_glRaytracingScene.tlasScratchSize < requiredScratch)
+		g_glRaytracingScene.tlasScratch.size < requiredScratch)
 	{
 		g_glRaytracingScene.tlasScratch.resource.Reset();
 		g_glRaytracingScene.tlasScratch = glRaytracingCreateBuffer(
@@ -822,28 +772,24 @@ static int glRaytracingEnsureTLASBuffers(
 		if (!g_glRaytracingScene.tlasScratch.resource)
 			return 0;
 
-		g_glRaytracingScene.tlasScratchSize = requiredScratch;
 	}
 
-	for (int i = 0; i < 2; ++i)
+	// The active TLAS can still be read by queued lighting or serve as the
+	// next refit's source. Only replace the destination from a completed build.
+	glRaytracingBuffer_t& destination = *glRaytracingGetBuildTLASBuffer();
+	if (!destination.resource || destination.size < requiredResult)
 	{
-		if (!g_glRaytracingScene.tlasResult[i].resource ||
-			g_glRaytracingScene.tlasResultSize < requiredResult)
-		{
-			g_glRaytracingScene.tlasResult[i].resource.Reset();
-			g_glRaytracingScene.tlasResult[i] = glRaytracingCreateBuffer(
-				g_glRaytracingCmd.device.Get(),
-				requiredResult,
-				D3D12_HEAP_TYPE_DEFAULT,
-				D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-				D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-
-			if (!g_glRaytracingScene.tlasResult[i].resource)
-				return 0;
-		}
+		auto replacement = glRaytracingCreateBuffer(
+			g_glRaytracingCmd.device.Get(),
+			requiredResult,
+			D3D12_HEAP_TYPE_DEFAULT,
+			D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+			D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+		if (!replacement.resource)
+			return 0;
+		destination = std::move(replacement);
 	}
 
-	g_glRaytracingScene.tlasResultSize = requiredResult;
 	return 1;
 }
 
@@ -981,7 +927,8 @@ static int glRaytracingResolveInstanceDesc(
 	D3D12_RAYTRACING_INSTANCE_DESC* outDesc,
 	D3D12_GPU_VIRTUAL_ADDRESS* outBlasGpuVA)
 {
-	if (!inst || !inst->alive)
+	if (!inst || !inst->alive ||
+		(inst->descCpu.instanceID == GL_RAYTRACING_INSTANCE_PERSONAL_SHADOW && !inst->descCpu.mask))
 		return 0;
 
 	const glRaytracingMeshRecord_t* mesh = glRaytracingFindMeshConst(inst->descCpu.meshHandle);
@@ -1090,6 +1037,7 @@ static int glRaytracingUploadMeshBuffers(glRaytracingMeshRecord_t* mesh);
 
 static int glRaytracingBuildDirtyMeshesInternal(void)
 {
+	QD3D12HangScope watch("BLAS build");
 	std::vector<glRaytracingMeshRecord_t*> dirtyMeshes;
 	dirtyMeshes.reserve(g_glRaytracingScene.meshes.size());
 
@@ -1106,6 +1054,11 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 	if (dirtyMeshes.empty())
 		return 1;
 
+	// The build fence protects CPU writes to input uploads and replacement of scratch.
+	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS input reuse"))
+		return 0;
+	QD3D12_P01Sample("blas_dirty_meshes", double(dirtyMeshes.size()));
+	QD3D12CpuTimer prepare("cpu_blas_prepare_ms");
 	struct glRaytracingMeshBuildInfo_t
 	{
 		glRaytracingMeshRecord_t* mesh;
@@ -1118,15 +1071,13 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 
 	std::vector<glRaytracingMeshBuildInfo_t> builds;
 	builds.resize(dirtyMeshes.size());
+	size_t refitCount = 0;
 
 	for (size_t i = 0; i < dirtyMeshes.size(); ++i)
 	{
 		glRaytracingMeshRecord_t* mesh = dirtyMeshes[i];
-		if (!mesh->vertexBuffer.resource || !mesh->indexBuffer.resource)
-		{
-			if (!glRaytracingUploadMeshBuffers(mesh))
-				return 0;
-		}
+		if (mesh->needsUpload && !glRaytracingUploadMeshBuffers(mesh))
+			return 0;
 
 		glRaytracingMeshBuildInfo_t& info = builds[i];
 		memset(&info, 0, sizeof(info));
@@ -1154,10 +1105,6 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 				D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE)
 			: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
 
-		const bool canUpdateInPlace = (mesh->blasBuilt != 0) && (mesh->descCpu.allowUpdate != 0);
-		if (canUpdateInPlace)
-			info.inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
-
 		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuild = {};
 		g_glRaytracingCmd.device->GetRaytracingAccelerationStructurePrebuildInfo(&info.inputs, &prebuild);
 		if (prebuild.ResultDataMaxSizeInBytes == 0)
@@ -1166,12 +1113,21 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 			return 0;
 		}
 
-		if (!glRaytracingEnsureMeshScratch(mesh, prebuild.ScratchDataSizeInBytes))
+		const int oldIndex = mesh->currentBlasIndex & 1;
+		const bool canRefit = mesh->blasBuilt && mesh->descCpu.allowUpdate &&
+			mesh->blasResult[oldIndex].resource && mesh->blasResultSize >= prebuild.ResultDataMaxSizeInBytes;
+		if (canRefit)
+		{
+			info.inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+			++refitCount;
+		}
+
+		if (!glRaytracingEnsureMeshScratch(mesh,
+			(std::max)(prebuild.ScratchDataSizeInBytes, prebuild.UpdateScratchDataSizeInBytes)))
 			return 0;
 		if (!glRaytracingEnsureMeshResultBuffers(mesh, prebuild.ResultDataMaxSizeInBytes))
 			return 0;
 
-		const int oldIndex = mesh->currentBlasIndex & 1;
 		info.newBlasIndex = (mesh->descCpu.allowUpdate && mesh->blasBuilt) ? (oldIndex ^ 1) : oldIndex;
 
 		info.buildDesc.Inputs = info.inputs;
@@ -1179,12 +1135,15 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 		info.buildDesc.DestAccelerationStructureData = mesh->blasResult[info.newBlasIndex].gpuVA;
 		info.buildDesc.SourceAccelerationStructureData = 0;
 
-		if (canUpdateInPlace)
+		if (canRefit)
 			info.buildDesc.SourceAccelerationStructureData = mesh->blasResult[oldIndex].gpuVA;
 
 		info.barrierResource = mesh->blasResult[info.newBlasIndex].resource.Get();
 	}
 
+	QD3D12_P01Sample("blas_refit_meshes", double(refitCount));
+	prepare.Finish();
+	QD3D12CpuTimer submit("cpu_blas_submit_ms");
 	if (!glRaytracingBeginBlasCmd())
 		return 0;
 
@@ -1199,10 +1158,13 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 	}
 
 	const UINT64 blasFenceValue = glRaytracingEndBlasCmd();
+	submit.Finish();
 	if (!blasFenceValue)
 		return 0;
 
-	glRaytracingWaitFenceValue(blasFenceValue, "BLAS submission");
+	if (!glRaytracingWaitFenceValue(blasFenceValue, "BLAS submission", "cpu_blas_fence_wait_ms"))
+		return 0;
+	g_glRaytracingCmd.profile.Collect(P01_BLAS, "gpu_blas_ms", g_glRaytracingCmd.fence.Get(), blasFenceValue);
 
 	for (size_t i = 0; i < builds.size(); ++i)
 	{
@@ -1228,26 +1190,19 @@ static int glRaytracingUploadMeshBuffers(glRaytracingMeshRecord_t* mesh)
 	const UINT64 vbBytes = UINT64(mesh->verticesCpu.size()) * sizeof(glRaytracingVertex_t);
 	const UINT64 ibBytes = UINT64(mesh->indicesCpu.size()) * sizeof(uint32_t);
 
-	mesh->vertexBuffer = glRaytracingCreateBuffer(
-		g_glRaytracingCmd.device.Get(),
-		vbBytes,
-		D3D12_HEAP_TYPE_UPLOAD,
-		D3D12_RESOURCE_STATE_GENERIC_READ,
-		D3D12_RESOURCE_FLAG_NONE);
+	if (!mesh->vertexBuffer.resource || mesh->vertexBuffer.size < vbBytes)
+		mesh->vertexBuffer = glRaytracingCreateBuffer(g_glRaytracingCmd.device.Get(), vbBytes,
+			D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
 
-	mesh->indexBuffer = glRaytracingCreateBuffer(
-		g_glRaytracingCmd.device.Get(),
-		ibBytes,
-		D3D12_HEAP_TYPE_UPLOAD,
-		D3D12_RESOURCE_STATE_GENERIC_READ,
-		D3D12_RESOURCE_FLAG_NONE);
+	if (!mesh->indexBuffer.resource || mesh->indexBuffer.size < ibBytes)
+		mesh->indexBuffer = glRaytracingCreateBuffer(g_glRaytracingCmd.device.Get(), ibBytes,
+			D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
 
-	if (!mesh->vertexBuffer.resource || !mesh->indexBuffer.resource)
+	if (!glRaytracingMapCopy(mesh->vertexBuffer.resource.Get(), mesh->verticesCpu.data(), (size_t)vbBytes) ||
+		!glRaytracingMapCopy(mesh->indexBuffer.resource.Get(), mesh->indicesCpu.data(), (size_t)ibBytes))
 		return 0;
 
-	glRaytracingMapCopy(mesh->vertexBuffer.resource.Get(), mesh->verticesCpu.data(), (size_t)vbBytes);
-	glRaytracingMapCopy(mesh->indexBuffer.resource.Get(), mesh->indicesCpu.data(), (size_t)ibBytes);
-
+	mesh->needsUpload = false;
 	return 1;
 }
 
@@ -1320,6 +1275,7 @@ struct glRaytracingResolvedInstance_t
 
 static int glRaytracingBuildSceneInternal(void)
 {
+	QD3D12HangScope watch("TLAS build");
 	UINT aliveCount = 0;
 	int anyDirty = 0;
 	int needsRebuild = g_glRaytracingScene.tlasNeedsRebuild;
@@ -1390,6 +1346,8 @@ static int glRaytracingBuildSceneInternal(void)
 	if (!g_glRaytracingScene.tlasBuilt || activeCount != g_glRaytracingScene.builtInstanceCount)
 		needsRebuild = 1;
 
+	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.tlasLastFenceValue, "TLAS allocator and instance upload"))
+		return 0;
 	if (!glRaytracingUploadCachedInstanceDescs())
 		return 0;
 
@@ -1410,7 +1368,8 @@ static int glRaytracingBuildSceneInternal(void)
 	glRaytracingBuffer_t* dstTLAS = glRaytracingGetBuildTLASBuffer();
 	const glRaytracingBuffer_t* srcTLAS = glRaytracingGetCurrentTLASBufferConst();
 
-	glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS list");
+	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS list"))
+		return 0;
 
 	if (!glRaytracingBeginTlasCmd())
 		return 0;
@@ -1438,10 +1397,9 @@ static int glRaytracingBuildSceneInternal(void)
 	if (!tlasFenceValue)
 		return 0;
 
-	glRaytracingWaitFenceValue(tlasFenceValue, "TLAS submission");
-	const UINT64 completedFence = g_glRaytracingCmd.fence->GetCompletedValue();
-	if (completedFence == UINT64_MAX || completedFence < tlasFenceValue)
+	if (!glRaytracingWaitFenceValue(tlasFenceValue, "TLAS submission", "cpu_tlas_fence_wait_ms"))
 		return 0;
+	g_glRaytracingCmd.profile.Collect(P01_TLAS, "gpu_tlas_ms", g_glRaytracingCmd.fence.Get(), tlasFenceValue);
 
 	g_glRaytracingScene.currentTLASIndex = glRaytracingGetInactiveTLASIndex();
 	g_glRaytracingScene.activeInstanceCount = activeCount;
@@ -1480,22 +1438,40 @@ int glRaytracingInit(void)
 
 void glRaytracingShutdown(void)
 {
-	if (!g_glRaytracingScene.initialized)
-		return;
+	// Device teardown follows the shared-queue drain in the compatibility shim.
+	glRaytracingLightingShutdown();
+	glRaytracingShutdownCmdContext();
 
+	// Release through Clear so persistently mapped instance buffers are unmapped.
+	// The command context is now empty, so this does not wait on the old fence.
+	InterlockedExchange(&g_glRaytracingDeviceLost, 0);
 	glRaytracingClear();
 	g_glRaytracingScene = glRaytracingSceneState_t();
-	glRaytracingShutdownCmdContext();
+	g_glRaytracingDeviceLostHr = S_OK;
+	g_glRaytracingDeviceRemovedReason = S_OK;
+	g_glRaytracingErrorCount = 0;
 }
 
 void glRaytracingClear(void)
 {
+	// All AS and lighting submissions are ordered by this one fence.
+	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.nextFenceValue, "map unload"))
+		return;
+
+	g_glRaytracingCleanVisualBuildFrame = 0;
+	glRaytracingLightingInvalidateOutput();
+	if (g_glRaytracingCmd.initialized && QD3D12_P01Enabled())
+		Com_Printf("P02_LIFETIME map_reset dxr_fence=%llu\n", g_glRaytracingCmd.nextFenceValue);
+
+	g_glRaytracingScene.replacedBlas.clear();
 	g_glRaytracingScene.meshes.clear();
 	g_glRaytracingScene.instances.clear();
 	g_glRaytracingScene.activeInstanceIndices.clear();
 	g_glRaytracingScene.cpuInstanceDescs.clear();
 	g_glRaytracingScene.meshHandleToIndex.clear();
 	g_glRaytracingScene.instanceHandleToIndex.clear();
+	g_glRaytracingScene.personalShadows.clear();
+	g_glRaytracingScene.personalShadowFrame = 0;
 
 	for (int i = 0; i < 2; ++i)
 	{
@@ -1503,12 +1479,10 @@ void glRaytracingClear(void)
 			g_glRaytracingScene.instanceDescUpload[i].buffer.resource->Unmap(0, nullptr);
 
 		g_glRaytracingScene.instanceDescUpload[i] = glRaytracingSceneUploadBuffer_t();
-		g_glRaytracingScene.tlasResult[i].resource.Reset();
+		g_glRaytracingScene.tlasResult[i] = glRaytracingBuffer_t{};
 	}
 
-	g_glRaytracingScene.tlasScratch.resource.Reset();
-	g_glRaytracingScene.tlasScratchSize = 0;
-	g_glRaytracingScene.tlasResultSize = 0;
+	g_glRaytracingScene.tlasScratch = glRaytracingBuffer_t{};
 	g_glRaytracingScene.activeInstanceCount = 0;
 	g_glRaytracingScene.builtInstanceCount = 0;
 	g_glRaytracingScene.tlasBuilt = 0;
@@ -1519,7 +1493,7 @@ void glRaytracingClear(void)
 
 glRaytracingMeshHandle_t glRaytracingCreateMesh(const glRaytracingMeshDesc_t* desc)
 {
-	if (!g_glRaytracingScene.initialized || !desc)
+	if (glRaytracingShouldAbortWork() || !g_glRaytracingScene.initialized || !desc)
 		return 0;
 
 	if (!desc->vertices || !desc->indices || desc->vertexCount == 0 || desc->indexCount == 0)
@@ -1543,9 +1517,9 @@ glRaytracingMeshHandle_t glRaytracingCreateMesh(const glRaytracingMeshDesc_t* de
 	return mesh.handle;
 }
 
-int glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytracingMeshDesc_t* desc)
+int glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytracingMeshDesc_t* desc, bool comparePose)
 {
-	if (!g_glRaytracingScene.initialized || !desc)
+	if (glRaytracingShouldAbortWork() || !g_glRaytracingScene.initialized || !desc)
 		return 0;
 
 	glRaytracingMeshRecord_t* mesh = glRaytracingFindMesh(meshHandle);
@@ -1555,19 +1529,30 @@ int glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytraci
 	if (!desc->vertices || !desc->indices || desc->vertexCount == 0 || desc->indexCount == 0)
 		return 0;
 
+	const bool sameTopology = comparePose && mesh->descCpu.allowUpdate == desc->allowUpdate &&
+		mesh->descCpu.opaque == desc->opaque &&
+		mesh->verticesCpu.size() == desc->vertexCount && mesh->indicesCpu.size() == desc->indexCount &&
+		memcmp(mesh->indicesCpu.data(), desc->indices, mesh->indicesCpu.size() * sizeof(uint32_t)) == 0;
+	if (sameTopology &&
+		memcmp(mesh->verticesCpu.data(), desc->vertices, mesh->verticesCpu.size() * sizeof(glRaytracingVertex_t)) == 0)
+		return 1;
+
 	mesh->descCpu = *desc;
 	mesh->verticesCpu.assign(desc->vertices, desc->vertices + desc->vertexCount);
 	mesh->indicesCpu.assign(desc->indices, desc->indices + desc->indexCount);
 	mesh->descCpu.vertices = nullptr;
 	mesh->descCpu.indices = nullptr;
 
-	mesh->vertexBuffer.resource.Reset();
-	mesh->indexBuffer.resource.Reset();
-	mesh->blasScratch.resource.Reset();
+	mesh->needsUpload = true;
+	mesh->dirty = 1;
+	// Keep the current BLAS alive and refit into its alternate slot. The
+	// normal build path refreshes the TLAS after the ordered BLAS submission.
+	if (sameTopology && mesh->blasBuilt && desc->allowUpdate)
+		return 1;
+
 	glRaytracingRetainReplacedBlas(mesh->blasResult[0]);
 	glRaytracingRetainReplacedBlas(mesh->blasResult[1]);
 	mesh->blasBuilt = 0;
-	mesh->dirty = 1;
 	mesh->currentBlasIndex = 0;
 
 	for (size_t i = 0; i < g_glRaytracingScene.instances.size(); ++i)
@@ -1625,6 +1610,11 @@ glRaytracingInstanceHandle_t glRaytracingCreateInstance(const glRaytracingInstan
 	inst.descCpu = *desc;
 	inst.dirty = 1;
 
+	if (desc->instanceID == GL_RAYTRACING_INSTANCE_PERSONAL_SHADOW)
+	{
+		inst.personalShadowFrame = g_glRaytracingScene.personalShadowFrame;
+		g_glRaytracingScene.personalShadows.push_back(inst.handle);
+	}
 	g_glRaytracingScene.instances.push_back(inst);
 	const size_t newIndex = g_glRaytracingScene.instances.size() - 1;
 	glRaytracingEnsureInstanceHandleTable(inst.handle);
@@ -1646,11 +1636,19 @@ int glRaytracingUpdateInstance(glRaytracingInstanceHandle_t instanceHandle, cons
 		return 0;
 
 	const uint32_t oldMeshHandle = inst->descCpu.meshHandle;
+	const bool maskChanged = inst->descCpu.mask != desc->mask;
+	if (desc->instanceID == GL_RAYTRACING_INSTANCE_PERSONAL_SHADOW)
+	{
+		inst->personalShadowFrame = g_glRaytracingScene.personalShadowFrame;
+		if (!maskChanged && oldMeshHandle == desc->meshHandle &&
+			memcmp(inst->descCpu.transform, desc->transform, sizeof(desc->transform)) == 0)
+			return 1;
+	}
 
 	inst->descCpu = *desc;
 	inst->dirty = 1;
 
-	if (oldMeshHandle != desc->meshHandle)
+	if (oldMeshHandle != desc->meshHandle || maskChanged)
 	{
 		glRaytracingInvalidateInstanceCache(inst);
 		g_glRaytracingScene.tlasNeedsRebuild = 1;
@@ -1675,6 +1673,44 @@ void glRaytracingDeleteInstance(glRaytracingInstanceHandle_t instanceHandle)
 		g_glRaytracingScene.instanceHandleToIndex[instanceHandle] = -1;
 	g_glRaytracingScene.tlasNeedsRebuild = 1;
 	g_glRaytracingScene.tlasNeedsUpdate = 0;
+}
+
+void glRaytracingBeginPersonalShadows(void)
+{
+	++g_glRaytracingScene.personalShadowFrame;
+}
+
+void glRaytracingEndPersonalShadows(void)
+{
+	auto& scene = g_glRaytracingScene;
+	size_t write = 0;
+	unsigned active = 0;
+	for (const auto handle : scene.personalShadows)
+	{
+		auto* instance = glRaytracingFindInstance(handle);
+		if (!instance)
+			continue;
+		scene.personalShadows[write++] = handle;
+		if (instance->personalShadowFrame == scene.personalShadowFrame)
+		{
+			++active;
+		}
+		else if (instance->descCpu.mask)
+		{
+			// Keep cached geometry, but drop this instance from the next TLAS.
+			instance->descCpu.mask = 0;
+			glRaytracingInvalidateInstanceCache(instance);
+			scene.tlasNeedsRebuild = 1;
+		}
+	}
+	scene.personalShadows.resize(write);
+
+	static ULONGLONG nextReport = 0;
+	if (QD3D12_P01Enabled() && GetTickCount64() >= nextReport)
+	{
+		nextReport = GetTickCount64() + 1000;
+		Com_Printf("P02_PERSONAL_SHADOW active=%u\n", active);
+	}
 }
 
 int glRaytracingBuildMesh(glRaytracingMeshHandle_t meshHandle)
@@ -1716,9 +1752,13 @@ int glRaytracingBuildScene(void)
 			return 1;
 	}
 
-	if (!glRaytracingBuildAllMeshes())
-		return 0;
+	{
+		QD3D12CpuTimer timer("cpu_blas_path_ms");
+		if (!glRaytracingBuildAllMeshes())
+			return 0;
+	}
 
+	QD3D12CpuTimer timer("cpu_tlas_path_ms");
 	return glRaytracingBuildSceneInternal();
 }
 
@@ -1771,16 +1811,26 @@ struct glRaytracingLightingConstants_t
 	glRaytracingEffectsOptions_t effects;
 	uint32_t historyValid;
 	uint32_t passMode;
-	uint32_t padConstants0;
-	uint32_t padConstants1;
+	uint32_t cameraFillIndex;
+	float sceneLightGain;
 };
 
 static_assert(sizeof(glRaytracingEffectsOptions_t) == 256, "DXR Lab effects constants must stay cbuffer-compatible");
 static_assert(sizeof(glRaytracingLightingConstants_t) == 480, "DXR Lab lighting constants layout changed");
 
+static const uint32_t GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY = GL_RAYTRACING_MAX_LIGHTS + 1;
+static_assert(GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY == 257, "DXR light buffer must match the shader loop limit");
+
 struct glRaytracingLightingState_t
 {
 	std::vector<glRaytracingLight_t> cpuLights;
+	glRaytracingLight_t cameraFill{};
+	bool hasCameraFill = false;
+	bool localLightSelection = false;
+	glRaytracingLight_t selectedLights[GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY] = {};
+	uint32_t selectedSceneIndices[GL_RAYTRACING_MAX_LIGHTS] = {};
+	uint32_t selectedLightCount = 0;
+	uint32_t selectedSceneLightCount = 0;
 	glRaytracingLightingConstants_t constants;
 
 	ComPtr<ID3D12DescriptorHeap> descriptorHeap;
@@ -1948,8 +1998,8 @@ cbuffer LightingCB : register(b0)
 
     uint     gHistoryValid;
     uint     gPassMode;
-    uint     gPadConstants0;
-    uint     gPadConstants1;
+    uint     gCameraFillIndex;
+    float    gSceneLightGain;
 };
 
 StructuredBuffer<Light> gLights : register(t0);
@@ -1964,18 +2014,10 @@ RWTexture2D<float4>     gOutputTex       : register(u0);
 
 static const uint GL_RAYTRACING_LIGHT_TYPE_POINT = 0;
 static const uint GL_RAYTRACING_LIGHT_TYPE_RECT  = 1;
+static const uint GL_RAYTRACING_LIGHT_TYPE_AMBIENT_FILL = 2;
 static const uint GEOMETRY_FLAG_SKELETAL = 1;
 static const uint GEOMETRY_FLAG_UNLIT    = 2;
-
-float3 LoadScenePosition(uint2 pixel)
-{
-    return gPositionTex.Load(int3(pixel, 0)).xyz;
-}
-
-float4 LoadSceneNormal(uint2 pixel)
-{
-    return gNormalTex.Load(int3(pixel, 0));
-}
+static const uint GEOMETRY_FLAG_METAL    = 3;
 
 [shader("miss")]
 void ShadowMiss(inout ShadowPayload payload)
@@ -2006,7 +2048,7 @@ uint GetShadowRayFlags()
     return flags;
 }
 
-uint TraceShadowHit(float3 origin, float3 dir, float maxT, bool closestHit)
+uint TraceShadowHit(float3 origin, float3 dir, float maxT, bool closestHit, uint mask)
 {
     if (maxT <= 0.001)
         return 0u;
@@ -2023,13 +2065,13 @@ uint TraceShadowHit(float3 origin, float3 dir, float maxT, bool closestHit)
     uint flags = GetShadowRayFlags();
     if (closestHit)
         flags &= ~RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH;
-    TraceRay(gSceneBVH, flags, 0xFF, 0, 1, 0, ray, payload);
+    TraceRay(gSceneBVH, flags, mask, 0, 1, 0, ray, payload);
     return payload.hit;
 }
 
 float TraceVisibility(float3 origin, float3 dir, float maxT)
 {
-    return (TraceShadowHit(origin, dir, maxT, false) != 0u) ? 0.0 : 1.0;
+    return (TraceShadowHit(origin, dir, maxT, false, 0xFFu) != 0u) ? 0.0 : 1.0;
 }
 
 float Hash12(float2 p)
@@ -2097,7 +2139,7 @@ float FinalShadowVisibility(float visibility)
     return lerp(1.0, visibility, saturate(gShadowStrength));
 }
 
-float PointLightShadow(float3 worldPos, float3 N, Light light, float3 toLight, float dist, uint2 pixel, inout uint blockers)
+float PointLightShadow(float3 worldPos, float3 N, Light light, float3 toLight, float dist, uint2 pixel, uint mask, inout uint blockers)
 {
     if (gShadowsEnabled == 0 || gDynamicLightShadows == 0)
         return 1.0;
@@ -2124,7 +2166,7 @@ R"DXRHLSL(        float2 disk = (sampleCount == 1) ? float2(0.0, 0.0) : Concentr
         float ndl = saturate(dot(N, sampleDir));
         float bias = lerp(gShadowBias * 3.0, gShadowBias * 0.65, ndl);
         float3 origin = worldPos + N * bias + sampleDir * (gShadowBias * 0.35);
-        uint hit = TraceShadowHit(origin, sampleDir, max(sampleDist - gShadowBias, 0.001), gDebugEffect == 6);
+        uint hit = TraceShadowHit(origin, sampleDir, max(sampleDist - gShadowBias, 0.001), gDebugEffect == 6, mask);
         blockers |= hit;
         visibility += (hit == 0u) ? 1.0 : 0.0;
     }
@@ -2133,7 +2175,7 @@ R"DXRHLSL(        float2 disk = (sampleCount == 1) ? float2(0.0, 0.0) : Concentr
     if (gContactShadows != 0 && gContactShadowLength > 0.0)
     {
         float3 origin = worldPos + N * max(gShadowBias * 0.65, 0.002);
-        uint hit = TraceShadowHit(origin, centerDir, min(dist, gContactShadowLength), gDebugEffect == 6);
+        uint hit = TraceShadowHit(origin, centerDir, min(dist, gContactShadowLength), gDebugEffect == 6, mask);
         blockers |= hit;
         visibility = min(visibility, (hit == 0u) ? 1.0 : 0.0);
     }
@@ -2327,7 +2369,7 @@ float ComputeCavity(uint2 pixel, float3 worldPos, float3 N)
     return 1.0 - cavity * 0.10;
 }
 
-float3 ComputeSpecular(float3 N, float3 V, float3 L, float3 lightColor, float intensity, float attenuation, float shadow, float3 baseAlbedo)
+float3 ComputeSpecular(float3 N, float3 V, float3 L, float3 lightColor, float intensity, float attenuation, float shadow, float3 baseAlbedo, bool metalSurface)
 {
     if (gEnableSpecular == 0 || gSpecularEnabled == 0 || gSpecularStrength <= 0.0)
         return 0.0;
@@ -2343,6 +2385,8 @@ float3 ComputeSpecular(float3 N, float3 V, float3 L, float3 lightColor, float in
     float3 dielectricF0 = 0.04;
     float metalHint = saturate((max(max(baseAlbedo.r, baseAlbedo.g), baseAlbedo.b) - 0.75) * 1.5);
     float3 F0 = lerp(dielectricF0, baseAlbedo, metalHint);
+    if (metalSurface)
+        F0 = max(F0, 0.16);
     float3 fresnel = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
     float energyNorm = (power + 8.0) * 0.125;
     return lightColor * (intensity * attenuation * shadow * NdotL) * fresnel * specPow * energyNorm * gSpecularStrength;
@@ -2479,16 +2523,17 @@ void RayGen()
     if (depthSample <= 0.0 || depthSample >= 1.0)
     {
         float3 background = NeedsResolvePass() ? albedoSample.rgb : ApplyOutputPost(albedoSample.rgb);
-        gOutputTex[pixel] = float4(background, albedoSample.a);
+        gOutputTex[pixel] = (gDebugEffect == 8) ? 0.0 : float4(background, albedoSample.a);
         return;
     }
 
     float3 baseAlbedo = albedoSample.rgb;
-    float3 worldPos = LoadScenePosition(pixel);
-    float4 normalSample = LoadSceneNormal(pixel);
-    float3 N = normalize(normalSample.xyz);
+    float4 positionSample = gPositionTex.Load(int3(pixel, 0));
+    float3 worldPos = positionSample.xyz;
+    float3 N = normalize(gNormalTex.Load(int3(pixel, 0)).xyz);
     float3 V = normalize(gCameraPos.xyz - worldPos);
-    float geoFlag = normalSample.w;
+    float geoFlag = positionSample.w;
+    bool metalSurface = geoFlag == GEOMETRY_FLAG_METAL;
 
     float cavity = ComputeCavity(pixel, worldPos, N);
     float microShadow = lerp(0.90, 1.0, cavity);
@@ -2496,12 +2541,15 @@ void RayGen()
     float ao = ComputeAmbientOcclusion(worldPos, N, pixel);
     float skyVisibility = ComputeSkyVisibility(worldPos, N, pixel);
     float3 lightingAccum = gAmbientColor.rgb * gAmbientColor.a;
+    float3 ambientFill = 0.0;
     float3 specularAccum = 0.0;
     float debugShadow = 1.0;
     uint pointLightBlockers = 0u;
     const float3 luminance = float3(0.2126, 0.7152, 0.0722);
     float mapLightEnergy = 0.0;
     float mapShadowLoss = 0.0;
+    float pointFillEnergy = 0.0;
+    float pointFillVisibility = 0.0;
 
     if (gSkyEnabled != 0)
     {
@@ -2522,47 +2570,65 @@ void RayGen()
             float shadow = SunShadow(worldPos, N, pixel);
             debugShadow = min(debugShadow, shadow);
             lightingAccum += gSunColor.rgb * (gSunIntensity * ndl * shadow);
-            specularAccum += ComputeSpecular(N, V, L, gSunColor.rgb, gSunIntensity, 1.0, shadow, baseAlbedo);
+            specularAccum += ComputeSpecular(N, V, L, gSunColor.rgb, gSunIntensity, 1.0, shadow, baseAlbedo, metalSurface);
         }
     }
 
     if (gDynamicLightsEnabled != 0)
     {
-        uint lightLimit = min(gLightCount, min(gMaxLights, 256u));
+        uint lightLimit = min(gLightCount, min(gMaxLights, 257u));
         [loop]
         for (uint i = 0; i < lightLimit; ++i)
         {
             Light light = gLights[i];
-            float radius = max(light.radius * max(gDynamicLightRadiusScale, 0.01), 0.01);
             float intensity = light.intensity * max(gDynamicLightIntensityScale, 0.0);
+            if (light.type == GL_RAYTRACING_LIGHT_TYPE_AMBIENT_FILL)
+            {
+                ambientFill += light.color * intensity;
+                continue;
+            }
+
+            // Keep visibility and diagnostic energy in the original units.
+            float sceneGain = light.skipLegacyShadow == 0.0 ? gSceneLightGain : 1.0;
+            float radius = max(light.radius * max(gDynamicLightRadiusScale, 0.01), 0.01);
+            float3 toCenter = light.position - worldPos;
+            float distanceSq = dot(toCenter, toCenter);
+            if (distanceSq >= radius * radius)
+                continue;
+            float dist = sqrt(distanceSq);
 
             if (light.type == GL_RAYTRACING_LIGHT_TYPE_POINT)
             {
-                float3 toLight = light.position - worldPos;
-                float dist = length(toLight);
-                float3 L = toLight / max(dist, 1e-5);
+                float3 L = toCenter / max(dist, 1e-5);
                 float atten = saturate((radius - dist) / radius);
                 atten *= atten;
                 float ndl = saturate((dot(N, L) + 0.35) / 1.35);
                 float shadow = 1.0;
+                // An eye-mounted emitter can be inside the local player's head.
+                // Other lights still trace the player's world-model shadow.
+                uint mask = (i == gCameraFillIndex) ? 0x7Fu : 0xFFu;
                 if (ndl > 0.0001 && atten > 0.0)
-                    shadow = PointLightShadow(worldPos, N, light, toLight, dist, pixel, pointLightBlockers);
+                    shadow = PointLightShadow(worldPos, N, light, toCenter, dist, pixel, mask, pointLightBlockers);
                 debugShadow = min(debugShadow, shadow);
                 float pointWeight = intensity * atten * ndl;
-                lightingAccum += light.color * (pointWeight * shadow);
+                lightingAccum += light.color * (pointWeight * shadow * sceneGain);
                 if (light.skipLegacyShadow == 0.0)
                 {
                     float energy = dot(max(light.color * pointWeight, 0.0), luminance);
                     mapLightEnergy += energy;
                     mapShadowLoss += energy * (1.0 - shadow);
                 }
-                specularAccum += ComputeSpecular(N, V, L, light.color, intensity, atten, shadow, baseAlbedo);
+                else if (gDebugEffect == 8 && i == gCameraFillIndex)
+                {
+                    pointFillEnergy = dot(max(light.color * pointWeight, 0.0), luminance);
+                    pointFillVisibility = shadow;
+                }
+                specularAccum += ComputeSpecular(N, V, L, light.color, intensity * sceneGain, atten, shadow, baseAlbedo, metalSurface);
             }
-            else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
+)DXRHLSL",
+R"DXRHLSL(            else if (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT)
             {
-                float3 toCenter = light.position - worldPos;
-                float centerDist = length(toCenter);
-                float atten = saturate((radius - centerDist) / radius);
+                float atten = saturate((radius - dist) / radius);
                 atten = atten * atten * atten * atten;
                 float shadow = (atten > 0.0) ? RectLightShadow(worldPos, N, light, pixel) : 1.0;
                 debugShadow = min(debugShadow, shadow);
@@ -2583,26 +2649,42 @@ void RayGen()
                     float ndl = saturate(dot(N, L));
                     float face = (light.twoSided != 0) ? abs(dot(light.normal, -L)) : saturate(dot(light.normal, -L));
                     rectDiffuseAccum += light.color * (intensity * ndl * face);
-                    rectSpecAccum += ComputeSpecular(N, V, L, light.color, intensity * face, 1.0, 1.0, baseAlbedo);
+                    rectSpecAccum += ComputeSpecular(N, V, L, light.color, intensity * face, 1.0, 1.0, baseAlbedo, metalSurface);
                 }
                 rectDiffuseAccum /= (float)lightSamples;
                 rectSpecAccum /= (float)lightSamples;
                 float3 rectDiffuse = rectDiffuseAccum * atten;
                 float3 shadowedDiffuse = clamp(rectDiffuse * shadow, 0.0, 4.0);
-                lightingAccum += shadowedDiffuse;
+                lightingAccum += shadowedDiffuse * sceneGain;
                 if (light.skipLegacyShadow == 0.0)
                 {
                     float3 unshadowedDiffuse = clamp(rectDiffuse, 0.0, 4.0);
                     mapLightEnergy += dot(unshadowedDiffuse, luminance);
                     mapShadowLoss += dot(max(unshadowedDiffuse - shadowedDiffuse, 0.0), luminance);
                 }
-                specularAccum += rectSpecAccum * atten * shadow;
+                specularAccum += rectSpecAccum * atten * shadow * sceneGain;
             }
         }
     }
 
 )DXRHLSL",
-R"DXRHLSL(    lightingAccum *= ao;
+R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a, 0.0), luminance);
+    float mapVisibility = 1.0 - saturate(mapShadowLoss / max(mapLightEnergy + ambientEnergy, 0.001));
+    if (gDebugEffect == 8)
+    {
+        // Raw diagnostic channels. Zero energy identifies a pixel with no coverage.
+        float ambientFillEnergy = dot(max(ambientFill, 0.0), luminance);
+        float fillEnergy = pointFillEnergy + ambientFillEnergy;
+        float fillVisibility = (ambientFillEnergy > 0.0) ? mapVisibility : pointFillVisibility;
+        float shadowMask = (mapLightEnergy > 0.0) ? saturate(1.0 - mapShadowLoss / mapLightEnergy) : 0.0;
+        gOutputTex[pixel] = float4(mapLightEnergy / (1.0 + mapLightEnergy), shadowMask,
+                                  fillEnergy / (1.0 + fillEnergy), fillVisibility);
+        return;
+    }
+    // Fill brightens the existing shading and uses the map's RT visibility.
+    // A camera-relative emitter must not produce its own moving shadows here.
+    lightingAccum += ambientFill * mapVisibility;
+    lightingAccum *= ao;
     specularAccum *= lerp(1.0, ao, 0.5);
     if (geoFlag == GEOMETRY_FLAG_SKELETAL)
     {
@@ -2624,12 +2706,8 @@ R"DXRHLSL(    lightingAccum *= ao;
         // Preserve the original blend ratio and the already-shadowed RT term.
         // Apply only the local map-light occlusion to the baked contribution.
         float3 legacyColor = baseAlbedo;
-        if (gDebugEffect != 7 && mapShadowLoss > 0.0)
-        {
-            float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a, 0.0), luminance);
-            float visibility = 1.0 - saturate(mapShadowLoss / max(mapLightEnergy + ambientEnergy, 0.001));
-            legacyColor *= visibility;
-        }
+        if (gDebugEffect != 7)
+            legacyColor *= mapVisibility;
         finalColor = lerp(rtLitColor, legacyColor, saturate(gLegacyBlend));
         finalColor *= max(gExposure, 0.001);
 
@@ -2843,7 +2921,7 @@ static int glRaytracingLightingCreateBuffers(void)
 
 	g_glRaytracingLighting.lightBuffer = glRaytracingCreateBuffer(
 		g_glRaytracingCmd.device.Get(),
-		sizeof(glRaytracingLight_t) * GL_RAYTRACING_MAX_LIGHTS,
+		sizeof(glRaytracingLight_t) * GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY,
 		D3D12_HEAP_TYPE_UPLOAD,
 		D3D12_RESOURCE_STATE_GENERIC_READ,
 		D3D12_RESOURCE_FLAG_NONE);
@@ -2856,6 +2934,10 @@ static int glRaytracingLightingCreateBuffers(void)
 static void glRaytracingLightingUploadConstants(void)
 {
 	glRaytracingLightingConstants_t upload = g_glRaytracingLighting.constants;
+	upload.lightCount = g_glRaytracingLighting.selectedLightCount;
+	upload.effects.maxLights = upload.lightCount;
+	const uint32_t sceneLights = g_glRaytracingLighting.selectedSceneLightCount;
+	upload.cameraFillIndex = upload.lightCount > sceneLights ? sceneLights : UINT32_MAX;
 	upload.passMode = 0;
 	upload.historyValid = g_glRaytracingLighting.historyValid ? 1u : 0u;
 	glRaytracingMapCopy(
@@ -2867,6 +2949,10 @@ static void glRaytracingLightingUploadConstants(void)
 static void glRaytracingLightingUploadResolveConstants(void)
 {
 	glRaytracingLightingConstants_t upload = g_glRaytracingLighting.constants;
+	upload.lightCount = g_glRaytracingLighting.selectedLightCount;
+	upload.effects.maxLights = upload.lightCount;
+	const uint32_t sceneLights = g_glRaytracingLighting.selectedSceneLightCount;
+	upload.cameraFillIndex = upload.lightCount > sceneLights ? sceneLights : UINT32_MAX;
 	upload.passMode = 1;
 	upload.historyValid = g_glRaytracingLighting.historyValid ? 1u : 0u;
 	glRaytracingMapCopy(
@@ -2875,15 +2961,72 @@ static void glRaytracingLightingUploadResolveConstants(void)
 		sizeof(upload));
 }
 
+static void glRaytracingLightingSelectSceneIndices(glRaytracingLightingState_t& lighting)
+{
+	const uint32_t count = uint32_t(lighting.cpuLights.size());
+	const uint32_t selectedCount = lighting.selectedSceneLightCount;
+	if (!lighting.localLightSelection || selectedCount == count)
+	{
+		for (uint32_t i = 0; i < selectedCount; ++i)
+			lighting.selectedSceneIndices[i] = i;
+		return;
+	}
+
+	struct Candidate { uint32_t index; float score; float distanceInRadii; };
+	Candidate candidates[GL_RAYTRACING_MAX_LIGHTS];
+	const auto& camera = lighting.constants.cameraPos;
+	const float radiusScale = (std::max)(lighting.constants.effects.dynamicLightRadiusScale, 0.01f);
+	// Rank the potential contribution near the player. Camera axes must not
+	// change the set. Geometry and the final per-pixel tests stay in world space.
+	const float neighborhoodRadius = 128.0f;
+	for (uint32_t i = 0; i < count; ++i)
+	{
+		const auto& light = lighting.cpuLights[i];
+		const float dx = light.position.x - camera[0];
+		const float dy = light.position.y - camera[1];
+		const float dz = light.position.z - camera[2];
+		const float distance = sqrtf(dx * dx + dy * dy + dz * dz);
+		const float radius = (std::max)(light.radius * radiusScale, 0.01f);
+		const float nearest = (std::max)(distance - neighborhoodRadius, 0.0f);
+		const float linear = (std::max)(1.0f - nearest / radius, 0.0f);
+		const float falloff = linear * linear;
+		const float luma = light.color.x * 0.2126f + light.color.y * 0.7152f + light.color.z * 0.0722f;
+		const float score = light.intensity * luma * (light.type == GL_RAYTRACING_LIGHT_TYPE_RECT ? falloff * falloff : falloff);
+		const float distanceInRadii = distance / radius;
+		candidates[i] = {i, std::isfinite(score) ? score : 0.0f,
+			std::isfinite(distanceInRadii) ? distanceInRadii : HUGE_VALF};
+	}
+	std::partial_sort(candidates, candidates + selectedCount, candidates + count,
+		[](const Candidate& a, const Candidate& b) {
+			if (a.score != b.score) return a.score > b.score;
+			if (a.distanceInRadii != b.distanceInRadii) return a.distanceInRadii < b.distanceInRadii;
+			return a.index < b.index;
+		});
+	for (uint32_t i = 0; i < selectedCount; ++i)
+		lighting.selectedSceneIndices[i] = candidates[i].index;
+}
+
 static void glRaytracingLightingUploadLights(void)
 {
-	if (g_glRaytracingLighting.cpuLights.empty())
+	auto& lighting = g_glRaytracingLighting;
+	const auto& effects = lighting.constants.effects;
+	lighting.selectedSceneLightCount = 0;
+	lighting.selectedLightCount = 0;
+	if (!effects.dynamicLightsEnabled || !effects.maxLights)
 		return;
 
-	glRaytracingMapCopy(
-		g_glRaytracingLighting.lightBuffer.resource.Get(),
-		g_glRaytracingLighting.cpuLights.data(),
-		g_glRaytracingLighting.cpuLights.size() * sizeof(glRaytracingLight_t));
+	// Scene lights share a fixed budget. The fill keeps its dedicated slot.
+	lighting.selectedSceneLightCount = (std::min)(uint32_t(lighting.cpuLights.size()), effects.maxLights);
+	glRaytracingLightingSelectSceneIndices(lighting);
+	for (uint32_t i = 0; i < lighting.selectedSceneLightCount; ++i)
+		lighting.selectedLights[i] = lighting.cpuLights[lighting.selectedSceneIndices[i]];
+	lighting.selectedLightCount = lighting.selectedSceneLightCount;
+	if (lighting.hasCameraFill)
+		lighting.selectedLights[lighting.selectedLightCount++] = lighting.cameraFill;
+
+	if (lighting.selectedLightCount)
+		glRaytracingMapCopy(lighting.lightBuffer.resource.Get(), lighting.selectedLights,
+			lighting.selectedLightCount * sizeof(glRaytracingLight_t));
 }
 
 static void glRaytracingLightingCreatePersistentLightSRV(void)
@@ -2893,7 +3036,7 @@ static void glRaytracingLightingCreatePersistentLightSRV(void)
 	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 	srv.Format = DXGI_FORMAT_UNKNOWN;
 	srv.Buffer.FirstElement = 0;
-	srv.Buffer.NumElements = GL_RAYTRACING_MAX_LIGHTS;
+	srv.Buffer.NumElements = GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY;
 	srv.Buffer.StructureByteStride = sizeof(glRaytracingLight_t);
 	srv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_NONE;
 
@@ -3174,6 +3317,9 @@ static int glRaytracingLightingEnsureLabTextures(const glRaytracingLightingPassD
 		return 1;
 	}
 
+	if (!glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "resolve texture replacement"))
+		return 0;
+
 	g_glRaytracingLighting.labRawTexture.Reset();
 	g_glRaytracingLighting.labHistoryTexture.Reset();
 	g_glRaytracingLighting.labWidth = pass->width;
@@ -3305,6 +3451,7 @@ bool glRaytracingLightingInit(void)
 	g_glRaytracingLighting.constants.shadowBias = 0.05f;
 	g_glRaytracingLighting.constants.exposure = 1.15f;
 	g_glRaytracingLighting.constants.legacyBlend = 0.65f;
+	g_glRaytracingLighting.constants.sceneLightGain = 1.0f;
 	g_glRaytracingLighting.constants.debugMode = 0u;
 	g_glRaytracingLighting.constants.effects = glRaytracingLightingDefaultEffectsOptions();
 	g_glRaytracingLighting.historyValid = 0;
@@ -3317,9 +3464,6 @@ bool glRaytracingLightingInit(void)
 
 void glRaytracingLightingShutdown(void)
 {
-	if (!g_glRaytracingLighting.initialized)
-		return;
-
 	g_glRaytracingLighting = glRaytracingLightingState_t();
 }
 
@@ -3331,6 +3475,7 @@ bool glRaytracingLightingIsInitialized(void)
 // These setters stage CPU data. Only LightingExecute uploads it after the previous dispatch fence.
 void glRaytracingLightingClearLights(bool clearPersistant)
 {
+	g_glRaytracingLighting.hasCameraFill = false;
 	if (clearPersistant)
 	{
 		g_glRaytracingLighting.cpuLights.clear();
@@ -3353,9 +3498,17 @@ void glRaytracingLightingClearLights(bool clearPersistant)
 
 		g_glRaytracingLighting.cpuLights.resize(writeIndex);
 	}
+}
 
-	g_glRaytracingLighting.constants.lightCount =
-		(uint32_t)g_glRaytracingLighting.cpuLights.size();
+void glRaytracingLightingSetCameraFill(const glRaytracingLight_t& light)
+{
+	g_glRaytracingLighting.cameraFill = light;
+	g_glRaytracingLighting.hasCameraFill = true;
+}
+
+void glRaytracingLightingSetLocalLightSelection(bool enabled)
+{
+	g_glRaytracingLighting.localLightSelection = enabled;
 }
 
 bool glRaytracingLightingAddLight(const glRaytracingLight_t* light)
@@ -3367,7 +3520,6 @@ bool glRaytracingLightingAddLight(const glRaytracingLight_t* light)
 		return false;
 
 	g_glRaytracingLighting.cpuLights.push_back(*light);
-	g_glRaytracingLighting.constants.lightCount = (uint32_t)g_glRaytracingLighting.cpuLights.size();
 
 	return true;
 }
@@ -3502,6 +3654,14 @@ void glRaytracingLightingResetHistory(void)
 	memset(g_glRaytracingLighting.previousView, 0, sizeof(g_glRaytracingLighting.previousView));
 }
 
+void glRaytracingLightingInvalidateOutput(void)
+{
+	g_glRaytracingCleanVisualDispatchFrame = 0;
+	g_glRaytracingCleanVisualHasOutput = 0;
+	g_glRaytracingCleanVisualLastOutput = nullptr;
+	glRaytracingLightingResetHistory();
+}
+
 void glRaytracingLightingSetNormalReconstructSign(float signValue)
 {
 	g_glRaytracingLighting.constants.normalReconstructZ = signValue;
@@ -3532,12 +3692,17 @@ void glRaytracingLightingSetLegacyBlend(float legacyBlend)
 	g_glRaytracingLighting.constants.legacyBlend = legacyBlend;
 }
 
+void glRaytracingLightingSetSceneLightGain(float gain)
+{
+	g_glRaytracingLighting.constants.sceneLightGain = glRaytracingClamp(gain, 1.0f, 4.0f);
+}
+
 void glRaytracingLightingSetDebugMode(uint32_t mode)
 {
 	g_glRaytracingLighting.constants.debugMode = mode;
 }
 
-bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
+bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, bool diagnostic)
 {
 	if (glRaytracingShouldAbortWork())
 		return false;
@@ -3547,14 +3712,14 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 
 	// Re-use the previous full-resolution DXR lighting texture on optional
 	// interval frames. No low-resolution upscale or block composite is used.
-	if (pass->outputTexture != g_glRaytracingCleanVisualLastOutput)
+	if (!diagnostic && pass->outputTexture != g_glRaytracingCleanVisualLastOutput)
 	{
 		g_glRaytracingCleanVisualLastOutput = pass->outputTexture;
 		g_glRaytracingCleanVisualDispatchFrame = 0;
 		g_glRaytracingCleanVisualHasOutput = 0;
 		g_glRaytracingLighting.historyValid = 0;
 	}
-	if (g_glRaytracingCleanVisualHasOutput &&
+	if (!diagnostic && g_glRaytracingCleanVisualHasOutput &&
 		g_glRaytracingCleanVisualPerformance.dispatchInterval > 1)
 	{
 		++g_glRaytracingCleanVisualDispatchFrame;
@@ -3585,6 +3750,9 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 		fabsf(effects.contrast - 1.0f) > 0.001f ||
 		fabsf(effects.outputGamma - 1.0f) > 0.001f;
 
+	if (diagnostic && (needsResolve || !effects.dynamicLightsEnabled || !effects.maxLights))
+		return false;
+
 	if (needsResolve && !glRaytracingLightingEnsureLabTextures(pass))
 		return false;
 
@@ -3592,8 +3760,6 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 	g_glRaytracingLighting.constants.screenSize[1] = (float)pass->height;
 	g_glRaytracingLighting.constants.screenSize[2] = 1.0f / (float)pass->width;
 	g_glRaytracingLighting.constants.screenSize[3] = 1.0f / (float)pass->height;
-	g_glRaytracingLighting.constants.lightCount =
-		(uint32_t)glRaytracingClamp<size_t>(g_glRaytracingLighting.cpuLights.size(), 0, GL_RAYTRACING_MAX_LIGHTS);
 
 	ID3D12Resource* primaryOutput = needsResolve
 		? g_glRaytracingLighting.labRawTexture.Get()
@@ -3678,16 +3844,11 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 	g_glRaytracingCmd.cmdList->SetComputeRootConstantBufferView(
 		2,
 		g_glRaytracingLighting.constantBuffer.gpuVA);
-	static bool loggedFirstDispatch = false;
-	if (!loggedFirstDispatch && (QD3D12_P00DiagnosticsEnabled() || QD3D12_P01Enabled()))
-	{
-		Com_Printf("P00 DXR first dispatch: %ux%u resolve=%u\n",
-			rays.Width, rays.Height, (unsigned)needsResolve);
-		loggedFirstDispatch = true;
-	}
-	g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
+	if (!diagnostic)
+		g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
 	g_glRaytracingCmd.cmdList->DispatchRays(&rays);
-	g_glRaytracingCmd.profile.End(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
+	if (!diagnostic)
+		g_glRaytracingCmd.profile.End(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
 
 	D3D12_RESOURCE_BARRIER uav = {};
 	uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -3781,24 +3942,26 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 			pass->outputTexture,
 			D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
 			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-		g_glRaytracingLighting.historyValid = 0;
+		if (!diagnostic)
+			g_glRaytracingLighting.historyValid = 0;
 	}
 
 	static ULONGLONG nextProfileLog = 0;
-	if (QD3D12_P01Enabled() && GetTickCount64() >= nextProfileLog)
+	if (!diagnostic && QD3D12_P01Enabled() && GetTickCount64() >= nextProfileLog)
 	{
 		nextProfileLog = GetTickCount64() + 1000;
-		const unsigned registered = g_glRaytracingLighting.constants.lightCount;
-		const unsigned limit = effects.dynamicLightsEnabled ? (std::min)(registered, effects.maxLights) : 0;
-		Com_Printf("P01_DXR width=%u height=%u resolve=%u lights=%u selected=%u meshes=%u instances=%u\n",
-			rays.Width, rays.Height, unsigned(needsResolve), registered, limit,
-			glRaytracingGetMeshCount(), glRaytracingGetInstanceCount());
+		const auto& lighting = g_glRaytracingLighting;
+		const unsigned limit = lighting.selectedLightCount;
+		Com_Printf("P01_DXR width=%u height=%u resolve=%u lights=%u selected=%u meshes=%u instances=%u sceneSelected=%u cameraSelected=%u\n",
+			rays.Width, rays.Height, unsigned(needsResolve), glRaytracingLightingGetLightCount(), limit,
+			glRaytracingGetMeshCount(), glRaytracingGetInstanceCount(),
+			lighting.selectedSceneLightCount, limit - lighting.selectedSceneLightCount);
 		for (unsigned slot = 0; slot < limit; ++slot)
 		{
-			const auto& light = g_glRaytracingLighting.cpuLights[slot];
+			const auto& light = lighting.selectedLights[slot];
 			Com_Printf("P01_LIGHT slot=%u type=%u origin=%.2f,%.2f,%.2f radius=%.2f intensity=%.2f camera=%u\n",
 				slot, light.type, light.position.x, light.position.y, light.position.z,
-				light.radius, light.intensity, unsigned(light.skipLegacyShadow != 0.0f));
+				light.radius, light.intensity, unsigned(slot >= lighting.selectedSceneLightCount));
 		}
 	}
 
@@ -3808,11 +3971,65 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass)
 	// The DXR and compatibility renderer command lists use the same D3D12
 	// queue. Queue submission order provides the GPU dependency; an immediate
 	// CPU fence wait only serializes every frame and destroys performance.
-	if (!g_glRaytracingCleanVisualPerformance.asyncSubmit)
-		glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "lighting list");
+	if (!g_glRaytracingCleanVisualPerformance.asyncSubmit &&
+		!glRaytracingWaitFenceValue(g_glRaytracingCmd.cmdLastFenceValue, "lighting list"))
+		return false;
 
-	g_glRaytracingCleanVisualHasOutput = 1;
+	if (!diagnostic && !g_glRaytracingCmd.loggedFirstDispatch && (QD3D12_P00DiagnosticsEnabled() || QD3D12_P01Enabled()))
+	{
+		const LUID luid = g_glRaytracingCmd.device->GetAdapterLuid();
+		Com_Printf("P00 DXR first dispatch: %ux%u resolve=%u\n", rays.Width, rays.Height, unsigned(needsResolve));
+		Com_Printf("P02_DXR_SUBMIT frame=%llu fence=%llu adapter=%08X:%08X\n",
+			QD3D12_CurrentProfileStamp().frame, g_glRaytracingCmd.cmdLastFenceValue,
+			unsigned(luid.HighPart), unsigned(luid.LowPart));
+		g_glRaytracingCmd.loggedFirstDispatch = true;
+	}
+
+	if (!diagnostic)
+		g_glRaytracingCleanVisualHasOutput = 1;
 	return true;
+}
+
+bool glRaytracingLightingExecuteCapture(const glRaytracingLightingPassDesc_t& pass,
+	const glP02LightCaptureMode_t& mode, bool diagnostics, uint64_t frame)
+{
+	auto& lighting = g_glRaytracingLighting;
+	const auto previousFill = lighting.cameraFill;
+	const bool hadFill = lighting.hasCameraFill;
+	const bool previousSelection = lighting.localLightSelection;
+	const uint32_t previousEffect = lighting.constants.effects.debugEffect;
+	const uint32_t previousMode = lighting.constants.debugMode;
+	const float previousGain = lighting.constants.sceneLightGain;
+	glRaytracingLightingSetCameraFill(mode.fill);
+	glRaytracingLightingSetLocalLightSelection(mode.localLightSelection);
+	glRaytracingLightingSetSceneLightGain(mode.sceneLightGain);
+	lighting.constants.effects.debugEffect = diagnostics ? 8u : 0u;
+	lighting.constants.debugMode = 0;
+	const bool executed = glRaytracingLightingExecute(&pass, true);
+	lighting.constants.sceneLightGain = previousGain;
+	lighting.constants.debugMode = previousMode;
+	lighting.constants.effects.debugEffect = previousEffect;
+	lighting.cameraFill = previousFill;
+	lighting.hasCameraFill = hadFill;
+	lighting.localLightSelection = previousSelection;
+
+	if (executed && diagnostics)
+	{
+		Com_Printf("P02_CAPTURE_GAIN frame=%llu mode=%s gain=%.2f\n", frame, mode.name,
+			glRaytracingClamp(mode.sceneLightGain, 1.0f, 4.0f));
+		const auto logLight = [=](const glRaytracingLight_t& light, unsigned index, bool selected, bool camera) {
+			Com_Printf("P02_CAPTURE_LIGHT frame=%llu mode=%s index=%u selected=%u fill=%u type=%u origin=%.4f,%.4f,%.4f radius=%.4f intensity=%.4f color=%.4f,%.4f,%.4f\n",
+				frame, mode.name, index, unsigned(selected), unsigned(camera), light.type,
+				light.position.x, light.position.y, light.position.z, light.radius, light.intensity,
+				light.color.x, light.color.y, light.color.z);
+		};
+		const auto* begin = lighting.selectedSceneIndices;
+		const auto* end = begin + lighting.selectedSceneLightCount;
+		for (unsigned i = 0; i < lighting.cpuLights.size(); ++i)
+			logLight(lighting.cpuLights[i], i, std::find(begin, end, i) != end, false);
+		logLight(mode.fill, lighting.selectedSceneLightCount, true, true);
+	}
+	return executed;
 }
 
 glRaytracingLight_t glRaytracingLightingMakePointLight(
@@ -3916,6 +4133,6 @@ glRaytracingLight_t glRaytracingLightingMakeRectLight(
 
 uint32_t glRaytracingLightingGetLightCount(void)
 {
-	return (uint32_t)g_glRaytracingLighting.cpuLights.size();
+	return uint32_t(g_glRaytracingLighting.cpuLights.size()) + unsigned(g_glRaytracingLighting.hasCameraFill);
 }
 

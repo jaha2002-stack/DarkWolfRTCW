@@ -329,6 +329,7 @@ void R_AddAnimSurfaces( trRefEntity_t *ent ) {
 
 	// don't add third_person objects if not in a portal
 	personalModel = ( ent->e.renderfx & RF_THIRD_PERSON ) && !tr.viewParms.isPortal;
+	const bool dxrShadowOnly = personalModel && R_DXRPersonalShadow(ent);
 
 	header = tr.currentModel->mds;
 
@@ -337,7 +338,7 @@ void R_AddAnimSurfaces( trRefEntity_t *ent ) {
 	// is outside the view frustum.
 	//
 	cull = R_CullModel( header, ent );
-	if ( cull == CULL_OUT ) {
+	if (cull == CULL_OUT && !dxrShadowOnly) {
 		return;
 	}
 
@@ -400,6 +401,8 @@ void R_AddAnimSurfaces( trRefEntity_t *ent ) {
 		if ( !personalModel ) {
 			// GR - always tessellate these objects
 			R_AddDrawSurf( (surfaceBase_t *)surface, shader, fogNum, qfalse, ATI_TESS_TRUFORM, i, &ent->dxrMesh, GEOMETRY_FLAG_SKELETAL);
+		} else if (dxrShadowOnly && shader->sort == SS_OPAQUE) {
+			R_AddDrawSurf( (surfaceBase_t *)surface, shader, fogNum, qfalse, ATI_TESS_TRUFORM, i, &ent->dxrPersonalShadowMesh, GEOMETRY_FLAG_SKELETAL, true);
 		}
 
 		surface = ( mdsSurface_t * )( (byte *)surface + surface->ofsEnd );
@@ -1199,7 +1202,7 @@ void RB_SurfaceAnim( mdsSurface_t *surface ) {
 	// TODO: lerp the radius and origin
 	VectorAdd( refent->origin, frame->localOrigin, vec );
 	lodRadius = frame->radius;
-	lodScale = R_CalcMDSLod( refent, vec, lodRadius, header->lodBias, header->lodScale );
+	lodScale = backEnd.dxrPersonalShadow ? 1.0f : R_CalcMDSLod( refent, vec, lodRadius, header->lodBias, header->lodScale );
 
 
 //DBG_SHOWTIME

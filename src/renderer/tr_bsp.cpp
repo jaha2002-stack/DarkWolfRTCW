@@ -1673,6 +1673,14 @@ static void R_LoadSubmodels( lump_t *l ) {
 		for ( j = 0; j < MAX_DXR_SURFACES; ++j ) {
 			out->dxrMesh.dxrSurfaces[j].cachedFrame = -1;
 		}
+		if (i != 0 && out->numSurfaces > MAX_DXR_SURFACES) {
+			const int extraCount = out->numSurfaces - MAX_DXR_SURFACES;
+			out->dxrMesh.extraBrushSurfaces = static_cast<trDXRSurface_t*>(
+				ri.Hunk_Alloc(extraCount * sizeof(trDXRSurface_t), h_low));
+			out->dxrMesh.extraBrushSurfaceCount = extraCount;
+			for (j = 0; j < extraCount; ++j)
+				out->dxrMesh.extraBrushSurfaces[j] = trDXRSurface_t{};
+		}
 	}
 }
 
@@ -2431,6 +2439,7 @@ static glRaytracingMeshHandle_t R_CreateRaytracingMeshFromGrid(const srfGridMesh
 static void R_CreateRaytracingWorldMeshes(void) {
 	int i;
 	int count = 0;
+	int additiveEffects = 0;
 
 	if (!s_worldData.surfaces || s_worldData.numsurfaces <= 0) {
 		return;
@@ -2469,6 +2478,11 @@ static void R_CreateRaytracingWorldMeshes(void) {
 		}
 
 		if (surf->shader && (surf->shader->contentFlags & CONTENTS_FOG)) {
+			continue;
+		}
+
+		if (surf->shader && R_DXRIsAdditiveEffect(surf->shader)) {
+			++additiveEffects;
 			continue;
 		}
 
@@ -2511,7 +2525,8 @@ static void R_CreateRaytracingWorldMeshes(void) {
 
 	s_numBspRtMeshes = count;
 
-	ri.Printf(PRINT_ALL, "...created %d ray tracing meshes from BSP world\n", s_numBspRtMeshes);
+	ri.Printf(PRINT_ALL, "...created %d ray tracing meshes from BSP world, skipped %d additive effects\n",
+		s_numBspRtMeshes, additiveEffects);
 }
 
 /*
