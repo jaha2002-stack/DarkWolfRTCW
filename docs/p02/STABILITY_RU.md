@@ -1,6 +1,7 @@
-# DEF-005 — BLAS Allocation & Batch Stability
-Protected owner-accepted baseline: Run 48968043395, SHA 5350d29f73aa0115624f2b9af7357ad63b00e437.
-Candidate defaults to pooled allocation; no graphics settings, HLSL, BSP filtering, TLAS or dynamic topology/refit policy changes.
-Launch WolfSP.exe for normal smoke test. RUN_P02_STABILITY.bat enables telemetry, starts Escape1; F6 SFM, F8 Norway, F7 Escape1. Also use /spdevmap forest, /spdevmap dam, /spdevmap tram. F12 captures. F5 is not rebound by this profile.
-For legacy comparison open cmd in the game directory: set DARKWOLF_DEF005_LEGACY=1 then RUN_P02_STABILITY.bat. For pooled mode: set DARKWOLF_DEF005_LEGACY= then RUN_P02_STABILITY.bat. Both modes use the same rendering profile and diagnostic runner. Quit normally after the same sequence and send both p02-results ZIP files. Repeat map loads 3 times where practical; do not change resolution, PK3, VSync, or other settings. Texture audit disabled in both modes to avoid diagnostic load distortion. No sp_pak9(2).pk3.
-Compare cpu_blas_prepare_ms, cpu_blas_submit_ms, cpu_blas_fence_wait_ms, gpu_blas_ms, cpu_blas_path_ms, gpu_tlas_ms, static result allocation counts, dirty/refit counts, FPS and stalls. Confirm visual parity and no crashes. CI cannot establish target GPU performance. No promotion until owner PASS.
+# DarkWolf IceBridge — DEF-005 BLAS Clean Production
+Owner accepted Run 48969875859, SHA 430d00f73874b73ec307148b7b08ee10a330e4eb, Pooled mode. Previous protected production: Run 48968043395.
+Normal launch: WolfSP.exe. Pooled BLAS allocation is active by default without BAT, environment variables, or manual CVAR settings. Engine sources, HLSL, graphics defaults, geometry selection and TLAS/refit policy are identical to the accepted test build. Existing saves and user display settings remain supported.
+Owner acceptance: markedly faster map loading, retained graphics and effects, no noticeable micro-stutter, stable 75 FPS. No new rendering or P03 changes in this release.
+Optional diagnostics only: RUN_P02_STABILITY.bat. F6 SFM, F7 Escape1, F8 Norway; F12 captures, F5 not rebound. For a deliberate diagnostic legacy comparison only, set DARKWOLF_DEF005_LEGACY=1 before the BAT; clear it to return to Pooled. Quit normally for evidence ZIP.
+Production smoke test: launch WolfSP.exe directly, load Escape1/SFM/Norway, verify speed, visuals, FPS, saves and clean console. Keep original PK3 resources; do not restore sp_pak9(2).pk3.
+After successful production smoke acceptance, continue under MASTER HANDOFF v2.1; P03 geometry coverage and dynamic object lifecycle remain separate work.
