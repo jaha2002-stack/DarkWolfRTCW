@@ -1,8 +1,8 @@
-name: DarkWolf DEF-005 BLAS Allocation and Batch Stability
+name: DarkWolf DEF-005 BLAS Clean Production
 
 on:
   push:
-    branches: [research/def005-blas-allocation-stability]
+    branches: [production/def005-blas-clean-production]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -229,15 +229,26 @@ jobs:
             if (!$a.Success -or !$b.Success -or $a.Value -cne $b.Value) { throw 'Accepted TLAS or dynamic geometry policy changed' }
           }
           Write-Host 'DEF005 scope, source fences, dynamic geometry and TLAS invariance PASS'
+      - name: Verify exact owner-accepted DEF005 runtime and native Pooled default
+        shell: pwsh
+        run: |
+          $changed = @(git diff --name-only 430d00f73874b73ec307148b7b08ee10a330e4eb HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare owner-accepted DEF005 source' }
+          foreach ($file in $changed) {
+            if ($file -notin @('.github/workflows/darkwolf-p02.yml','docs/p02/STABILITY_RU.md')) { throw "Unexpected production change: $file" }
+          }
+          $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
+          if (!$ray.Contains('if (!QD3D12_P01Enabled()) return true;')) { throw 'Native Pooled default missing' }
+          Write-Host 'Owner accepted Run 48969875859 in Pooled mode; runtime sources and settings unchanged.'
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload DEF005 BLAS test package
+      - name: Upload DEF005 BLAS Clean Production package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-DEF005-BLAS-Allocation-Stability-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-DEF005-BLAS-Clean-Production-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
