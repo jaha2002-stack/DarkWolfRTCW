@@ -4,10 +4,30 @@
 #include "../src/renderer/dw_p02_visual_defect_contract.h"
 #include "../src/cgame/dw_p02_aim_viewport.h"
 #include "../src/opengl/dw_def005_blas_arena.h"
+#include "../src/opengl/dw_p02_gloss_mips.h"
 #include <cstdlib>
 #include <cstdio>
 static void ck(bool x,const char* msg){if(!x){std::fprintf(stderr,"FAIL %s\n",msg);std::exit(1);}}
 int main(){
+ {
+ using namespace DW_GlossMip;
+ std::vector<uint8_t> src={20,40,60,0, 100,120,140,64, 200,220,240,128, 80,100,120,255}, out;
+ const auto original=src;
+ ck(next(src,2,2,out)&&out==std::vector<uint8_t>({100,120,140,112}),"straight gloss alpha and RGB separate mean");
+ ck(src==original,"gloss level zero unchanged");
+ ck(!next(src,3,2,out)&&!next(src,1,1,out),"reject incomplete and NPOT");
+ for(unsigned w=1;w<=64;w*=2)for(unsigned h=1;h<=64;h*=2) {
+   std::vector<uint8_t> v(size_t(w)*h*4);
+   for(size_t p=0;p<v.size();p+=4){v[p]=17;v[p+1]=89;v[p+2]=211;v[p+3]=123;}
+   unsigned x=w,y=h;
+   while(x>1||y>1){ck(next(v,x,y,out),"complete POT chain");x=x>1?x/2:1;y=y>1?y/2:1;
+     ck(out.size()==size_t(x)*y*4,"mip dimensions");for(size_t p=0;p<out.size();p+=4)ck(out[p]==17&&out[p+1]==89&&out[p+2]==211&&out[p+3]==123,"constant color and gloss preserved");v=out;}
+ }
+ for(unsigned mode=0;mode<10;++mode)for(unsigned role=0;role<16;++role)
+   ck(enabled(mode,role)==((role==13&&(mode==5||mode==6))||(role==14&&(mode==5||mode==7))),"role isolation");
+ std::puts("P02B7J GLOSS MIP CONTRACT PASS");
+ }
+
  {
  using namespace DW_BLAS;
  Size used=0,a=0,b=0,off=0;
