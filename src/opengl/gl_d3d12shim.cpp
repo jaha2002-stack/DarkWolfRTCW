@@ -50,6 +50,7 @@ using Microsoft::WRL::ComPtr;
 #include "gl_d3d12fence.h"
 #include "dw_p02b_color_contract.h"
 #include "dw_p02_fog_contract.h"
+#include "dw_p02_gloss_mips.h"
 #include <cstddef>
 
 
@@ -554,6 +555,7 @@ struct TextureResource
 	bool gpuValid = false;
 	D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COPY_DEST;
 	P02LinearVariant p02Linear[2]; // straight / high-alpha cutout coverage
+	P02LinearVariant p02GlossMip; // legacy RGBA, separate immutable SRV
 	int p02HasAlpha=-1;
 };
 
@@ -1189,6 +1191,8 @@ struct GLState
 	UINT textureUVMode = 0;
 	UINT textureLODMode = 0;
 	UINT p02b7CutoutMode = 0;
+	UINT p02b7jMode=0;
+	UINT64 p02GlossBytes=0,p02GlossBasePrepared=0,p02GlossEnvPrepared=0,p02GlossFallback=0;
 	bool textureAudit = false;
 	UINT64 lodDraws[3] = {};
 	UINT64 samplingDraws[3][2] = {};
@@ -2630,6 +2634,24 @@ static void QD3D12_FillTexCombineKey(BatchKey& key, UINT unit)
 #ifdef _DEBUG
 #pragma optimize off
 #endif
+// Roles 13/14 are CPU sampling hints only. Do not feed them to the
+// independent-albedo ABI or change authored blend/depth state.
+static bool QD3D12_GlossDrawEligible(const TextureResource* tex)
+{
+	const UINT role=g_gl.p02BaseSemantic;
+	if(!DW_GlossMip::enabled(g_gl.p02b7jMode,role) || !g_gl.textureAnisotropy ||
+		g_gl.textureUVMode<2 || !g_gl.texture2D[0] || g_gl.texture2D[1] ||
+		QD3D12ARB_IsActive() || !g_currentWindow || g_currentWindow->isPbuffer ||
+		g_gl.framePhase!=QD3D12_FRAME_LOW_RES || !g_gl.depthTest || g_gl.alphaTest ||
+		g_gl.polygonOffsetFill || (QD3D12_CurrentColorWriteMask()&15)!=15 ||
+		!tex || !tex->gpuValid || !tex->texture || tex->compressed ||
+		tex->format!=GL_RGBA || tex->dxgiFormat!=DXGI_FORMAT_R8G8B8A8_UNORM ||
+		tex->magFilter!=GL_LINEAR ||
+		(tex->minFilter!=GL_LINEAR && tex->minFilter!=GL_LINEAR_MIPMAP_LINEAR))
+		return false;
+	if(role==13) return !g_gl.blend && g_gl.depthWrite;
+	return g_gl.blend && !g_gl.depthWrite && g_gl.blendSrc==GL_ONE_MINUS_DST_ALPHA && g_gl.blendDst==GL_ONE;
+}
 static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource* tex0, const TextureResource* tex1, TextureResource* const* allTextures)
 {
 	const bool useTex0 = g_gl.texture2D[0];
@@ -2732,6 +2754,18 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
 	key.roughness = g_gl.currentSurfaceRoughness;
 	key.materialType = g_gl.currentMaterialType;
 	const UINT semantic=g_gl.p02BaseSemantic;
+	if(QD3D12_GlossDrawEligible(tex0)) {
+		const bool originalMips=tex0->texture->GetDesc().MipLevels>1;
+		const bool companion=tex0->p02GlossMip.texture && tex0->p02GlossMip.srv!=UINT_MAX;
+		if(originalMips || companion) {
+			if(!originalMips) key.tex0SrvIndex=key.textureSrvIndex[0]=tex0->p02GlossMip.srv;
+			key.textureAnisotropy=g_gl.textureAnisotropy;
+			key.textureLODMode=0; // remove negative footprint bias only here
+			if(semantic==13) ++g_gl.p02GlossBasePrepared; else ++g_gl.p02GlossEnvPrepared;
+			if(QD3D12_IsFinalCaptureRequested())
+				Com_Printf("P02B7J_GLOSS_DRAW role=%u id=%u originalMips=%u companion=%u af=%u lod=%u\n",semantic,(unsigned)tex0->glId,(unsigned)originalMips,(unsigned)companion,key.textureAnisotropy,key.textureLODMode);
+		} else ++g_gl.p02GlossFallback;
+	}
 	const bool coverage=tex0 && tex0->p02HasAlpha==1 && g_gl.alphaTest && (g_gl.alphaFunc==GL_GEQUAL||g_gl.alphaFunc==GL_GREATER);
 	const P02LinearVariant* linear=tex0?&tex0->p02Linear[coverage?1:0]:nullptr;
 	const bool common=!key.useARBPrograms && key.depthTest && (key.colorWriteMask&7)==7 && useTex0 && tex0 && tex0->gpuValid && linear && linear->texture && linear->srv!=UINT_MAX;
@@ -5350,6 +5384,7 @@ void QD3D12_BeginFrame()
 	g_gl.p02BaseDraws=g_gl.p02UnknownDraws=g_gl.p02ARBDraws=0;
 	g_gl.p02TerrainBaseDraws=g_gl.p02TerrainOverlayDraws=g_gl.p02TerrainRejected=0;
 	g_gl.p02CutoutDraws=0;
+	g_gl.p02GlossBasePrepared=g_gl.p02GlossEnvPrepared=g_gl.p02GlossFallback=0;
 	g_gl.p02FogDraws=g_gl.p02AtmosDraws=g_gl.p02AtmosFallbackDraws=0;
 
 	g_gl.frameOpen = true;
@@ -5553,6 +5588,11 @@ void QD3D12_Present()
 				QD3D12_P01Sample("aa_bench_native_dxr", g_gl.aaBenchmarkNativeDxrFrame ? 1.0 : 0.0);
 				QD3D12_P01Sample("aa_bench_actual_mode", double(g_gl.aaBenchmarkActualMode));
 			}
+			QD3D12_P01Sample("p02b7j_mode",double(g_gl.p02b7jMode));
+			QD3D12_P01Sample("p02b7j_base_prepared",double(g_gl.p02GlossBasePrepared));
+			QD3D12_P01Sample("p02b7j_env_prepared",double(g_gl.p02GlossEnvPrepared));
+			QD3D12_P01Sample("p02b7j_fallback",double(g_gl.p02GlossFallback));
+			QD3D12_P01Sample("p02b7j_live_bytes",double(g_gl.p02GlossBytes));
 			QD3D12_P01Sample("p02b7_lod_mode",double(g_gl.textureLODMode));
 			QD3D12_P01Sample("p02b7b_cutout_mode",double(g_gl.p02b7CutoutMode));
 			QD3D12_P01Sample("p02b_lightmap_mode", double(g_p02BLightmapAuditMode));
@@ -6022,6 +6062,9 @@ static void QD3D12_RetireP02Linear(TextureResource& tex){
   if(v.texture)QD3D12_RetireTexture(v.texture,v.srv);
   g_gl.p02LinearBytes-=v.bytes;v=P02LinearVariant{};
  }
+ auto& gloss=tex.p02GlossMip;
+ if(gloss.texture)QD3D12_RetireTexture(gloss.texture,gloss.srv);
+ g_gl.p02GlossBytes-=gloss.bytes;gloss=P02LinearVariant{};
  tex.p02HasAlpha=-1;
 }
 // Allocate a separate immutable SRGB companion for an eligible real color
@@ -6080,6 +6123,55 @@ static bool QD3D12_EnsureP02Linear(TextureResource& tex){
  if(coverage)++g_gl.p02CutoutCreated;
  if(g_gl.textureAudit)Com_Printf("P02B6_LINEAR_TEXTURE id=%u status=ready size=%dx%d mips=%u bytes=%llu srv=%u baseHash=%llx transfer=srgb_assumed coverage=%u legacyAlphaUnchanged=1\n",tex.glId,tex.width,tex.height,count,(unsigned long long)info.SizeInBytes,slot,(unsigned long long)variant.hashes[0],(unsigned)coverage);
  return true;
+}
+// The stored alpha is a gloss coefficient for the following destination-alpha
+// blend. Use unmodified level zero, straight RGBA code-space mip filtering
+// and the existing immutable upload / descriptor retirement infrastructure.
+static bool QD3D12_EnsureGlossMip(TextureResource& tex)
+{
+	auto& v=tex.p02GlossMip;
+	if(v.texture)return true;
+	if(v.attempted)return false;
+	v.attempted=true;
+	if(!DW_GlossMip::valid(unsigned(tex.width),unsigned(tex.height),tex.sysmem.size()) ||
+	   (tex.width==1 && tex.height==1))return false;
+	TextureResource tmp{};
+	tmp.width=tex.width;tmp.height=tex.height;tmp.format=GL_RGBA;
+	tmp.sysmem=tex.sysmem;
+	unsigned w=tex.width,h=tex.height;
+	while(w>1||h>1){
+		std::vector<uint8_t> next;
+		const auto& prev=tmp.mipData.empty()?tmp.sysmem:tmp.mipData.back();
+		if(!DW_GlossMip::next(prev,w,h,next))return false;
+		tmp.mipData.push_back(std::move(next));
+		w=(std::max)(1u,w/2);h=(std::max)(1u,h/2);
+	}
+	const UINT count=UINT(tmp.mipData.size()+1);
+	D3D12_RESOURCE_DESC rd=tex.texture->GetDesc();
+	rd.MipLevels=UINT16(count);
+	const auto info=g_gl.device->GetResourceAllocationInfo(0,1,&rd);
+	constexpr UINT64 cap=32ull*1024*1024;
+	if(info.SizeInBytes>cap || g_gl.p02GlossBytes>cap-info.SizeInBytes ||
+	   (g_freeTextureSrvIndices.size()+(g_gl.nextSrvIndex<QD3D12_MaxTextures?QD3D12_MaxTextures-g_gl.nextSrvIndex:0))<128)return false;
+	if(g_gl.profileAdapter){
+		DXGI_QUERY_VIDEO_MEMORY_INFO vi{};
+		if(SUCCEEDED(g_gl.profileAdapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&vi)) &&
+		   (vi.CurrentUsage>=vi.Budget || vi.Budget-vi.CurrentUsage<info.SizeInBytes+128ull*1024*1024))return false;
+	}
+	D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;
+	if(FAILED(g_gl.device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&rd,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&tmp.texture))))return false;
+	QD3D12_UploadCompleteMipChain(tmp,count);
+	UINT slot=UINT_MAX;
+	if(!g_freeTextureSrvIndices.empty()){slot=g_freeTextureSrvIndices.back();g_freeTextureSrvIndices.pop_back();}
+	else if(g_gl.nextSrvIndex<QD3D12_MaxTextures)slot=g_gl.nextSrvIndex++;
+	if(slot==UINT_MAX){QD3D12_RetireTexture(tmp.texture,UINT_MAX);return false;}
+	D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+	srv.Format=rd.Format;srv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
+	srv.Shader4ComponentMapping=tex.srvComponentMapping;srv.Texture2D.MipLevels=count;
+	g_gl.device->CreateShaderResourceView(tmp.texture.Get(),&srv,QD3D12_SrvCpu(slot));
+	v.texture=std::move(tmp.texture);v.srv=slot;v.bytes=info.SizeInBytes;g_gl.p02GlossBytes+=v.bytes;
+	if(QD3D12_P01Enabled())Com_Printf("P02B7J_GLOSS_MIP id=%u size=%dx%d levels=%u bytes=%llu level0=%llx\n",tex.glId,tex.width,tex.height,count,(unsigned long long)v.bytes,(unsigned long long)DW_P02Hash(tex.sysmem.data(),tex.sysmem.size()));
+	return true;
 }
 static void UploadTexture(TextureResource& tex)
 {
@@ -6760,7 +6852,9 @@ static void FlushImmediate(GLenum mode, const GLVertex* src, size_t n)
 	TextureResource* tex0 = boundTextures[0];
 	TextureResource* tex1 = boundTextures[1];
 
-	if(g_gl.p02BaseSemantic && g_gl.p02BaseSemantic!=7 && g_gl.p02BaseSemantic!=10 && g_gl.framePhase==QD3D12_FRAME_LOW_RES && tex0!=&g_gl.whiteTexture && !arbProgramsActive)
+	if(QD3D12_GlossDrawEligible(tex0) && tex0!=&g_gl.whiteTexture && tex0->texture->GetDesc().MipLevels==1)
+		QD3D12_EnsureGlossMip(*tex0);
+	if(g_gl.p02BaseSemantic && g_gl.p02BaseSemantic<13 && g_gl.p02BaseSemantic!=7 && g_gl.p02BaseSemantic!=10 && g_gl.framePhase==QD3D12_FRAME_LOW_RES && tex0!=&g_gl.whiteTexture && !arbProgramsActive)
 		QD3D12_EnsureP02Linear(*tex0);
 	BatchKey key = BuildCurrentBatchKey(mode, tex0, tex1, boundTextures);
 	// One record per resource/base upload and first observed unit. Upper mask
@@ -11345,7 +11439,8 @@ void APIENTRY glTextureLODModeui(GLuint mode)
 	// Modes 3/4 retain the accepted opaque -0.25 LOD. Only the cutout
 	// experiment differs. Internal LOD indices remain strictly 0..2.
 	g_gl.p02b7CutoutMode=mode==3?1u:mode==4?2u:0u;
-	g_gl.textureLODMode=(mode==3||mode==4)?1u:mode<=2?mode:0u;
+	g_gl.p02b7jMode=(mode>=5&&mode<=7)?mode:0u;
+	g_gl.textureLODMode=(mode>=3&&mode<=7)?1u:mode<=2?mode:0u;
 }
 
 void APIENTRY glGeometryFlagf(GLfloat flag)
@@ -11358,7 +11453,7 @@ void APIENTRY glMotionObjectIdui(GLuint objectId)
 	g_gl.currentMotionObjectId = objectId;
 }
 
-void APIENTRY glP02BaseSemanticui(GLuint semantic) {g_gl.p02BaseSemantic=(semantic<=4||semantic==7||semantic==8||semantic==10)?semantic:0;}
+void APIENTRY glP02BaseSemanticui(GLuint semantic) {g_gl.p02BaseSemantic=(semantic<=4||semantic==7||semantic==8||semantic==10||semantic==13||semantic==14)?semantic:0;}
 void APIENTRY glP02IndependentAlbedoui(GLuint mode) {g_gl.p02IndependentAlbedo=mode<=3?mode:0;}
 
 void APIENTRY glSurfaceRoughnessf(GLfloat roughness)
