@@ -2259,12 +2259,17 @@ float MorphPrimitive(float x)
     float a=max(x,0.0),b=max(x-1.0,0.0);
     return 0.5*(a*a-b*b);
 }
+void MorphSlopeConstraint(float delta,float distance,inout float low,inout float high)
+{
+    low=max(low,(delta-1.0)/distance);
+    high=min(high,(delta+1.0)/distance);
+}
 bool MorphFit(int2 p,int2 normal,int2 size,float3 c,float3 other,float contrast,
               out float weight,out float width)
 {
     weight=0.0; width=100.0;
     int2 tangent=int2(normal.y,normal.x);
-    int bounds[5];
+    int b0=0,b1=0,b2=0,b3=0,b4=0;
     int minBound=99,maxBound=-99;
     // Center row first: reject thin lines and multiple crossings early.
     [loop] for(int row=0;row<5;++row)
@@ -2283,25 +2288,34 @@ bool MorphFit(int2 p,int2 normal,int2 size,float3 c,float3 other,float contrast,
             if(side&&first==99) first=k-1;
             prev=side;
         }
-        bounds[j+2]=first;
+        if(j==-2) b0=first;
+        else if(j==-1) b1=first;
+        else if(j==0) b2=first;
+        else if(j==1) b3=first;
+        else b4=first;
         minBound=min(minBound,first); maxBound=max(maxBound,first);
         if(row==0 && first!=0) return false;
     }
     if(minBound==maxBound) return false;
     float low=-1.0,high=1.0;
-    [loop] for(int a=0;a<5;++a)
-        [loop] for(int b=a+1;b<5;++b)
-        {
-            float dd=float(bounds[b]-bounds[a]),dist=float(b-a);
-            low=max(low,(dd-1.0)/dist); high=min(high,(dd+1.0)/dist);
-        }
+    // Exactly the same ten pair constraints, without FXC's dependent array-index loops.
+    MorphSlopeConstraint(float(b1-b0),1.0,low,high);
+    MorphSlopeConstraint(float(b2-b0),2.0,low,high);
+    MorphSlopeConstraint(float(b3-b0),3.0,low,high);
+    MorphSlopeConstraint(float(b4-b0),4.0,low,high);
+    MorphSlopeConstraint(float(b2-b1),1.0,low,high);
+    MorphSlopeConstraint(float(b3-b1),2.0,low,high);
+    MorphSlopeConstraint(float(b4-b1),3.0,low,high);
+    MorphSlopeConstraint(float(b3-b2),1.0,low,high);
+    MorphSlopeConstraint(float(b4-b2),2.0,low,high);
+    MorphSlopeConstraint(float(b4-b3),1.0,low,high);
     if(low>high+1e-6) return false;
     float slope=0.5*(low+high),lo=-100.0,hi=100.0;
-    [loop] for(int j=-2;j<=2;++j)
-    {
-        float q=float(bounds[j+2])-slope*float(j);
-        lo=max(lo,q); hi=min(hi,q+1.0);
-    }
+    { float q=float(b0)-slope*-2.0; lo=max(lo,q); hi=min(hi,q+1.0); }
+    { float q=float(b1)-slope*-1.0; lo=max(lo,q); hi=min(hi,q+1.0); }
+    { float q=float(b2)-slope*0.0; lo=max(lo,q); hi=min(hi,q+1.0); }
+    { float q=float(b3)-slope*1.0; lo=max(lo,q); hi=min(hi,q+1.0); }
+    { float q=float(b4)-slope*2.0; lo=max(lo,q); hi=min(hi,q+1.0); }
     if(lo>hi+1e-6) return false;
     float intercept=0.5*(lo+hi),k=abs(slope);
     float a0=0.5-intercept-0.5*k,a1=0.5-intercept+0.5*k;
@@ -2314,30 +2328,30 @@ float4 MorphologicalAA(VSOut i,bool mask)
     uint w,h;gTex0.GetDimensions(w,h);
     int2 size=int2(w,h),p=clamp(int2(i.pos.xy),int2(0,0),size-1);
     float4 c=gTex0.Load(int3(p,0));
-    int2 dirs[4]={int2(1,0),int2(-1,0),int2(0,1),int2(0,-1)};
-    float contrasts[4]; float3 neighbors[4]; float maxContrast=0.0;
-    [unroll] for(int n=0;n<4;++n)
-    {
-        neighbors[n]=gTex0.Load(int3(clamp(p+dirs[n],int2(0,0),size-1),0)).rgb;
-        contrasts[n]=MorphContrast(c.rgb,neighbors[n]);
-        maxContrast=max(maxContrast,contrasts[n]);
-    }
+    float3 right=gTex0.Load(int3(clamp(p+int2(1,0),int2(0,0),size-1),0)).rgb;
+    float3 left=gTex0.Load(int3(clamp(p+int2(-1,0),int2(0,0),size-1),0)).rgb;
+    float3 down=gTex0.Load(int3(clamp(p+int2(0,1),int2(0,0),size-1),0)).rgb;
+    float3 up=gTex0.Load(int3(clamp(p+int2(0,-1),int2(0,0),size-1),0)).rgb;
+    float4 contrasts=float4(MorphContrast(c.rgb,right),MorphContrast(c.rgb,left),MorphContrast(c.rgb,down),MorphContrast(c.rgb,up));
+    float maxContrast=max(max(contrasts.x,contrasts.y),max(contrasts.z,contrasts.w));
     // Even the largest possible luma range is < the accepted 0.025 threshold.
     [branch] if(maxContrast<0.012) return mask?float4(0,0,0,1):c;
     float bestWidth=100.0,bestContrast=0.0,bestWeight=0.0;
     float3 bestColor=c.rgb; bool found=false;
-    [loop] for(int n=0;n<4;++n)
+    [loop] for(int direction=0;direction<4;++direction)
     {
-        float contrast=contrasts[n];
+        int2 normal=direction==0?int2(1,0):direction==1?int2(-1,0):direction==2?int2(0,1):int2(0,-1);
+        float3 neighbor=direction==0?right:direction==1?left:direction==2?down:up;
+        float contrast=direction==0?contrasts.x:direction==1?contrasts.y:direction==2?contrasts.z:contrasts.w;
         [branch] if(contrast>=0.04)
         {
             float weight,width;
-            if(MorphFit(p,dirs[n],size,c.rgb,neighbors[n],contrast,weight,width))
+            if(MorphFit(p,normal,size,c.rgb,neighbor,contrast,weight,width))
             {
                 if(!found||width<bestWidth||(width==bestWidth&&contrast>bestContrast))
                 {
                     bestWidth=width;bestContrast=contrast;bestWeight=weight;
-                    bestColor=lerp(c.rgb,neighbors[n],weight);found=true;
+                    bestColor=lerp(c.rgb,neighbor,weight);found=true;
                 }
             }
         }
