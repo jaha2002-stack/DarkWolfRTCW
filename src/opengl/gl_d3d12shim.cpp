@@ -2284,13 +2284,23 @@ float4 GeometrySpanAA(VSOut i,bool mask)
     float2 px=1.0/float2(size),uv=i.uv;
     float4 c=gTex0.Load(int3(p,0));
     int2 offsets[4]={int2(-1,0),int2(1,0),int2(0,-1),int2(0,1)};
+    float contrasts[4];
+    float maxContrast=0.0;
+    [unroll] for(int k=0;k<4;++k) {
+        int2 q=AAClamp(p+offsets[k],size);
+        contrasts[k]=AAContrast(c.rgb,gTex0.Load(int3(q,0)).rgb);
+        maxContrast=max(maxContrast,contrasts[k]);
+    }
+    // A pair of such neighbors cannot reach the accepted 0.025 luma range.
+    [branch] if(maxContrast<0.012) return mask?float4(0,0,0,1):c;
     float best=0.0; int2 normal=int2(0,0); bool weapon=false;
     [unroll] for(int k=0;k<4;++k)
     {
         int2 q=AAClamp(p+offsets[k],size);
-        float contrast=AAContrast(c.rgb,gTex0.Load(int3(q,0)).rgb);
-        if(contrast>=0.0125 && AAGeometryEdge(p,q,size,false))
+        float contrast=contrasts[k];
+        [branch] if(contrast>=0.0125)
         {
+            if(!AAGeometryEdge(p,q,size,false)) continue;
             bool vm=AAWeapon(p,size)!=AAWeapon(q,size);
             // Prioritize the actual view-model silhouette over a competing
             // textured edge at the same pixel.
