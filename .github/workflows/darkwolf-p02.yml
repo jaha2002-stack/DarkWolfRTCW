@@ -1,8 +1,8 @@
-name: DarkWolf DEF-005 BLAS Clean Production
+name: DarkWolf P02B.7I.2 Advanced Morphological AA
 
 on:
   push:
-    branches: [production/def005-blas-clean-production]
+    branches: [research/p02b-7i2-morphological-aa]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -24,6 +24,11 @@ jobs:
       - name: Verify canonical Lab sources
         shell: pwsh
         run: ./scripts/verify-dxr-cleanvisual-rt-effects-lab.ps1
+      - name: Preflight analytic morphological AA quality gate
+        shell: pwsh
+        run: |
+          node scripts/test-p02b7i2-aa.js
+          if ($LASTEXITCODE -ne 0) { throw 'AA quality gate failed' }
       - name: Fetch and verify DXC 1.8.2505.1
         shell: pwsh
         run: |
@@ -74,6 +79,14 @@ jobs:
             & $fxc.FullName /nologo /T ps_5_0 /E $entry /Fo (Join-Path $env:RUNNER_TEMP "$entry.cso") $postFile
             if ($LASTEXITCODE -ne 0) { throw "Post shader compile failed: $entry" }
           }
+          $morph = [regex]::Match($src, '(?s)kDWMorphAAHLSL\s*=\s*R"MAAHLSL\((.*?)\)MAAHLSL"')
+          if (!$morph.Success) { throw 'Morphological HLSL extraction failed' }
+          $morphFile = Join-Path $env:RUNNER_TEMP 'p02b7i2-aa.hlsl'
+          [IO.File]::WriteAllText($morphFile, $post.Groups[1].Value + $morph.Groups[1].Value)
+          foreach ($entry in @('PSMorphAA','PSMorphAAMask')) {
+            & $fxc.FullName /nologo /T ps_5_0 /E $entry /Fo (Join-Path $env:RUNNER_TEMP "$entry.cso") $morphFile
+            if ($LASTEXITCODE -ne 0) { throw "Morphological AA compile failed: $entry" }
+          }
       - name: Unit test color role and sRGB transfer contract
         shell: cmd
         run: scripts\test-p02b-color-contract.cmd
@@ -92,7 +105,10 @@ jobs:
           foreach ($line in @('set r_dwP02CoplanarFix 1','set r_dwP02IndependentAlbedo 3','set r_dxrNativeEdgeAA 1','set com_maxfps 75','set r_swapInterval 1')) {
             if ($line -notin $profile) { throw "Accepted setting missing: $line" }
           }
-          if ($profile -match '^bind F[1-4] |g_dwPlayerCapsule|g_dwCollisionAudit') { throw 'Diagnostic mode switch remains' }
+          if ($profile -match 'g_dwPlayerCapsule|g_dwCollisionAudit') { throw 'Collision diagnostic mode remains' }
+          $aaKeys = @('bind F1 "set r_dxrNativeEdgeAA 1; echo P02B7I2_REFERENCE"','bind F2 "set r_dxrNativeEdgeAA 3; echo P02B7I2_MORPH_AA"','bind F3 "set r_dxrNativeEdgeAA 4; echo P02B7I2_MORPH_MASK"','bind F4 "set r_dxrNativeEdgeAA 0; echo P02B7I2_AA_OFF"')
+          foreach ($line in $aaKeys) { if ($line -notin $profile) { throw "Missing exact AA binding: $line" } }
+          if (@($profile -match '^bind F[1-4] ').Count -ne 4 -or @($profile -match '^bind F5 ').Count) { throw 'Unexpected AA or save binding' }
           # DXR HLSL intentionally changes in 7G.2; candidate hash and both DXC targets are verified above.
           $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           foreach ($needle in @('packedFlags &= 255u;','fixedFog?2.0:1.0','centerSample.a==2.0','sdr=saturate(sdr*atmosphere.a+atmosphere.rgb);')) {
@@ -197,7 +213,7 @@ jobs:
           $changed = @(git diff --name-only 733046921b5a1e20a7522bf3cabc0b24518964e6 HEAD -- src)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted 8B source' }
           foreach ($file in $changed) {
-            if ($file -notin @('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h')) { throw "Unrelated engine change: $file" }
+            if ($file -notin @('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','src/opengl/gl_d3d12shim.cpp')) { throw "Unrelated engine change: $file" }
           }
       - name: Verify finalized material-stage classification
         shell: pwsh
@@ -215,7 +231,7 @@ jobs:
         run: |
           $changed = @(git diff --name-only 5350d29f73aa0115624f2b9af7357ad63b00e437 HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted source' }
-          $allowed = @('.github/workflows/darkwolf-p02.yml','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','docs/p02/DEF005_BLAS.md')
+          $allowed = @('.github/workflows/darkwolf-p02.yml','src/opengl/gl_d3d12shim.cpp','scripts/test-p02b7i2-aa.js','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','docs/p02/DEF005_BLAS.md')
           foreach ($file in $changed) { if ($file -notin $allowed) { throw "Unexpected DEF005 change: $file" } }
           $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           $old = (git show '5350d29f73aa0115624f2b9af7357ad63b00e437:src/opengl/gl_d3d12raylight.cpp') -join [char]10
@@ -229,26 +245,41 @@ jobs:
             if (!$a.Success -or !$b.Success -or $a.Value -cne $b.Value) { throw 'Accepted TLAS or dynamic geometry policy changed' }
           }
           Write-Host 'DEF005 scope, source fences, dynamic geometry and TLAS invariance PASS'
-      - name: Verify exact owner-accepted DEF005 runtime and native Pooled default
+      - name: Verify P02B7I2 scope, post ABI and AA initialization
         shell: pwsh
         run: |
-          $changed = @(git diff --name-only 430d00f73874b73ec307148b7b08ee10a330e4eb HEAD)
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare owner-accepted DEF005 source' }
+          $base='575c11ccd593302101d85cd018afbbb8c622ead8'
+          $changed = @(git diff --name-only $base HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare protected source' }
           foreach ($file in $changed) {
-            if ($file -notin @('.github/workflows/darkwolf-p02.yml','docs/p02/STABILITY_RU.md')) { throw "Unexpected production change: $file" }
+            if ($file -notin @('.github/workflows/darkwolf-p02.yml','src/opengl/gl_d3d12shim.cpp','scripts/test-p02b7i2-aa.js','test-cfgs/p02-stability.cfg','scripts/run-p02-windows.ps1','docs/p02/STABILITY_RU.md')) { throw "Unexpected P02B7I2 change: $file" }
           }
-          $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
+          $shim=Get-Content src/opengl/gl_d3d12shim.cpp -Raw
+          $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           if (!$ray.Contains('if (!QD3D12_P01Enabled()) return true;')) { throw 'Native Pooled default missing' }
-          Write-Host 'Owner accepted Run 48969875859 in Pooled mode; runtime sources and settings unchanged.'
+          foreach ($needle in @('postEdgeAAPSO[4]','postPsEdgeAABlob[4]','postPsEdgeAABlob[2]=CompileShaderSourceVariant(morphSource.c_str(),"PSMorphAA","ps_5_0");','postPsEdgeAABlob[3]=CompileShaderSourceVariant(morphSource.c_str(),"PSMorphAAMask","ps_5_0");','for (UINT i = 0; i < 4; ++i) {','aa && aa <= 4 && g_gl.postEdgeAAPSO[aa-1]','mode <= 4u','P02B7I2_READY','p02b7i2_aa_actual','minBound==maxBound','MorphPrimitive(a1)-MorphPrimitive(a0)','lerp(accepted.rgb,bestColor,0.75)','if(!found) return accepted;')) {
+            if (!$shim.Contains($needle)) { throw "Missing P02B7I2 contract: $needle" }
+          }
+          if ($shim.Contains('postGeometryAARootSig')) { throw 'Rejected 7I ABI inherited' }
+          $old=(git show ($base+':src/opengl/gl_d3d12shim.cpp')) -join [char]10
+          if ($LASTEXITCODE -ne 0) { throw 'Protected shim unavailable' }
+          foreach ($pattern in @('(?s)static const char\* kQD3D12PostHLSL\s*=\s*R"HLSL\(.*?\)HLSL";','(?s)static void QD3D12_CreatePostRootSignature\(\)\s*\{.*?(?=static void QD3D12_CreateRootSignature)','(?s)static void QD3D12_ResolveSceneToOutputAndEnterNativePhase\(QD3D12Window& w\)\s*\{.*?(?=static bool QD3D12_SaveP02CaptureImage)')) {
+            $a=[regex]::Match(($old -replace '\r\n',[string][char]10),$pattern)
+            $b=[regex]::Match(($shim -replace '\r\n',[string][char]10),$pattern)
+            if (!$a.Success -or !$b.Success -or $a.Value.TrimEnd() -cne $b.Value.TrimEnd()) { throw 'Accepted shader, post ABI or late pass order changed' }
+          }
+          $runner=Get-Content scripts/run-p02-windows.ps1 -Raw
+          if (!$runner.Contains('Remove-Item Env:DARKWOLF_DEF005_LEGACY')) { throw 'Diagnostic launcher must retain Pooled BLAS' }
+          Write-Host 'P02B7I2 protected source, old AA, post ABI, initialization and Pooled allocation PASS'
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload DEF005 BLAS Clean Production package
+      - name: Upload P02B7I2 Morphological AA test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-DEF005-BLAS-Clean-Production-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-7I2-Morphological-AA-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
