@@ -28,6 +28,10 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "server.h"
+#include <vector>
+#include <cmath>
+#include <algorithm>
+#include <utility>
 
 
 /*
@@ -290,6 +294,54 @@ static void SV_AddEntToSnapshot( svEntity_t *svEnt, sharedEntity_t *gEnt, snapsh
 SV_AddEntitiesVisibleFromPoint
 ===============
 */
+// P02B.7J.2: a light is an influence volume, not a visible point model.
+// Cache the clusters/areas touched by its bounded influence box; retain
+// ordinary area connectivity and all original entity visibility decisions.
+// Local SP opt-in only, no protocol, collision, or save format changes.
+struct DWLightInfluenceCache {
+    int serverId=-1;
+    float origin[3]={};
+    float radius=0.0f;
+    bool complete=false;
+    std::vector<std::pair<int,int>> leaves; // area, cluster
+};
+static DWLightInfluenceCache dwLightInfluence[MAX_GENTITIES];
+static bool SV_DWLightInfluenceVisible(const sharedEntity_t* ent,int clientArea,
+                                      const byte* pvs,float radiusScale,unsigned& incomplete)
+{
+    if(!ent || !pvs || ent->s.eType!=ET_LIGHT || ent->s.pos.trType!=TR_STATIONARY ||
+       ent->s.number<0 || ent->s.number>=MAX_GENTITIES)return false;
+    const float radius=ent->s.light.lightRadius*radiusScale;
+    if(!std::isfinite(radius)||radius<=0.0f||radius>4096.0f)return false;
+    const float* p=ent->r.currentOrigin;
+    for(int k=0;k<3;++k)if(!std::isfinite(p[k]))return false;
+    auto& cache=dwLightInfluence[ent->s.number];
+    if(cache.serverId!=sv.serverId || cache.radius!=radius ||
+       cache.origin[0]!=p[0] || cache.origin[1]!=p[1] || cache.origin[2]!=p[2]) {
+        cache.serverId=sv.serverId;cache.radius=radius;cache.complete=false;cache.leaves.clear();
+        vec3_t mins,maxs;
+        for(int k=0;k<3;++k){cache.origin[k]=p[k];mins[k]=p[k]-radius;maxs[k]=p[k]+radius;}
+        // A saturated leaf buffer is not proof of coverage. Fall back to
+        // original visibility rather than potentially accepting a partial set.
+        int leaves[4096],lastLeaf=0;
+        const int n=CM_BoxLeafnums(mins,maxs,leaves,4096,&lastLeaf);
+        if(n>=0 && n<4096){
+            for(int i=0;i<n;++i){
+                const int cluster=CM_LeafCluster(leaves[i]),area=CM_LeafArea(leaves[i]);
+                if(cluster>=0 && area>=0)cache.leaves.emplace_back(area,cluster);
+            }
+            std::sort(cache.leaves.begin(),cache.leaves.end());
+            cache.leaves.erase(std::unique(cache.leaves.begin(),cache.leaves.end()),cache.leaves.end());
+            cache.complete=true;
+        }
+    }
+    if(!cache.complete){++incomplete;return false;}
+    for(const auto& leaf:cache.leaves)
+        if((pvs[leaf.second>>3]&(1<<(leaf.second&7))) && CM_AreasConnected(clientArea,leaf.first))
+            return true;
+    return false;
+}
+
 static void SV_AddEntitiesVisibleFromPoint( vec3_t origin, clientSnapshot_t *frame,
 //									snapshotEntityNumbers_t *eNums, qboolean portal, clientSnapshot_t *oldframe, qboolean localClient ) {
 //									snapshotEntityNumbers_t *eNums, qboolean portal ) {
@@ -323,6 +375,13 @@ static void SV_AddEntitiesVisibleFromPoint( vec3_t origin, clientSnapshot_t *fra
 	c_fullsend = 0;
 
 	playerEnt = SV_GentityNum( frame->ps.clientNum );
+	const bool dwLightMode=localClient && !portal && clientcluster>=0 &&
+		sv_gametype->integer==GT_SINGLE_PLAYER &&
+		!(playerEnt->s.eFlags&EF_VIEWING_CAMERA) &&
+		Cvar_VariableIntegerValue("dw_p02LightInfluence")==1;
+	const float dwRadiusScale=dwLightMode?Cvar_VariableValue("r_dxrDynamicLightRadiusScale"):1.0f;
+	int dwExtra[MAX_GENTITIES],dwExtraCount=0;
+	unsigned dwIncomplete=0;
 
 	for ( e = 0 ; e < sv.num_entities ; e++ ) {
 		ent = SV_GentityNum( e );
@@ -498,6 +557,14 @@ static void SV_AddEntitiesVisibleFromPoint( vec3_t origin, clientSnapshot_t *fra
 		continue;
 
 notVisible:
+		// Test supplemental stationary lights only after original filtering;
+		// do not let a light cross a closed area portal.
+		if(dwLightMode && ent->s.eType==ET_LIGHT &&
+			(CM_AreasConnected(clientarea,svEnt->areanum) ||
+			 CM_AreasConnected(clientarea,svEnt->areanum2)) &&
+			dwExtraCount<MAX_GENTITIES &&
+			SV_DWLightInfluenceVisible(ent,clientarea,clientpvs,dwRadiusScale,dwIncomplete))
+			dwExtra[dwExtraCount++]=e;
 
 		// Ridah, if this entity has changed events, then send it regardless of whether we can see it or not
 		// DHM - Nerve :: not in multiplayer please
@@ -514,6 +581,25 @@ notVisible:
 			}
 		}
 
+	}
+	// Do not displace any original snapshot entity. The client snapshot
+	// limit is 256 (cg_public.h); reserve 16 slots and cap extras at 16.
+	// The existing renderer light budget remains unchanged.
+	if(dwLightMode){
+		int added=0;
+		for(int j=0;j<dwExtraCount && added<16 && eNums->numSnapshotEntities<240;++j){
+			sharedEntity_t* light=SV_GentityNum(dwExtra[j]);
+			svEntity_t* state=SV_SvEntityForGentity(light);
+			if(state->snapshotCounter==sv.snapshotCounter)continue;
+			SV_AddEntToSnapshot(state,light,eNums);
+			++added;
+		}
+		static int lastTime=-1000,lastServer=-1;
+		if(lastServer!=sv.serverId || svs.time-lastTime>=1000){
+			lastServer=sv.serverId;lastTime=svs.time;
+			Com_Printf("P02B7J2_LIGHT_PVS candidates=%d added=%d incomplete=%u snapshot=%d\n",
+				dwExtraCount,added,dwIncomplete,eNums->numSnapshotEntities);
+		}
 	}
 }
 
