@@ -110,7 +110,7 @@ static constexpr Setting accepted[] = {
     {"r_dxrTextureAnisotropy", "16"},
     {"r_dxrRestoreRequestedMips", "1"},
     {"r_dxrTextureUVMode", "3"},
-    {"r_dxrTextureLODMode", "1"},
+    {"r_dxrTextureLODMode", "9"},
     {"r_dxrIndependentLighting", "3"},
     {"r_dxrCutoutMips", "1"},
     {"r_dxrNativeEdgeAA", "1"},
