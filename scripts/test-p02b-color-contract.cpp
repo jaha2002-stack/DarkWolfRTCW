@@ -23,8 +23,22 @@ int main(){
    while(x>1||y>1){ck(next(v,x,y,out),"complete POT chain");x=x>1?x/2:1;y=y>1?y/2:1;
      ck(out.size()==size_t(x)*y*4,"mip dimensions");for(size_t p=0;p<out.size();p+=4)ck(out[p]==17&&out[p+1]==89&&out[p+2]==211&&out[p+3]==123,"constant color and gloss preserved");v=out;}
  }
- for(unsigned mode=0;mode<10;++mode)for(unsigned role=0;role<16;++role)
-   ck(enabled(mode,role)==((role==13&&(mode==5||mode==6))||(role==14&&(mode==5||mode==7))),"role isolation");
+ for(unsigned mode=0;mode<12;++mode)for(unsigned role=0;role<16;++role)
+   ck(enabled(mode,role)==((role==13&&(mode==5||mode==6||(mode>=8&&mode<=10)))||(role==14&&(mode==5||mode==7))),"role isolation");
+ for(unsigned mode=0;mode<16;++mode) {
+   ck(opaqueLegacy(mode)==(mode==8||mode==9),"opaque legacy mode isolation");
+   ck(opaqueLinear(mode)==(mode==8||mode==10),"opaque linear mode isolation");
+ }
+ for(unsigned role=0;role<16;++role) {
+   ck(baseSemantic(role)==role && baseSemantic(role|16u)==role,"HDR semantic unchanged");
+   ck(!opaqueTag(role)&&opaqueTag(role|16u)==(role==1||role==2||role==8),"opaque sampling tag isolation");
+ }
+ std::vector<uint8_t> linearInput={255,0,0,0, 0,255,0,64, 0,0,255,128, 0,0,0,255}, linearOutput, legacyOutput;
+ ck(next(linearInput,2,2,legacyOutput)&&DW_P02LinearMip(linearInput,2,2,linearOutput),"straight independent chains");
+ ck(legacyOutput==std::vector<uint8_t>({64,64,64,112}),"legacy RGBA average");
+ ck(linearOutput==std::vector<uint8_t>({137,137,137,112}),"linear RGB average without premultiplication or alpha threshold");
+ ck(linearInput[0]==255&&linearInput[3]==0,"retain RGB even where opaque texture stored alpha is zero");
+ std::puts("P02B7J1 OPAQUE ALPHA DUAL MIP CONTRACT PASS");
  std::puts("P02B7J GLOSS MIP CONTRACT PASS");
  }
 
