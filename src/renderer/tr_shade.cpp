@@ -1297,6 +1297,39 @@ void SetIteratorFog( void ) {
 /*
 ** RB_IterateStagesGeneric
 */
+// Sampling-only role: authored three-stage destination-alpha gloss,
+// not material/map names. Keep the HDR ownership path unchanged.
+static GLuint RB_P02GlossSamplingRole(int stage)
+{
+    if(stage<0 || stage>1 || !tess.shader || tess.shader->numUnfoggedPasses!=3 ||
+       tess.shader->noMipMaps || tess.shader->isSky || tess.shader->polygonOffset ||
+       tess.shader->sort!=SS_OPAQUE || backEnd.viewParms.isPortal ||
+       (backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SNOOPERVIEW|RDF_SKYBOXPORTAL)) ||
+       r_lightmap->integer) return 0;
+    const shaderStage_t* base=tess.xstages[0];
+    const shaderStage_t* env=tess.xstages[1];
+    const shaderStage_t* lm=tess.xstages[2];
+    if(!base||!env||!lm)return 0;
+    const shaderStage_t* stages[2]={base,env};
+    for(int i=0;i<2;++i) {
+        const shaderStage_t* st=stages[i];
+        const auto& b=st->bundle[0];
+        if(!b.image[0] || b.isLightmap || b.isVideoMap || b.numImageAnimations>1 ||
+           st->bundle[1].image[0] || (st->stateBits&GLS_ATEST_BITS))return 0;
+    }
+    const unsigned blendMask=GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS;
+    if(base->bundle[0].tcGen!=TCGEN_TEXTURE ||
+       !(base->stateBits&GLS_DEPTHMASK_TRUE) || (base->stateBits&blendMask) ||
+       env->bundle[0].tcGen!=TCGEN_ENVIRONMENT_MAPPED ||
+       (env->stateBits&GLS_DEPTHMASK_TRUE) ||
+       (env->stateBits&blendMask)!=(GLS_SRCBLEND_ONE_MINUS_DST_ALPHA|GLS_DSTBLEND_ONE) ||
+       lm->bundle[0].tcGen!=TCGEN_LIGHTMAP ||
+       (lm->stateBits&GLS_DEPTHMASK_TRUE) ||
+       (lm->stateBits&blendMask)!=(GLS_SRCBLEND_DST_COLOR|GLS_DSTBLEND_ONE_MINUS_DST_ALPHA))
+        return 0;
+    return stage==0?13u:14u;
+}
+
 static void RB_IterateStagesGeneric( shaderCommands_t *input ) {
 	int stage;
 
@@ -1390,7 +1423,11 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input ) {
 			//
 			// draw
 			//
-			glP02BaseSemanticui(RB_P02BaseSemantic(pStage,stage));
+			const GLuint baseSemantic=RB_P02BaseSemantic(pStage,stage);
+			const GLuint glossRole=baseSemantic?0u:RB_P02GlossSamplingRole(stage);
+			glP02BaseSemanticui(baseSemantic?baseSemantic:glossRole);
+			if(glossRole && QD3D12_IsFinalCaptureRequested())
+				ri.Printf(PRINT_ALL,"P02B7J_GLOSS_STAGE shader=%s stage=%d role=%u tex=%s\n",tess.shader->name,stage,glossRole,pStage->bundle[0].image[0]->imgName);
 			R_DrawElements( input->numIndexes, input->indexes );
 			glP02BaseSemanticui(0);
 		}
