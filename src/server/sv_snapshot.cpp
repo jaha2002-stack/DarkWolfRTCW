@@ -28,6 +28,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "server.h"
+#include "dw_p02_light_visibility.h"
 #include <vector>
 #include <cmath>
 #include <algorithm>
@@ -312,7 +313,7 @@ static bool SV_DWLightInfluenceVisible(const sharedEntity_t* ent,int clientArea,
     if(!ent || !pvs || ent->s.eType!=ET_LIGHT || ent->s.pos.trType!=TR_STATIONARY ||
        ent->s.number<0 || ent->s.number>=MAX_GENTITIES)return false;
     const float radius=ent->s.light.lightRadius*radiusScale;
-    if(!std::isfinite(radius)||radius<=0.0f||radius>4096.0f)return false;
+    if(!std::isfinite(radius)||!DW_LightVisibility::validRadius(radius))return false;
     const float* p=ent->r.currentOrigin;
     for(int k=0;k<3;++k)if(!std::isfinite(p[k]))return false;
     auto& cache=dwLightInfluence[ent->s.number];
@@ -337,7 +338,7 @@ static bool SV_DWLightInfluenceVisible(const sharedEntity_t* ent,int clientArea,
     }
     if(!cache.complete){++incomplete;return false;}
     for(const auto& leaf:cache.leaves)
-        if((pvs[leaf.second>>3]&(1<<(leaf.second&7))) && CM_AreasConnected(clientArea,leaf.first))
+        if(DW_LightVisibility::clusterVisible(pvs,leaf.second) && CM_AreasConnected(clientArea,leaf.first))
             return true;
     return false;
 }
@@ -587,7 +588,7 @@ notVisible:
 	// The existing renderer light budget remains unchanged.
 	if(dwLightMode){
 		int added=0;
-		for(int j=0;j<dwExtraCount && added<16 && eNums->numSnapshotEntities<240;++j){
+		for(int j=0;j<dwExtraCount && DW_LightVisibility::canAppend(eNums->numSnapshotEntities,added);++j){
 			sharedEntity_t* light=SV_GentityNum(dwExtra[j]);
 			svEntity_t* state=SV_SvEntityForGentity(light);
 			if(state->snapshotCounter==sv.snapshotCounter)continue;
