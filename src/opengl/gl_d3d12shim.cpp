@@ -4160,7 +4160,14 @@ static void QD3D12_RunUpscalerOrBlit(QD3D12Window& w)
 			pso = g_gl.postGeometryAAPSO[aa-3].Get();
 			QD3D12_TransitionResource(cl,w.depthBuffer.Get(),w.depthState,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 			QD3D12_TransitionResource(cl,w.positionBuffers[w.frameIndex].Get(),w.positionBufferState[w.frameIndex],D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-		} else aa = 1; // preserve accepted AA on an unsupported input
+		} else {
+			if (QD3D12_P01Enabled() && g_gl.nativeEdgeAALastSubmitted != 1)
+				Com_Printf("P02B7I_FALLBACK requested=%u pso=%u root=%u depth=%u position=%u depthSrv=%u positionSrv=%u arb=%llu\n",
+					aa, unsigned(g_gl.postGeometryAAPSO[aa-3].Get()!=nullptr), unsigned(g_gl.postGeometryAARootSig.Get()!=nullptr),
+					unsigned(w.depthBuffer.Get()!=nullptr), unsigned(w.positionBuffers[w.frameIndex].Get()!=nullptr),
+					unsigned(w.depthSrvGpu.ptr!=0), unsigned(w.positionSrvGpu[w.frameIndex].ptr!=0), (unsigned long long)g_gl.p02ARBDraws);
+			aa = 1; // preserve accepted AA on an unsupported input
+		}
 	}
 	if (!geometryAA) {
 		if (aa && aa <= 2 && g_gl.postEdgeAAPSO[aa-1]) pso = g_gl.postEdgeAAPSO[aa-1].Get();
@@ -4713,10 +4720,10 @@ static void QD3D12_CompileShaders()
 	g_gl.postPsEdgeAABlob[0] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSEdgeAAConservative", "ps_5_0");
 	g_gl.postPsEdgeAABlob[1] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSEdgeAABalanced", "ps_5_0");
 	const std::string geometrySource=std::string(kQD3D12PostHLSL)+kDWGeometryAAHLSL;
-	if(g_gl.postGeometryAARootSig) {
-		g_gl.postPsGeometryAABlob[0]=CompileShaderSourceVariant(geometrySource.c_str(),"PSGeometryAA","ps_5_0");
-		g_gl.postPsGeometryAABlob[1]=CompileShaderSourceVariant(geometrySource.c_str(),"PSGeometryAAMask","ps_5_0");
-	}
+	// Bytecode compilation precedes root-signature creation in renderer init.
+	// Do not gate compilation on a root signature that does not yet exist.
+	g_gl.postPsGeometryAABlob[0]=CompileShaderSourceVariant(geometrySource.c_str(),"PSGeometryAA","ps_5_0");
+	g_gl.postPsGeometryAABlob[1]=CompileShaderSourceVariant(geometrySource.c_str(),"PSGeometryAAMask","ps_5_0");
 	g_gl.postPsAddBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSAdd", "ps_5_0");
 	g_gl.postPsDepthCopyBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSDepthCopy", "ps_5_0");
 }
@@ -4923,6 +4930,9 @@ static void QD3D12_CreatePSOs()
 		}
 		d.pRootSignature=g_gl.postRootSig.Get();
 	}
+	if(QD3D12_P01Enabled())
+		Com_Printf("P02B7I_PSO root=%u candidate=%u mask=%u\n",unsigned(g_gl.postGeometryAARootSig.Get()!=nullptr),
+			unsigned(g_gl.postGeometryAAPSO[0].Get()!=nullptr),unsigned(g_gl.postGeometryAAPSO[1].Get()!=nullptr));
 	d.PS = { g_gl.postPsAddBlob->GetBufferPointer(), g_gl.postPsAddBlob->GetBufferSize() };
 	d.BlendState.RenderTarget[0].BlendEnable = TRUE;
 	d.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
