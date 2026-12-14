@@ -511,8 +511,16 @@ t1 = most downstream according to spec
 static GLuint RB_P02TagOpaqueMip(GLuint semantic)
 {
     if((semantic==1u||semantic==2u||semantic==8u) && tess.shader &&
-       !tess.shader->noMipMaps && tess.shader->sort==SS_OPAQUE)
-        return semantic|16u;
+       !tess.shader->noMipMaps && tess.shader->sort==SS_OPAQUE) {
+        // Model provenance, not a specific chair/map or material name.
+        // The extra hint is consumed on CPU only, never packed into G-buffer.
+        const auto* st=tess.xstages[0];
+        const bool prop=backEnd.currentEntity && backEnd.currentEntity->e.hModel &&
+            !(backEnd.currentEntity->e.renderfx&(RF_FIRST_PERSON|RF_DEPTHHACK)) &&
+            st && st->bundle[0].image[0] &&
+            DW_P02PathPrefix(st->bundle[0].image[0]->imgName,"models/");
+        return semantic|16u|(prop?32u:0u);
+    }
     return semantic;
 }
 
