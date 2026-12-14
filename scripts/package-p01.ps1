@@ -92,6 +92,8 @@ try {
         'src/cgame/cg_view.cpp',
         'src/cgame/cg_predict.cpp',
         'src/server/sv_game.cpp',
+        'src/server/sv_snapshot.cpp',
+        'src/server/dw_p02_light_visibility.h',
         'src/qcommon/cm_trace.cpp',
         'src/qcommon/common.cpp',
         'src/qcommon/dw_p02_native_profile.h',
