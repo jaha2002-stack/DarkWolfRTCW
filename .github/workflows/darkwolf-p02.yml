@@ -1,4 +1,4 @@
-name: DarkWolf P02B.7I Geometry and Weapon AA
+name: DarkWolf P02B.7I.1 Geometry AA Initialization Fix
 
 on:
   push:
@@ -252,9 +252,11 @@ jobs:
           $shim=Get-Content src/opengl/gl_d3d12shim.cpp -Raw
           $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           if (!$ray.Contains('if (!QD3D12_P01Enabled()) return true;')) { throw 'Native Pooled default missing' }
-          foreach ($needle in @('gAAPosition.Load','gAADepth.Load','& 64u','SpanEdgeAA(i,false)','maxContrast<0.012','if(!end0 && !end1)','postGeometryAARootSig','SetGraphicsRootDescriptorTable(1, aaDepth)','SetGraphicsRootDescriptorTable(2, aaPosition)','geometryAA ? w.depthSrvGpu','geometryAA ? w.positionSrvGpu[w.frameIndex]','else aa = 1;','p02b7i_viewmodel_early_draws','p02b7i_viewmodel_late_draws','p02b7i_aa_actual','mode <= 4u')) {
+          foreach ($needle in @('gAAPosition.Load','gAADepth.Load','& 64u','SpanEdgeAA(i,false)','maxContrast<0.012','if(!end0 && !end1)','postGeometryAARootSig','SetGraphicsRootDescriptorTable(1, aaDepth)','SetGraphicsRootDescriptorTable(2, aaPosition)','geometryAA ? w.depthSrvGpu','geometryAA ? w.positionSrvGpu[w.frameIndex]','aa = 1; // preserve accepted AA','P02B7I_PSO','P02B7I_FALLBACK','p02b7i_viewmodel_early_draws','p02b7i_viewmodel_late_draws','p02b7i_aa_actual','mode <= 4u')) {
             if (!$shim.Contains($needle)) { throw "Missing geometry AA contract: $needle" }
           }
+          $compile = [regex]::Match($shim,'(?s)static void QD3D12_CompileShaders\(\)\s*\{.*?(?=static const D3D12_INPUT_ELEMENT_DESC)')
+          if (!$compile.Success -or $compile.Value.Contains('if(g_gl.postGeometryAARootSig)') -or !$compile.Value.Contains('postPsGeometryAABlob[0]=CompileShaderSourceVariant') -or !$compile.Value.Contains('postPsGeometryAABlob[1]=CompileShaderSourceVariant')) { throw 'Geometry AA bytecode must compile before the root signature exists' }
           $old=(git show ($base+':src/opengl/gl_d3d12shim.cpp')) -join [char]10
           if ($LASTEXITCODE -ne 0) { throw 'Protected shim unavailable' }
           foreach ($pattern in @('(?s)static const char\* kQD3D12PostHLSL\s*=\s*R"HLSL\(.*?\)HLSL";','(?s)static void QD3D12_ResolveSceneToOutputAndEnterNativePhase\(QD3D12Window& w\)\s*\{.*?(?=static bool QD3D12_SaveP02CaptureImage)')) {
@@ -274,6 +276,6 @@ jobs:
       - name: Upload P02B7I Geometry Weapon AA test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-7I-Geometry-Weapon-AA-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-7I1-Geometry-Weapon-AA-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
