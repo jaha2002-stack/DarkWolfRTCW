@@ -5,10 +5,34 @@
 #include "../src/cgame/dw_p02_aim_viewport.h"
 #include "../src/opengl/dw_def005_blas_arena.h"
 #include "../src/opengl/dw_p02_gloss_mips.h"
+#include "../src/server/dw_p02_light_visibility.h"
 #include <cstdlib>
 #include <cstdio>
 static void ck(bool x,const char* msg){if(!x){std::fprintf(stderr,"FAIL %s\n",msg);std::exit(1);}}
 int main(){
+ {
+ using namespace DW_GlossMip;
+ for(unsigned mode=0;mode<32;++mode){
+   ck(acceptedMipMode(mode)==(mode==11?9u:mode),"new mode retains accepted mip behavior");
+   ck(propCutoutMode(mode)==(mode==11),"candidate isolated");
+ }
+ ck(enabled(acceptedMipMode(11),13)&&opaqueLegacy(acceptedMipMode(11))&&!opaqueLinear(acceptedMipMode(11))&&!enabled(acceptedMipMode(11),14),"all accepted 7J1 F3 paths retained");
+ for(unsigned role=0;role<16;++role)for(unsigned tag=0;tag<4;++tag){
+   const unsigned value=role|(tag<<4);
+   ck(baseSemantic(value)==role,"all packed sampling hints preserve HDR semantic");
+   ck(modelTag(value)==(tag==3&&(role==1||role==2||role==8)),"model provenance isolated");
+ }
+ ck(highAlphaCutout(true,true,0.5f)&&highAlphaCutout(true,true,128.0f/255.0f),"GE128 threshold");
+ ck(!highAlphaCutout(false,true,0.5f)&&!highAlphaCutout(true,false,0.5f)&&!highAlphaCutout(true,true,0.0f),"reject other alpha roles");
+ using namespace DW_LightVisibility;
+ const unsigned char pvs[]={0x81,0x02};
+ ck(clusterVisible(pvs,0)&&clusterVisible(pvs,7)&&clusterVisible(pvs,9)&&!clusterVisible(pvs,8)&&!clusterVisible(pvs,-1)&&!clusterVisible(nullptr,0),"PVS bit and invalid cluster contract");
+ for(int count=0;count<257;++count)for(int added=0;added<18;++added)
+   ck(canAppend(count,added)==(count<240&&added<16),"bounded supplemental snapshot slots");
+ ck(validRadius(1)&&validRadius(4096)&&!validRadius(0)&&!validRadius(-1)&&!validRadius(4097),"bounded finite positive influence radius");
+ std::puts("P02B7J2 PROP CUTOUT LIGHT VISIBILITY CONTRACT PASS");
+ }
+
  {
  using namespace DW_GlossMip;
  std::vector<uint8_t> src={20,40,60,0, 100,120,140,64, 200,220,240,128, 80,100,120,255}, out;
