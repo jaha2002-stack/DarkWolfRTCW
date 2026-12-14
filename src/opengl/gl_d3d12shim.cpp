@@ -1229,6 +1229,9 @@ struct GLState
 	ComPtr<ID3D12RootSignature> postRootSig;
 	ComPtr<ID3D12PipelineState> postCopyPSO;
 	ComPtr<ID3D12PipelineState> postEdgeAAPSO[2];
+	ComPtr<ID3D12RootSignature> postGeometryAARootSig;
+	ComPtr<ID3D12PipelineState> postGeometryAAPSO[2];
+	UINT64 aaViewModelEarlyDraws = 0, aaViewModelLateDraws = 0;
 	UINT nativeEdgeAA = 0;
 	UINT nativeEdgeAALastSubmitted = UINT_MAX;
 	UINT aaBenchmarkPhase = 0;
@@ -1247,6 +1250,7 @@ struct GLState
 	ComPtr<ID3DBlob> postVsBlob;
 	ComPtr<ID3DBlob> postPsCopyBlob;
 	ComPtr<ID3DBlob> postPsEdgeAABlob[2];
+	ComPtr<ID3DBlob> postPsGeometryAABlob[2];
 	ComPtr<ID3DBlob> postPsAddBlob;
 	ComPtr<ID3DBlob> postPsDepthCopyBlob;
 
@@ -2243,6 +2247,81 @@ float PSDepthCopy(VSOut i) : SV_Depth
     return gTex0.Load(int3(int2(srcPixel), 0)).r;
 }
 )HLSL";
+
+static const char* kDWGeometryAAHLSL = R"AAHLSL(
+// P02B.7I: only a geometric edge with a bounded tangent endpoint gets the
+// additional reconstruction. The accepted SpanEdgeAA remains the fallback.
+// Geometry is read exactly (Load), never interpolate packed metadata.
+Texture2D<float> gAADepth : register(t1);
+Texture2D<float4> gAAPosition : register(t2);
+int2 AAClamp(int2 p,int2 size) { return clamp(p,int2(0,0),size-1); }
+bool AAWeapon(int2 p,int2 size)
+{
+    float packed = gAAPosition.Load(int3(AAClamp(p,size),0)).w;
+    return ((uint(round(max(0.0,packed))) & 64u) != 0u);
+}
+bool AAGeometryEdge(int2 p,int2 q,int2 size,bool weaponOnly)
+{
+    p=AAClamp(p,size); q=AAClamp(q,size);
+    if(all(p==q)) return false;
+    bool wp=AAWeapon(p,size),wq=AAWeapon(q,size);
+    if(wp!=wq) return true;
+    if(weaponOnly) return false;
+    float a=gAADepth.Load(int3(p,0)),b=gAADepth.Load(int3(q,0));
+    if((a>=0.999999)!=(b>=0.999999)) return true;
+    // Conservative projected-depth discontinuity; no assertion that depth is
+    // linear or that an authored material boundary is a geometry boundary.
+    return abs(a-b)>max(0.0002,0.06*max(0.0,1.0-max(a,b)));
+}
+float AAContrast(float3 a,float3 b)
+{
+    float3 d=abs(a-b); return max(d.r,max(d.g,d.b));
+}
+float4 GeometrySpanAA(VSOut i,bool mask)
+{
+    uint w,h; gTex0.GetDimensions(w,h);
+    int2 size=int2(w,h),p=AAClamp(int2(i.pos.xy),size);
+    float2 px=1.0/float2(size),uv=i.uv;
+    float4 c=gTex0.Load(int3(p,0));
+    int2 offsets[4]={int2(-1,0),int2(1,0),int2(0,-1),int2(0,1)};
+    float best=0.0; int2 normal=int2(0,0); bool weapon=false;
+    [unroll] for(int k=0;k<4;++k)
+    {
+        int2 q=AAClamp(p+offsets[k],size);
+        float contrast=AAContrast(c.rgb,gTex0.Load(int3(q,0)).rgb);
+        if(contrast>=0.0125 && AAGeometryEdge(p,q,size,false))
+        {
+            bool vm=AAWeapon(p,size)!=AAWeapon(q,size);
+            // Prioritize the actual view-model silhouette over a competing
+            // textured edge at the same pixel.
+            float score=contrast+(vm?1.0:0.0);
+            if(score>best){best=score;normal=offsets[k];weapon=vm;}
+        }
+    }
+    if(best<=0.0) return mask?float4(0,0,0,1):SpanEdgeAA(i,false);
+    int2 tangent=int2(normal.y,normal.x);
+    float d0=5.0,d1=5.0; bool end0=false,end1=false;
+    [unroll] for(int step=1;step<=4;++step)
+    {
+        int2 a=p-tangent*step,b=p+tangent*step;
+        // Do not treat an offscreen sample as a detected corner.
+        if(!end0 && all(a>=0) && all(a<size) && all(a+normal>=0) && all(a+normal<size)
+           && !AAGeometryEdge(a,a+normal,size,weapon)){d0=float(step);end0=true;}
+        if(!end1 && all(b>=0) && all(b<size) && all(b+normal>=0) && all(b+normal<size)
+           && !AAGeometryEdge(b,b+normal,size,weapon)){d1=float(step);end1=true;}
+    }
+    // On a long straight edge leave the original AA alone. A short or
+    // one-sided staircase has an actual endpoint within this search.
+    if(!end0 && !end1) return mask?float4(0,0,0,1):SpanEdgeAA(i,false);
+    // Symmetric, bounded fractional coverage estimate. A nearby endpoint
+    // indicates a diagonal/corner, never a full-pixel displacement.
+    float offset=clamp(0.5-min(d0,d1)/(2.0*max(d0+d1,1.0)),0.0,0.45);
+    if(mask) return weapon?float4(0,offset*2.2222,offset*2.2222,1):float4(offset*2.2222,offset*2.2222,0,1);
+    return float4(gTex0.SampleLevel(gSamp0,uv+float2(normal)*px*offset,0).rgb,c.a);
+}
+float4 PSGeometryAA(VSOut i):SV_Target0{return GeometrySpanAA(i,false);}
+float4 PSGeometryAAMask(VSOut i):SV_Target0{return GeometrySpanAA(i,true);}
+)AAHLSL";
 
 static size_t QD3D12_TypeSize(GLenum type) {
 	switch (type) {
@@ -3755,20 +3834,27 @@ static void QD3D12_PostFullscreenPass(ID3D12GraphicsCommandList* cl,
 	D3D12_GPU_DESCRIPTOR_HANDLE inputSrv,
 	D3D12_CPU_DESCRIPTOR_HANDLE outputRtv,
 	const D3D12_VIEWPORT& viewport,
-	const D3D12_RECT& scissor)
+	const D3D12_RECT& scissor,
+	D3D12_GPU_DESCRIPTOR_HANDLE aaDepth = {},
+	D3D12_GPU_DESCRIPTOR_HANDLE aaPosition = {})
 {
 	if (!cl || !pso)
 		return;
+	const bool geometryAA = aaDepth.ptr && aaPosition.ptr;
 
 	ID3D12DescriptorHeap* heaps[] = { g_gl.srvHeap.Get() };
 	cl->SetDescriptorHeaps(_countof(heaps), heaps);
-	cl->SetGraphicsRootSignature(g_gl.postRootSig.Get());
+	cl->SetGraphicsRootSignature(geometryAA ? g_gl.postGeometryAARootSig.Get() : g_gl.postRootSig.Get());
 	cl->SetPipelineState(pso);
 	cl->OMSetRenderTargets(1, &outputRtv, FALSE, nullptr);
 	cl->RSSetViewports(1, &viewport);
 	cl->RSSetScissorRects(1, &scissor);
 	cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	cl->SetGraphicsRootDescriptorTable(0, inputSrv);
+	if (geometryAA) {
+		cl->SetGraphicsRootDescriptorTable(1, aaDepth);
+		cl->SetGraphicsRootDescriptorTable(2, aaPosition);
+	}
 	cl->DrawInstanced(3, 1, 0, 0);
 }
 
@@ -4055,9 +4141,21 @@ static void QD3D12_RunUpscalerOrBlit(QD3D12Window& w)
 		w.renderWidth == w.width && w.renderHeight == w.height;
 	UINT aa = nativeDxr ? g_gl.nativeEdgeAA : 0u;
 	ID3D12PipelineState* pso = g_gl.postCopyPSO.Get();
-	if (aa && aa <= 2 && g_gl.postEdgeAAPSO[aa-1])
-		pso = g_gl.postEdgeAAPSO[aa-1].Get();
-	else aa = 0;
+	bool geometryAA = false;
+	if (aa >= 3 && aa <= 4) {
+		geometryAA = g_gl.postGeometryAAPSO[aa-3] && g_gl.postGeometryAARootSig &&
+			w.depthBuffer && w.positionBuffers[w.frameIndex] && w.depthSrvGpu.ptr &&
+			w.positionSrvGpu[w.frameIndex].ptr && !g_gl.p02ARBDraws;
+		if (geometryAA) {
+			pso = g_gl.postGeometryAAPSO[aa-3].Get();
+			QD3D12_TransitionResource(cl,w.depthBuffer.Get(),w.depthState,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+			QD3D12_TransitionResource(cl,w.positionBuffers[w.frameIndex].Get(),w.positionBufferState[w.frameIndex],D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+		} else aa = 1; // preserve accepted AA on an unsupported input
+	}
+	if (!geometryAA) {
+		if (aa && aa <= 2 && g_gl.postEdgeAAPSO[aa-1]) pso = g_gl.postEdgeAAPSO[aa-1].Get();
+		else aa = 0;
+	}
 	if (g_gl.nativeEdgeAALastSubmitted != aa) {
 		if (QD3D12_P01Enabled()) Com_Printf("P02A_EDGE_AA_SUBMITTED mode=%u frame=%llu render=%ux%u output=%ux%u\n", aa,
 			(unsigned long long)QD3D12_CurrentProfileStamp().frame,w.renderWidth,w.renderHeight,w.width,w.height);
@@ -4066,7 +4164,9 @@ static void QD3D12_RunUpscalerOrBlit(QD3D12Window& w)
 	g_gl.aaBenchmarkNativeDxrFrame = nativeDxr;
 	g_gl.aaBenchmarkActualMode = aa;
 	QD3D12_P01Sample("native_edge_aa_mode", double(aa));
-	QD3D12_PostFullscreenPass(cl, pso, upscaleInputSrv, CurrentBackBufferRTV(), outputViewport, outputScissor);
+	QD3D12_PostFullscreenPass(cl, pso, upscaleInputSrv, CurrentBackBufferRTV(), outputViewport, outputScissor,
+		geometryAA ? w.depthSrvGpu : D3D12_GPU_DESCRIPTOR_HANDLE{},
+		geometryAA ? w.positionSrvGpu[w.frameIndex] : D3D12_GPU_DESCRIPTOR_HANDLE{});
 }
 
 static void QD3D12_CreateDevice()
@@ -4511,6 +4611,20 @@ static void QD3D12_CreatePostRootSignature()
 	ComPtr<ID3DBlob> err;
 	QD3D12_CHECK(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err));
 	QD3D12_CHECK(g_gl.device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&g_gl.postRootSig)));
+	// Separate signature: the original copy, AA, additive and depth-copy PSOs
+	// keep their exact one-table ABI.
+	D3D12_DESCRIPTOR_RANGE aaRanges[3] = {};
+	D3D12_ROOT_PARAMETER aaParams[3] = {};
+	for (UINT i=0;i<3;++i) {
+		aaRanges[i]=range; aaRanges[i].BaseShaderRegister=i;
+		aaParams[i]=param; aaParams[i].DescriptorTable.pDescriptorRanges=&aaRanges[i];
+	}
+	rsd.NumParameters=3; rsd.pParameters=aaParams;
+	sig.Reset(); err.Reset();
+	HRESULT hr=D3D12SerializeRootSignature(&rsd,D3D_ROOT_SIGNATURE_VERSION_1,&sig,&err);
+	if (SUCCEEDED(hr))
+		hr=g_gl.device->CreateRootSignature(0,sig->GetBufferPointer(),sig->GetBufferSize(),IID_PPV_ARGS(&g_gl.postGeometryAARootSig));
+	if (FAILED(hr)) QD3D12_Log("Geometry AA root signature unavailable: 0x%08X",unsigned(hr));
 }
 
 static void QD3D12_CreateRootSignature()
@@ -4588,6 +4702,11 @@ static void QD3D12_CompileShaders()
 	g_gl.postPsCopyBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSCopy", "ps_5_0");
 	g_gl.postPsEdgeAABlob[0] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSEdgeAAConservative", "ps_5_0");
 	g_gl.postPsEdgeAABlob[1] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSEdgeAABalanced", "ps_5_0");
+	const std::string geometrySource=std::string(kQD3D12PostHLSL)+kDWGeometryAAHLSL;
+	if(g_gl.postGeometryAARootSig) {
+		g_gl.postPsGeometryAABlob[0]=CompileShaderSourceVariant(geometrySource.c_str(),"PSGeometryAA","ps_5_0");
+		g_gl.postPsGeometryAABlob[1]=CompileShaderSourceVariant(geometrySource.c_str(),"PSGeometryAAMask","ps_5_0");
+	}
 	g_gl.postPsAddBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSAdd", "ps_5_0");
 	g_gl.postPsDepthCopyBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSDepthCopy", "ps_5_0");
 }
@@ -4784,6 +4903,16 @@ static void QD3D12_CreatePSOs()
 		QD3D12_CHECK(g_gl.device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_gl.postEdgeAAPSO[i])));
 	}
 
+	if(g_gl.postGeometryAARootSig) {
+		d.pRootSignature=g_gl.postGeometryAARootSig.Get();
+		for(UINT i=0;i<2;++i) {
+			if(!g_gl.postPsGeometryAABlob[i]) continue;
+			d.PS={g_gl.postPsGeometryAABlob[i]->GetBufferPointer(),g_gl.postPsGeometryAABlob[i]->GetBufferSize()};
+			const HRESULT hr=g_gl.device->CreateGraphicsPipelineState(&d,IID_PPV_ARGS(&g_gl.postGeometryAAPSO[i]));
+			if(FAILED(hr)) QD3D12_Log("Geometry AA PSO unavailable: 0x%08X",unsigned(hr));
+		}
+		d.pRootSignature=g_gl.postRootSig.Get();
+	}
 	d.PS = { g_gl.postPsAddBlob->GetBufferPointer(), g_gl.postPsAddBlob->GetBufferSize() };
 	d.BlendState.RenderTarget[0].BlendEnable = TRUE;
 	d.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
@@ -5350,6 +5479,7 @@ void QD3D12_BeginFrame()
 	g_gl.p02BaseDraws=g_gl.p02UnknownDraws=g_gl.p02ARBDraws=0;
 	g_gl.p02TerrainBaseDraws=g_gl.p02TerrainOverlayDraws=g_gl.p02TerrainRejected=0;
 	g_gl.p02CutoutDraws=0;
+	g_gl.aaViewModelEarlyDraws=g_gl.aaViewModelLateDraws=0;
 	g_gl.p02FogDraws=g_gl.p02AtmosDraws=g_gl.p02AtmosFallbackDraws=0;
 
 	g_gl.frameOpen = true;
@@ -5553,6 +5683,10 @@ void QD3D12_Present()
 				QD3D12_P01Sample("aa_bench_native_dxr", g_gl.aaBenchmarkNativeDxrFrame ? 1.0 : 0.0);
 				QD3D12_P01Sample("aa_bench_actual_mode", double(g_gl.aaBenchmarkActualMode));
 			}
+			QD3D12_P01Sample("p02b7i_viewmodel_early_draws",double(g_gl.aaViewModelEarlyDraws));
+			QD3D12_P01Sample("p02b7i_viewmodel_late_draws",double(g_gl.aaViewModelLateDraws));
+			QD3D12_P01Sample("p02b7i_aa_requested",double(g_gl.nativeEdgeAA));
+			QD3D12_P01Sample("p02b7i_aa_actual",double(g_gl.aaBenchmarkActualMode));
 			QD3D12_P01Sample("p02b7_lod_mode",double(g_gl.textureLODMode));
 			QD3D12_P01Sample("p02b7b_cutout_mode",double(g_gl.p02b7CutoutMode));
 			QD3D12_P01Sample("p02b_lightmap_mode", double(g_p02BLightmapAuditMode));
@@ -7278,6 +7412,10 @@ static void QD3D12_FlushQueuedBatches()
 
 		g_gl.cmdList->IASetVertexBuffers(0, 1, &vbv);
 		g_gl.cmdList->DrawInstanced((UINT)count, 1, 0, 0);
+		if(QD3D12_P01Enabled() && (unsigned(batch.key.geometryFlag)&64u) && (batch.key.colorWriteMask&7)) {
+			if(nativeColorOnly) ++g_gl.aaViewModelLateDraws;
+			else ++g_gl.aaViewModelEarlyDraws;
+		}
 		if(!nativeColorOnly && batch.key.p02BaseSemantic==4)++g_gl.p02TerrainBaseDraws;
 		if(!nativeColorOnly && batch.key.p02BaseSemantic==3)++g_gl.p02TerrainOverlayDraws;
 		if(!nativeColorOnly && batch.key.p02BaseSemantic==10)++g_gl.p02FogDraws;
@@ -11337,7 +11475,7 @@ void APIENTRY glNativeEdgeAABenchmarkPhaseui(GLuint phase)
 
 void APIENTRY glNativeEdgeAAModeui(GLuint mode)
 {
-	g_gl.nativeEdgeAA = mode <= 2u ? mode : 0u;
+	g_gl.nativeEdgeAA = mode <= 4u ? mode : 0u;
 }
 
 void APIENTRY glTextureLODModeui(GLuint mode)
