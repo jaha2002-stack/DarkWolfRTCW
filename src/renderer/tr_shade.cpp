@@ -506,6 +506,16 @@ t1 = most downstream according to spec
      return lm?2u:1u;
  }
 
+// The high bit is a sampling hint only: preserve the already-validated
+// base semantic in the shim. Honor an authored nomipmaps directive.
+static GLuint RB_P02TagOpaqueMip(GLuint semantic)
+{
+    if((semantic==1u||semantic==2u||semantic==8u) && tess.shader &&
+       !tess.shader->noMipMaps && tess.shader->sort==SS_OPAQUE)
+        return semantic|16u;
+    return semantic;
+}
+
 static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 	shaderStage_t   *pStage;
 
@@ -553,7 +563,7 @@ static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 
 	R_BindAnimatedImage( &pStage->bundle[1] );
 
-	glP02BaseSemanticui(RB_P02BaseSemantic(pStage,stage));
+	glP02BaseSemanticui(RB_P02TagOpaqueMip(RB_P02BaseSemantic(pStage,stage)));
 	R_DrawElements( input->numIndexes, input->indexes );
 	glP02BaseSemanticui(0);
 
@@ -1425,7 +1435,7 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input ) {
 			//
 			const GLuint baseSemantic=RB_P02BaseSemantic(pStage,stage);
 			const GLuint glossRole=baseSemantic?0u:RB_P02GlossSamplingRole(stage);
-			glP02BaseSemanticui(baseSemantic?baseSemantic:glossRole);
+			glP02BaseSemanticui(baseSemantic?RB_P02TagOpaqueMip(baseSemantic):glossRole);
 			if(glossRole && QD3D12_IsFinalCaptureRequested())
 				ri.Printf(PRINT_ALL,"P02B7J_GLOSS_STAGE shader=%s stage=%d role=%u tex=%s\n",tess.shader->name,stage,glossRole,pStage->bundle[0].image[0]->imgName);
 			R_DrawElements( input->numIndexes, input->indexes );
@@ -1609,7 +1619,7 @@ void RB_StageIteratorVertexLitTexture( void ) {
 	//
 	R_BindAnimatedImage( &tess.xstages[0]->bundle[0] );
 	GL_State( tess.xstages[0]->stateBits );
-	glP02BaseSemanticui(RB_P02BaseSemantic(tess.xstages[0],0));
+	glP02BaseSemanticui(RB_P02TagOpaqueMip(RB_P02BaseSemantic(tess.xstages[0],0)));
 	R_DrawElements( input->numIndexes, input->indexes );
 	glP02BaseSemanticui(0);
 
@@ -1718,7 +1728,7 @@ void RB_StageIteratorLightmappedMultitexture( void ) {
 		GLimp_LogComment( "glLockArraysEXT\n" );
 	}
 
-	glP02BaseSemanticui(RB_P02BaseSemantic(tess.xstages[0],0));
+	glP02BaseSemanticui(RB_P02TagOpaqueMip(RB_P02BaseSemantic(tess.xstages[0],0)));
 	R_DrawElements( input->numIndexes, input->indexes );
 	glP02BaseSemanticui(0);
 
