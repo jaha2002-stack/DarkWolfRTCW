@@ -26,6 +26,14 @@ constexpr bool enabled(unsigned mode,unsigned role){
 constexpr bool opaqueLegacy(unsigned mode){return mode==8||mode==9;}
 constexpr bool opaqueLinear(unsigned mode){return mode==8||mode==10;}
 constexpr bool opaqueBaseRole(unsigned semantic){return semantic==1||semantic==2||semantic==8;}
-constexpr unsigned baseSemantic(unsigned tag){return tag&~16u;}
+// Mode 11 retains the complete accepted mode 9; the extra sampler policy
+// is independent of the existing gloss/opaque companion selection.
+constexpr unsigned acceptedMipMode(unsigned mode){return mode==11?9u:mode;}
+constexpr bool propCutoutMode(unsigned mode){return mode==11;}
+constexpr unsigned baseSemantic(unsigned tag){return tag&~48u;}
 constexpr bool opaqueTag(unsigned tag){return (tag&16u)!=0 && opaqueBaseRole(baseSemantic(tag));}
+constexpr bool modelTag(unsigned tag){return (tag&32u)!=0 && opaqueTag(tag);}
+constexpr bool highAlphaCutout(bool alphaTest,bool gequal,float reference){
+ return alphaTest && gequal && reference>=0.49f && reference<=0.51f;
+}
 }
