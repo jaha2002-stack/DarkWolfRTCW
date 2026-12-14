@@ -1,8 +1,8 @@
-name: DarkWolf P02B.7J Material Sampling Stability
+name: DarkWolf P02B.7J.1 Opaque Alpha Mip Stability
 
 on:
   push:
-    branches: [research/p02b-7j-material-sampling-stability]
+    branches: [research/p02b-7j1-opaque-alpha-mips]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -93,7 +93,7 @@ jobs:
             if ($line -notin $profile) { throw "Accepted setting missing: $line" }
           }
           if ($profile -match 'g_dwPlayerCapsule|g_dwCollisionAudit') { throw 'Collision diagnostic mode remains' }
-          $keys=@('bind F1 "set r_dxrTextureLODMode 1; echo P02B7J_REFERENCE"','bind F2 "set r_dxrTextureLODMode 5; echo P02B7J_BASE_AND_ENV"','bind F3 "set r_dxrTextureLODMode 6; echo P02B7J_BASE_ONLY"','bind F4 "set r_dxrTextureLODMode 7; echo P02B7J_ENV_ONLY"')
+          $keys=@('bind F1 "set r_dxrTextureLODMode 6; echo P02B7J1_MARBLE_REFERENCE"','bind F2 "set r_dxrTextureLODMode 8; echo P02B7J1_OPAQUE_BOTH"','bind F3 "set r_dxrTextureLODMode 9; echo P02B7J1_OPAQUE_LEGACY"','bind F4 "set r_dxrTextureLODMode 10; echo P02B7J1_OPAQUE_LINEAR"')
           foreach ($line in $keys) { if ($line -notin $profile) { throw "Missing exact sampling mode: $line" } }
           if (@($profile -match '^bind F[1-4] ').Count -ne 4 -or @($profile -match '^bind F5 ').Count) { throw 'Unexpected mode or save binding' }
           # DXR HLSL intentionally changes in 7G.2; candidate hash and both DXC targets are verified above.
@@ -232,7 +232,7 @@ jobs:
             if (!$a.Success -or !$b.Success -or $a.Value -cne $b.Value) { throw 'Accepted TLAS or dynamic geometry policy changed' }
           }
           Write-Host 'DEF005 scope, source fences, dynamic geometry and TLAS invariance PASS'
-      - name: Verify P02B7J scoped sampling and exact protected renderer contracts
+      - name: Verify P02B7J1 scoped opaque sampling and exact protected renderer contracts
         shell: pwsh
         run: |
           $base='575c11ccd593302101d85cd018afbbb8c622ead8'
@@ -245,10 +245,10 @@ jobs:
           $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           $shade=Get-Content src/renderer/tr_shade.cpp -Raw
           if (!$ray.Contains('if (!QD3D12_P01Enabled()) return true;')) { throw 'Native Pooled default missing' }
-          foreach ($needle in @('DW_GlossMip::enabled(g_gl.p02b7jMode,role)','QD3D12_GlossDrawEligible(tex0)','QD3D12_EnsureGlossMip(*tex0)','key.tex0SrvIndex=key.textureSrvIndex[0]=tex0->p02GlossMip.srv','tmp.sysmem=tex.sysmem;','DW_GlossMip::next(prev,w,h,next)','QD3D12_RetireTexture(gloss.texture,gloss.srv)','g_gl.p02BaseSemantic<13','semantic==13||semantic==14','p02b7j_base_prepared','p02b7j_env_prepared','p02b7j_fallback','mode <= 2u ? mode : 0u')) {
+          foreach ($needle in @('DW_GlossMip::enabled(g_gl.p02b7jMode,role)','QD3D12_GlossDrawEligible(tex0)','QD3D12_EnsureGlossMip(*tex0)','key.tex0SrvIndex=key.textureSrvIndex[0]=tex0->p02GlossMip.srv','tmp.sysmem=tex.sysmem;','DW_GlossMip::next(prev,w,h,next)','QD3D12_RetireTexture(gloss.texture,gloss.srv)','g_gl.p02BaseSemantic<13','semantic==13||semantic==14','p02b7j_base_prepared','p02b7j_env_prepared','p02b7j_fallback','mode <= 2u ? mode : 0u','QD3D12_OpaqueMipEligible(tex0)','DW_GlossMip::opaqueTag(tag)','DW_GlossMip::baseSemantic(tag)','QD3D12_EnsureGlossMip(*tex0,true)','key.p02LinearSrv=tex0->p02OpaqueLinearMip.srv','DW_P02LinearMip(prev,w,h,next)','QD3D12_RetireTexture(opaque.texture,opaque.srv)','(!wantLegacy||haveLegacy)&&(!wantLinear||haveLinear)','p02b7j1_opaque_legacy','p02b7j1_opaque_linear','p02b7j1_opaque_fallback')) {
             if (!$shim.Contains($needle)) { throw "Missing P02B7J contract: $needle" }
           }
-          foreach ($needle in @('RB_P02GlossSamplingRole','env->bundle[0].tcGen!=TCGEN_ENVIRONMENT_MAPPED','GLS_SRCBLEND_ONE_MINUS_DST_ALPHA|GLS_DSTBLEND_ONE','GLS_SRCBLEND_DST_COLOR|GLS_DSTBLEND_ONE_MINUS_DST_ALPHA','baseSemantic?baseSemantic:glossRole','glP02BaseSemanticui(0);')) {
+          foreach ($needle in @('RB_P02GlossSamplingRole','env->bundle[0].tcGen!=TCGEN_ENVIRONMENT_MAPPED','GLS_SRCBLEND_ONE_MINUS_DST_ALPHA|GLS_DSTBLEND_ONE','GLS_SRCBLEND_DST_COLOR|GLS_DSTBLEND_ONE_MINUS_DST_ALPHA','baseSemantic?RB_P02TagOpaqueMip(baseSemantic):glossRole','glP02BaseSemanticui(0);','RB_P02TagOpaqueMip','!tess.shader->noMipMaps','return semantic|16u;')) {
             if (!$shade.Contains($needle)) { throw "Missing stage role contract: $needle" }
           }
           $old=(git show ($base+':src/opengl/gl_d3d12shim.cpp')) -join [char]10
@@ -267,9 +267,9 @@ jobs:
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload P02B7J Material Sampling test package
+      - name: Upload P02B7J1 Opaque Alpha Mips test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-7J-Material-Sampling-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-7J1-Opaque-Alpha-Mips-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
