@@ -1,8 +1,8 @@
-name: DarkWolf DEF-005 BLAS Clean Production
+name: DarkWolf P02B.7J Material Sampling Stability
 
 on:
   push:
-    branches: [production/def005-blas-clean-production]
+    branches: [research/p02b-7j-material-sampling-stability]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -92,7 +92,10 @@ jobs:
           foreach ($line in @('set r_dwP02CoplanarFix 1','set r_dwP02IndependentAlbedo 3','set r_dxrNativeEdgeAA 1','set com_maxfps 75','set r_swapInterval 1')) {
             if ($line -notin $profile) { throw "Accepted setting missing: $line" }
           }
-          if ($profile -match '^bind F[1-4] |g_dwPlayerCapsule|g_dwCollisionAudit') { throw 'Diagnostic mode switch remains' }
+          if ($profile -match 'g_dwPlayerCapsule|g_dwCollisionAudit') { throw 'Collision diagnostic mode remains' }
+          $keys=@('bind F1 "set r_dxrTextureLODMode 1; echo P02B7J_REFERENCE"','bind F2 "set r_dxrTextureLODMode 5; echo P02B7J_BASE_AND_ENV"','bind F3 "set r_dxrTextureLODMode 6; echo P02B7J_BASE_ONLY"','bind F4 "set r_dxrTextureLODMode 7; echo P02B7J_ENV_ONLY"')
+          foreach ($line in $keys) { if ($line -notin $profile) { throw "Missing exact sampling mode: $line" } }
+          if (@($profile -match '^bind F[1-4] ').Count -ne 4 -or @($profile -match '^bind F5 ').Count) { throw 'Unexpected mode or save binding' }
           # DXR HLSL intentionally changes in 7G.2; candidate hash and both DXC targets are verified above.
           $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           foreach ($needle in @('packedFlags &= 255u;','fixedFog?2.0:1.0','centerSample.a==2.0','sdr=saturate(sdr*atmosphere.a+atmosphere.rgb);')) {
@@ -197,7 +200,7 @@ jobs:
           $changed = @(git diff --name-only 733046921b5a1e20a7522bf3cabc0b24518964e6 HEAD -- src)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted 8B source' }
           foreach ($file in $changed) {
-            if ($file -notin @('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h')) { throw "Unrelated engine change: $file" }
+            if ($file -notin @('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp')) { throw "Unrelated engine change: $file" }
           }
       - name: Verify finalized material-stage classification
         shell: pwsh
@@ -215,7 +218,7 @@ jobs:
         run: |
           $changed = @(git diff --name-only 5350d29f73aa0115624f2b9af7357ad63b00e437 HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted source' }
-          $allowed = @('.github/workflows/darkwolf-p02.yml','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','docs/p02/DEF005_BLAS.md')
+          $allowed = @('.github/workflows/darkwolf-p02.yml','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','docs/p02/DEF005_BLAS.md')
           foreach ($file in $changed) { if ($file -notin $allowed) { throw "Unexpected DEF005 change: $file" } }
           $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           $old = (git show '5350d29f73aa0115624f2b9af7357ad63b00e437:src/opengl/gl_d3d12raylight.cpp') -join [char]10
@@ -229,26 +232,44 @@ jobs:
             if (!$a.Success -or !$b.Success -or $a.Value -cne $b.Value) { throw 'Accepted TLAS or dynamic geometry policy changed' }
           }
           Write-Host 'DEF005 scope, source fences, dynamic geometry and TLAS invariance PASS'
-      - name: Verify exact owner-accepted DEF005 runtime and native Pooled default
+      - name: Verify P02B7J scoped sampling and exact protected renderer contracts
         shell: pwsh
         run: |
-          $changed = @(git diff --name-only 430d00f73874b73ec307148b7b08ee10a330e4eb HEAD)
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare owner-accepted DEF005 source' }
+          $base='575c11ccd593302101d85cd018afbbb8c622ead8'
+          $changed = @(git diff --name-only $base HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare protected source' }
           foreach ($file in $changed) {
-            if ($file -notin @('.github/workflows/darkwolf-p02.yml','docs/p02/STABILITY_RU.md')) { throw "Unexpected production change: $file" }
+            if ($file -notin @('.github/workflows/darkwolf-p02.yml','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','scripts/test-p02b-color-contract.cpp','test-cfgs/p02-stability.cfg','scripts/run-p02-windows.ps1','scripts/package-p01.ps1','docs/p02/STABILITY_RU.md')) { throw "Unexpected P02B7J change: $file" }
           }
-          $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
+          $shim=Get-Content src/opengl/gl_d3d12shim.cpp -Raw
+          $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
+          $shade=Get-Content src/renderer/tr_shade.cpp -Raw
           if (!$ray.Contains('if (!QD3D12_P01Enabled()) return true;')) { throw 'Native Pooled default missing' }
-          Write-Host 'Owner accepted Run 48969875859 in Pooled mode; runtime sources and settings unchanged.'
+          foreach ($needle in @('DW_GlossMip::enabled(g_gl.p02b7jMode,role)','QD3D12_GlossDrawEligible(tex0)','QD3D12_EnsureGlossMip(*tex0)','key.tex0SrvIndex=key.textureSrvIndex[0]=tex0->p02GlossMip.srv','tmp.sysmem=tex.sysmem;','DW_GlossMip::next(prev,w,h,next)','QD3D12_RetireTexture(gloss.texture,gloss.srv)','g_gl.p02BaseSemantic<13','semantic==13||semantic==14','p02b7j_base_prepared','p02b7j_env_prepared','p02b7j_fallback','mode <= 2u ? mode : 0u')) {
+            if (!$shim.Contains($needle)) { throw "Missing P02B7J contract: $needle" }
+          }
+          foreach ($needle in @('RB_P02GlossSamplingRole','env->bundle[0].tcGen!=TCGEN_ENVIRONMENT_MAPPED','GLS_SRCBLEND_ONE_MINUS_DST_ALPHA|GLS_DSTBLEND_ONE','GLS_SRCBLEND_DST_COLOR|GLS_DSTBLEND_ONE_MINUS_DST_ALPHA','baseSemantic?baseSemantic:glossRole','glP02BaseSemanticui(0);')) {
+            if (!$shade.Contains($needle)) { throw "Missing stage role contract: $needle" }
+          }
+          $old=(git show ($base+':src/opengl/gl_d3d12shim.cpp')) -join [char]10
+          if ($LASTEXITCODE -ne 0) { throw 'Protected shim unavailable' }
+          foreach ($pattern in @('(?s)static const char\* kQD3D12PostHLSL\s*=\s*R"HLSL\(.*?\)HLSL";','(?s)static void QD3D12_CreatePostRootSignature\(\)\s*\{.*?(?=static void QD3D12_CreateRootSignature)','(?s)static void QD3D12_ResolveSceneToOutputAndEnterNativePhase\(QD3D12Window& w\)\s*\{.*?(?=static bool QD3D12_SaveP02CaptureImage)')) {
+            $a=[regex]::Match(($old -replace '\r\n',[string][char]10),$pattern)
+            $b=[regex]::Match(($shim -replace '\r\n',[string][char]10),$pattern)
+            if (!$a.Success -or !$b.Success -or $a.Value.TrimEnd() -cne $b.Value.TrimEnd()) { throw 'Accepted shader, post ABI or late pass order changed' }
+          }
+          $runner=Get-Content scripts/run-p02-windows.ps1 -Raw
+          if (!$runner.Contains('Remove-Item Env:DARKWOLF_DEF005_LEGACY')) { throw 'Diagnostic launcher must retain Pooled BLAS' }
+          Write-Host 'P02B7J protected source, AA, original shaders, post ABI and Pooled allocation PASS'
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload DEF005 BLAS Clean Production package
+      - name: Upload P02B7J Material Sampling test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-DEF005-BLAS-Clean-Production-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-7J-Material-Sampling-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
