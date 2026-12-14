@@ -21,6 +21,11 @@ inline bool next(const std::vector<uint8_t>& in,unsigned w,unsigned h,std::vecto
  return true;
 }
 constexpr bool enabled(unsigned mode,unsigned role){
- return (role==13&&(mode==5||mode==6))||(role==14&&(mode==5||mode==7));
+ return (role==13&&(mode==5||mode==6||(mode>=8&&mode<=10)))||(role==14&&(mode==5||mode==7));
 }
+constexpr bool opaqueLegacy(unsigned mode){return mode==8||mode==9;}
+constexpr bool opaqueLinear(unsigned mode){return mode==8||mode==10;}
+constexpr bool opaqueBaseRole(unsigned semantic){return semantic==1||semantic==2||semantic==8;}
+constexpr unsigned baseSemantic(unsigned tag){return tag&~16u;}
+constexpr bool opaqueTag(unsigned tag){return (tag&16u)!=0 && opaqueBaseRole(baseSemantic(tag));}
 }
