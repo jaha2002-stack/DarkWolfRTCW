@@ -1060,6 +1060,7 @@ struct GLState
 	float currentMaterialType = 0.0f;
 	UINT p02BaseSemantic = 0;
 	bool p02OpaqueMipRole=false;
+	bool p02ModelMipRole=false;
 	UINT64 p02BaseDraws = 0, p02UnknownDraws = 0, p02ARBDraws = 0;
 	UINT64 p02TerrainBaseDraws=0,p02TerrainOverlayDraws=0,p02TerrainRejected=0;
 	UINT64 p02LinearBytes=0,p02LinearCreated=0,p02LinearSkipped=0;
@@ -1194,6 +1195,8 @@ struct GLState
 	UINT textureLODMode = 0;
 	UINT p02b7CutoutMode = 0;
 	UINT p02b7jMode=0;
+	bool p02b7j2Sampling=false;
+	UINT64 p02PropPrepared=0,p02CutoutAFPrepared=0;
 	UINT64 p02GlossBytes=0,p02GlossBasePrepared=0,p02GlossEnvPrepared=0,p02GlossFallback=0;
 	UINT64 p02OpaqueLegacyPrepared=0,p02OpaqueLinearPrepared=0,p02OpaqueMipFallback=0;
 	bool textureAudit = false;
@@ -2845,6 +2848,34 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
 	const bool cutoutBias=cutoutCandidate && (key.p02BaseSemantic==6||key.p02BaseSemantic==9);
 	if(g_gl.p02b7CutoutMode==1 && cutoutAF){
 		key.textureAnisotropy=16;key.textureLODMode=0;
+	}
+	// New mode is additive over 7J1 mode 9. Do not change geometry,
+	// alpha threshold, source texture data, blend, fog or depth.
+	if(g_gl.p02b7j2Sampling && !key.useARBPrograms && key.depthTest &&
+		key.depthWrite && !g_gl.blend && !g_gl.polygonOffsetFill &&
+		g_gl.framePhase==QD3D12_FRAME_LOW_RES && !g_currentWindow->isPbuffer &&
+		key.textureUVMode==2 && useTex0 && tex0 && tex0->gpuValid &&
+		tex0->texture && tex0->texture->GetDesc().MipLevels>1 &&
+		tex0->wrapS==GL_REPEAT && tex0->wrapT==GL_REPEAT &&
+		tex0->minFilter==GL_LINEAR_MIPMAP_LINEAR && tex0->magFilter==GL_LINEAR &&
+		g_gl.textureAnisotropy) {
+		if(g_gl.p02ModelMipRole && !g_gl.alphaTest && key.textureAnisotropy &&
+			DW_GlossMip::opaqueBaseRole(key.p02BaseSemantic)) {
+			// Remove the sharpening bias for validated opaque model textures.
+			key.textureLODMode=0;
+			++g_gl.p02PropPrepared;
+			if(QD3D12_IsFinalCaptureRequested())
+				Com_Printf("P02B7J2_PROP id=%u af=%u lod=%u semantic=%u\n",(unsigned)tex0->glId,key.textureAnisotropy,key.textureLODMode,key.p02BaseSemantic);
+		}
+		// These are real uploaded coverage-preserving GE128 chains.
+		// Reuse their original alpha threshold and companion; fix missing AF.
+		if(cutoutAF && DW_GlossMip::highAlphaCutout(g_gl.alphaTest,g_gl.alphaFunc==GL_GEQUAL,g_gl.alphaRef)){
+			key.textureAnisotropy=g_gl.textureAnisotropy;
+			key.textureLODMode=0;
+			++g_gl.p02CutoutAFPrepared;
+			if(QD3D12_IsFinalCaptureRequested())
+				Com_Printf("P02B7J2_CUTOUT id=%u af=%u lod=%u semantic=%u\n",(unsigned)tex0->glId,key.textureAnisotropy,key.textureLODMode,key.p02BaseSemantic);
+		}
 	}
 	if(g_gl.p02b7CutoutMode==2 && cutoutBias){
 		key.depthBias=-32;
@@ -5435,6 +5466,7 @@ void QD3D12_BeginFrame()
 	g_gl.p02CutoutDraws=0;
 	g_gl.p02GlossBasePrepared=g_gl.p02GlossEnvPrepared=g_gl.p02GlossFallback=0;
 	g_gl.p02OpaqueLegacyPrepared=g_gl.p02OpaqueLinearPrepared=g_gl.p02OpaqueMipFallback=0;
+	g_gl.p02PropPrepared=g_gl.p02CutoutAFPrepared=0;
 	g_gl.p02FogDraws=g_gl.p02AtmosDraws=g_gl.p02AtmosFallbackDraws=0;
 
 	g_gl.frameOpen = true;
@@ -5646,6 +5678,9 @@ void QD3D12_Present()
 			QD3D12_P01Sample("p02b7j1_opaque_legacy",double(g_gl.p02OpaqueLegacyPrepared));
 			QD3D12_P01Sample("p02b7j1_opaque_linear",double(g_gl.p02OpaqueLinearPrepared));
 			QD3D12_P01Sample("p02b7j1_opaque_fallback",double(g_gl.p02OpaqueMipFallback));
+			QD3D12_P01Sample("p02b7j2_sampling",g_gl.p02b7j2Sampling?1.0:0.0);
+			QD3D12_P01Sample("p02b7j2_prop_prepared",double(g_gl.p02PropPrepared));
+			QD3D12_P01Sample("p02b7j2_cutout_prepared",double(g_gl.p02CutoutAFPrepared));
 			QD3D12_P01Sample("p02b7_lod_mode",double(g_gl.textureLODMode));
 			QD3D12_P01Sample("p02b7b_cutout_mode",double(g_gl.p02b7CutoutMode));
 			QD3D12_P01Sample("p02b_lightmap_mode", double(g_p02BLightmapAuditMode));
@@ -11500,6 +11535,8 @@ void APIENTRY glTextureLODModeui(GLuint mode)
 	// Modes 3/4 retain the accepted opaque -0.25 LOD. Only the cutout
 	// experiment differs. Internal LOD indices remain strictly 0..2.
 	g_gl.p02b7CutoutMode=mode==3?1u:mode==4?2u:0u;
+	g_gl.p02b7j2Sampling=DW_GlossMip::propCutoutMode(mode);
+	mode=DW_GlossMip::acceptedMipMode(mode);
 	g_gl.p02b7jMode=(mode>=5&&mode<=10)?mode:0u;
 	g_gl.textureLODMode=(mode>=3&&mode<=10)?1u:mode<=2?mode:0u;
 }
@@ -11517,6 +11554,7 @@ void APIENTRY glMotionObjectIdui(GLuint objectId)
 void APIENTRY glP02BaseSemanticui(GLuint tag) {
 	const GLuint semantic=DW_GlossMip::baseSemantic(tag);
 	g_gl.p02OpaqueMipRole=DW_GlossMip::opaqueTag(tag);
+	g_gl.p02ModelMipRole=DW_GlossMip::modelTag(tag);
 	g_gl.p02BaseSemantic=(semantic<=4||semantic==7||semantic==8||semantic==10||semantic==13||semantic==14)?semantic:0;
 }
 void APIENTRY glP02IndependentAlbedoui(GLuint mode) {g_gl.p02IndependentAlbedo=mode<=3?mode:0;}
