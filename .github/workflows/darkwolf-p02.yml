@@ -1,8 +1,8 @@
-name: DarkWolf P02B.7J.1 Opaque Alpha Mip Stability
+name: DarkWolf P02B.7J.1 Preliminary Clean Production
 
 on:
   push:
-    branches: [research/p02b-7j1-opaque-alpha-mips]
+    branches: [production/p02b-7j1-preliminary-clean]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -93,9 +93,11 @@ jobs:
             if ($line -notin $profile) { throw "Accepted setting missing: $line" }
           }
           if ($profile -match 'g_dwPlayerCapsule|g_dwCollisionAudit') { throw 'Collision diagnostic mode remains' }
-          $keys=@('bind F1 "set r_dxrTextureLODMode 6; echo P02B7J1_MARBLE_REFERENCE"','bind F2 "set r_dxrTextureLODMode 8; echo P02B7J1_OPAQUE_BOTH"','bind F3 "set r_dxrTextureLODMode 9; echo P02B7J1_OPAQUE_LEGACY"','bind F4 "set r_dxrTextureLODMode 10; echo P02B7J1_OPAQUE_LINEAR"')
-          foreach ($line in $keys) { if ($line -notin $profile) { throw "Missing exact sampling mode: $line" } }
-          if (@($profile -match '^bind F[1-4] ').Count -ne 4 -or @($profile -match '^bind F5 ').Count) { throw 'Unexpected mode or save binding' }
+          if ('set r_dxrTextureLODMode 9' -notin $profile) { throw 'Accepted F3 sampling mode missing' }
+          foreach ($key in @('F1','F2','F3','F4')) {
+            if ("unbind $key" -notin $profile) { throw "Missing cleanup for $key" }
+          }
+          if (@($profile -match '^\s*bind F[1-5]\s').Count) { throw 'Experimental switch or save override remains' }
           # DXR HLSL intentionally changes in 7G.2; candidate hash and both DXC targets are verified above.
           $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           foreach ($needle in @('packedFlags &= 255u;','fixedFog?2.0:1.0','centerSample.a==2.0','sdr=saturate(sdr*atmosphere.a+atmosphere.rgb);')) {
@@ -189,7 +191,7 @@ jobs:
           if (!$init.Contains('QD3D12_PreloadTexture(tr.images[i]->texnum);') -or $init.Contains('RB_ShowImages();')) { throw 'Registration still draws texture atlas' }
           if (!$be.Contains('firstPersonViewModel != oldFirstPersonViewModel') -or !$be.Contains('DW_VisualDefects::pack(unsigned(geometryBits),unsigned(material),firstPersonViewModel)') -or !$ray.Contains('if (cutoutMetal && !firstPersonViewModel)')) { throw 'Camera specular provenance missing' }
           if (!$shim.Contains('void QD3D12_PreloadTexture(GLuint texture)')) { throw 'Missing residency-only preload' }
-          $diff = git diff --name-only d86799bb562f94c62f3c1583202bd5848e2bf9d2 HEAD -- src/qcommon/common.cpp src/qcommon/dw_p02_native_profile.h src/game/g_active.cpp src/cgame/cg_view.cpp src/renderer/tr_main.cpp src/renderer/tr_world.cpp src/renderer/tr_bsp.cpp src/opengl/dw_p02_fog_contract.h
+          $diff = git diff --name-only d86799bb562f94c62f3c1583202bd5848e2bf9d2 HEAD -- src/qcommon/common.cpp src/game/g_active.cpp src/cgame/cg_view.cpp src/renderer/tr_main.cpp src/renderer/tr_world.cpp src/renderer/tr_bsp.cpp src/opengl/dw_p02_fog_contract.h
           if ($LASTEXITCODE -ne 0 -or $diff) { throw 'Accepted startup, fog, physics or world geometry modified' }
       - name: Verify retained reticles and material/AS-only scope
         shell: pwsh
@@ -200,7 +202,7 @@ jobs:
           $changed = @(git diff --name-only 733046921b5a1e20a7522bf3cabc0b24518964e6 HEAD -- src)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted 8B source' }
           foreach ($file in $changed) {
-            if ($file -notin @('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp')) { throw "Unrelated engine change: $file" }
+            if ($file -notin @('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','src/qcommon/dw_p02_native_profile.h')) { throw "Unrelated engine change: $file" }
           }
       - name: Verify finalized material-stage classification
         shell: pwsh
@@ -218,7 +220,7 @@ jobs:
         run: |
           $changed = @(git diff --name-only 5350d29f73aa0115624f2b9af7357ad63b00e437 HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted source' }
-          $allowed = @('.github/workflows/darkwolf-p02.yml','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','docs/p02/DEF005_BLAS.md')
+          $allowed = @('.github/workflows/darkwolf-p02.yml','src/qcommon/dw_p02_native_profile.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','docs/p02/DEF005_BLAS.md')
           foreach ($file in $changed) { if ($file -notin $allowed) { throw "Unexpected DEF005 change: $file" } }
           $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           $old = (git show '5350d29f73aa0115624f2b9af7357ad63b00e437:src/opengl/gl_d3d12raylight.cpp') -join [char]10
@@ -239,7 +241,7 @@ jobs:
           $changed = @(git diff --name-only $base HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare protected source' }
           foreach ($file in $changed) {
-            if ($file -notin @('.github/workflows/darkwolf-p02.yml','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','scripts/test-p02b-color-contract.cpp','test-cfgs/p02-stability.cfg','scripts/run-p02-windows.ps1','scripts/package-p01.ps1','docs/p02/STABILITY_RU.md')) { throw "Unexpected P02B7J change: $file" }
+            if ($file -notin @('.github/workflows/darkwolf-p02.yml','src/qcommon/dw_p02_native_profile.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','scripts/test-p02b-color-contract.cpp','test-cfgs/p02-stability.cfg','scripts/run-p02-windows.ps1','scripts/package-p01.ps1','docs/p02/STABILITY_RU.md')) { throw "Unexpected P02B7J change: $file" }
           }
           $shim=Get-Content src/opengl/gl_d3d12shim.cpp -Raw
           $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
@@ -261,15 +263,38 @@ jobs:
           $runner=Get-Content scripts/run-p02-windows.ps1 -Raw
           if (!$runner.Contains('Remove-Item Env:DARKWOLF_DEF005_LEGACY')) { throw 'Diagnostic launcher must retain Pooled BLAS' }
           Write-Host 'P02B7J protected source, AA, original shaders, post ABI and Pooled allocation PASS'
+      - name: Verify exact owner-tested F3 runtime and native production defaults
+        shell: pwsh
+        run: |
+          $accepted='0547810c4e30c77c431225d0f929e6c446335bb0'
+          $changed=@(git diff --name-only $accepted HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare owner-tested 7J1 source' }
+          foreach ($file in $changed) {
+            if ($file -notin @('.github/workflows/darkwolf-p02.yml','src/qcommon/dw_p02_native_profile.h','test-cfgs/p02-stability.cfg','scripts/run-p02-windows.ps1','docs/p02/STABILITY_RU.md')) { throw "Owner-tested runtime changed: $file" }
+          }
+          $old=(git show ($accepted+':src/qcommon/dw_p02_native_profile.h')) -join [char]10
+          if ($LASTEXITCODE -ne 0 -or !$old.Contains('{"r_dxrTextureLODMode", "1"}')) { throw 'Cannot read original native profile' }
+          $expected=$old.Replace('{"r_dxrTextureLODMode", "1"}','{"r_dxrTextureLODMode", "9"}')
+          $actual=(Get-Content src/qcommon/dw_p02_native_profile.h) -join [char]10
+          if ($actual -cne $expected) { throw 'Unexpected native profile difference' }
+          $shim=Get-Content src/opengl/gl_d3d12shim.cpp -Raw
+          $common=Get-Content src/qcommon/common.cpp -Raw
+          $be=Get-Content src/renderer/tr_backend.cpp -Raw
+          $mip=Get-Content src/opengl/dw_p02_gloss_mips.h -Raw
+          if (!$common.Contains('Cvar_Set(setting.name, setting.value);') -or !$be.Contains('glTextureLODModeui(r_dxrTextureLODMode') -or !$shim.Contains('g_gl.p02b7jMode=(mode>=5&&mode<=10)?mode:0u;')) { throw 'Native F3 activation path missing' }
+          if (!$mip.Contains('return mode==8||mode==9;') -or !$mip.Contains('return mode==8||mode==10;') -or !$mip.Contains('role==13&&(mode==5||mode==6||(mode>=8&&mode<=10))')) { throw 'Accepted F3 sampling selection changed' }
+          $cfg=Get-Content test-cfgs/p02-stability.cfg
+          if (@($cfg -match '^set r_dxrTextureLODMode 9$').Count -ne 1) { throw 'Native and BAT sampling modes differ' }
+          Write-Host 'Owner-tested 7J1 runtime unchanged; F3 mode 9 is the only native profile change'
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload P02B7J1 Opaque Alpha Mips test package
+      - name: Upload P02B7J1 Preliminary Clean Production package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-7J1-Opaque-Alpha-Mips-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-7J1-Preliminary-Clean-Production-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
