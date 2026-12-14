@@ -1228,7 +1228,7 @@ struct GLState
 	ComPtr<ID3D12RootSignature> rootSig;
 	ComPtr<ID3D12RootSignature> postRootSig;
 	ComPtr<ID3D12PipelineState> postCopyPSO;
-	ComPtr<ID3D12PipelineState> postEdgeAAPSO[2];
+	ComPtr<ID3D12PipelineState> postEdgeAAPSO[4];
 	UINT nativeEdgeAA = 0;
 	UINT nativeEdgeAALastSubmitted = UINT_MAX;
 	UINT aaBenchmarkPhase = 0;
@@ -1246,7 +1246,7 @@ struct GLState
 	ComPtr<ID3DBlob> psUntexturedColorOnlyBlob;
 	ComPtr<ID3DBlob> postVsBlob;
 	ComPtr<ID3DBlob> postPsCopyBlob;
-	ComPtr<ID3DBlob> postPsEdgeAABlob[2];
+	ComPtr<ID3DBlob> postPsEdgeAABlob[4];
 	ComPtr<ID3DBlob> postPsAddBlob;
 	ComPtr<ID3DBlob> postPsDepthCopyBlob;
 
@@ -2243,6 +2243,113 @@ float PSDepthCopy(VSOut i) : SV_Depth
     return gTex0.Load(int3(int2(srcPixel), 0)).r;
 }
 )HLSL";
+
+static const char* kDWMorphAAHLSL = R"MAAHLSL(
+// P02B.7I.2: conservative, single-pass contour-fit morphological AA.
+// Five tangent cross sections must each contain exactly one coherent,
+// two-color transition. Fit feasible subpixel line bounds and integrate
+// the clipped line over the pixel. Ambiguous, thin and straight patterns
+// retain the exact accepted SpanEdgeAA. This is NOT full SMAA or TAA.
+float MorphContrast(float3 a,float3 b)
+{
+    float3 d=abs(a-b); return max(d.r,max(d.g,d.b));
+}
+float MorphPrimitive(float x)
+{
+    float a=max(x,0.0),b=max(x-1.0,0.0);
+    return 0.5*(a*a-b*b);
+}
+bool MorphFit(int2 p,int2 normal,int2 size,float3 c,float3 other,float contrast,
+              out float weight,out float width)
+{
+    weight=0.0; width=100.0;
+    int2 tangent=int2(normal.y,normal.x);
+    int bounds[5];
+    int minBound=99,maxBound=-99;
+    // Center row first: reject thin lines and multiple crossings early.
+    [loop] for(int row=0;row<5;++row)
+    {
+        int j=row==0?0:(row<=2?row-3:row-2);
+        int first=99; bool prev=false;
+        [loop] for(int k=-3;k<=3;++k)
+        {
+            int2 q=p+tangent*j+normal*k;
+            if(any(q<0)||any(q>=size)) return false;
+            float3 v=gTex0.Load(int3(q,0)).rgb;
+            float d0=MorphContrast(v,c),d1=MorphContrast(v,other);
+            if(min(d0,d1)>0.20*contrast) return false;
+            bool side=d1<d0;
+            if((k==-3&&side)||(prev&&!side)||(k==3&&!side)) return false;
+            if(side&&first==99) first=k-1;
+            prev=side;
+        }
+        bounds[j+2]=first;
+        minBound=min(minBound,first); maxBound=max(maxBound,first);
+        if(row==0 && first!=0) return false;
+    }
+    if(minBound==maxBound) return false;
+    float low=-1.0,high=1.0;
+    [loop] for(int a=0;a<5;++a)
+        [loop] for(int b=a+1;b<5;++b)
+        {
+            float dd=float(bounds[b]-bounds[a]),dist=float(b-a);
+            low=max(low,(dd-1.0)/dist); high=min(high,(dd+1.0)/dist);
+        }
+    if(low>high+1e-6) return false;
+    float slope=0.5*(low+high),lo=-100.0,hi=100.0;
+    [loop] for(int j=-2;j<=2;++j)
+    {
+        float q=float(bounds[j+2])-slope*float(j);
+        lo=max(lo,q); hi=min(hi,q+1.0);
+    }
+    if(lo>hi+1e-6) return false;
+    float intercept=0.5*(lo+hi),k=abs(slope);
+    float a0=0.5-intercept-0.5*k,a1=0.5-intercept+0.5*k;
+    weight=clamp(k>1e-5?(MorphPrimitive(a1)-MorphPrimitive(a0))/max(k,1e-5):saturate(0.5-intercept),0.0,0.5);
+    width=hi-lo;
+    return true;
+}
+float4 MorphologicalAA(VSOut i,bool mask)
+{
+    uint w,h;gTex0.GetDimensions(w,h);
+    int2 size=int2(w,h),p=clamp(int2(i.pos.xy),int2(0,0),size-1);
+    float4 c=gTex0.Load(int3(p,0));
+    int2 dirs[4]={int2(1,0),int2(-1,0),int2(0,1),int2(0,-1)};
+    float contrasts[4]; float3 neighbors[4]; float maxContrast=0.0;
+    [unroll] for(int n=0;n<4;++n)
+    {
+        neighbors[n]=gTex0.Load(int3(clamp(p+dirs[n],int2(0,0),size-1),0)).rgb;
+        contrasts[n]=MorphContrast(c.rgb,neighbors[n]);
+        maxContrast=max(maxContrast,contrasts[n]);
+    }
+    // Even the largest possible luma range is < the accepted 0.025 threshold.
+    [branch] if(maxContrast<0.012) return mask?float4(0,0,0,1):c;
+    float bestWidth=100.0,bestContrast=0.0,bestWeight=0.0;
+    float3 bestColor=c.rgb; bool found=false;
+    [loop] for(int n=0;n<4;++n)
+    {
+        float contrast=contrasts[n];
+        [branch] if(contrast>=0.04)
+        {
+            float weight,width;
+            if(MorphFit(p,dirs[n],size,c.rgb,neighbors[n],contrast,weight,width))
+            {
+                if(!found||width<bestWidth||(width==bestWidth&&contrast>bestContrast))
+                {
+                    bestWidth=width;bestContrast=contrast;bestWeight=weight;
+                    bestColor=lerp(c.rgb,neighbors[n],weight);found=true;
+                }
+            }
+        }
+    }
+    if(mask) return found?float4(0.0,0.25+1.5*bestWeight,0.25+1.5*bestWeight,1.0):float4(0,0,0,1);
+    float4 accepted=SpanEdgeAA(i,false);
+    if(!found) return accepted;
+    return float4(lerp(accepted.rgb,bestColor,0.75),accepted.a);
+}
+float4 PSMorphAA(VSOut i):SV_Target0{return MorphologicalAA(i,false);}
+float4 PSMorphAAMask(VSOut i):SV_Target0{return MorphologicalAA(i,true);}
+)MAAHLSL";
 
 static size_t QD3D12_TypeSize(GLenum type) {
 	switch (type) {
@@ -4055,7 +4162,12 @@ static void QD3D12_RunUpscalerOrBlit(QD3D12Window& w)
 		w.renderWidth == w.width && w.renderHeight == w.height;
 	UINT aa = nativeDxr ? g_gl.nativeEdgeAA : 0u;
 	ID3D12PipelineState* pso = g_gl.postCopyPSO.Get();
-	if (aa && aa <= 2 && g_gl.postEdgeAAPSO[aa-1])
+	if (aa>=3 && aa<=4 && !g_gl.postEdgeAAPSO[aa-1]) {
+		if(QD3D12_P01Enabled() && g_gl.nativeEdgeAALastSubmitted!=1)
+			Com_Printf("P02B7I2_FALLBACK requested=%u reason=missing_pso\n",aa);
+		aa=1;
+	}
+	if (aa && aa <= 4 && g_gl.postEdgeAAPSO[aa-1])
 		pso = g_gl.postEdgeAAPSO[aa-1].Get();
 	else aa = 0;
 	if (g_gl.nativeEdgeAALastSubmitted != aa) {
@@ -4588,6 +4700,11 @@ static void QD3D12_CompileShaders()
 	g_gl.postPsCopyBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSCopy", "ps_5_0");
 	g_gl.postPsEdgeAABlob[0] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSEdgeAAConservative", "ps_5_0");
 	g_gl.postPsEdgeAABlob[1] = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSEdgeAABalanced", "ps_5_0");
+	// The new shaders use only the existing t0/s0 ABI; no resource-dependent
+	// condition during shader compilation (7I.1 initialization regression).
+	const std::string morphSource=std::string(kQD3D12PostHLSL)+kDWMorphAAHLSL;
+	g_gl.postPsEdgeAABlob[2]=CompileShaderSourceVariant(morphSource.c_str(),"PSMorphAA","ps_5_0");
+	g_gl.postPsEdgeAABlob[3]=CompileShaderSourceVariant(morphSource.c_str(),"PSMorphAAMask","ps_5_0");
 	g_gl.postPsAddBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSAdd", "ps_5_0");
 	g_gl.postPsDepthCopyBlob = CompileShaderSourceVariant(kQD3D12PostHLSL, "PSDepthCopy", "ps_5_0");
 }
@@ -4779,10 +4896,14 @@ static void QD3D12_CreatePSOs()
 	d.DepthStencilState.StencilEnable = FALSE;
 
 	QD3D12_CHECK(g_gl.device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_gl.postCopyPSO)));
-	for (UINT i = 0; i < 2; ++i) {
+	for (UINT i = 0; i < 4; ++i) {
 		d.PS = { g_gl.postPsEdgeAABlob[i]->GetBufferPointer(), g_gl.postPsEdgeAABlob[i]->GetBufferSize() };
-		QD3D12_CHECK(g_gl.device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_gl.postEdgeAAPSO[i])));
+		const HRESULT hr=g_gl.device->CreateGraphicsPipelineState(&d,IID_PPV_ARGS(&g_gl.postEdgeAAPSO[i]));
+		if (i<2) QD3D12_CHECK(hr);
+		else if (FAILED(hr)) QD3D12_Log("P02B7I2 PSO %u unavailable: 0x%08X",i+1,unsigned(hr));
 	}
+	if(QD3D12_P01Enabled()) Com_Printf("P02B7I2_READY candidate=%u mask=%u\n",
+		unsigned(g_gl.postEdgeAAPSO[2].Get()!=nullptr),unsigned(g_gl.postEdgeAAPSO[3].Get()!=nullptr));
 
 	d.PS = { g_gl.postPsAddBlob->GetBufferPointer(), g_gl.postPsAddBlob->GetBufferSize() };
 	d.BlendState.RenderTarget[0].BlendEnable = TRUE;
@@ -5553,6 +5674,8 @@ void QD3D12_Present()
 				QD3D12_P01Sample("aa_bench_native_dxr", g_gl.aaBenchmarkNativeDxrFrame ? 1.0 : 0.0);
 				QD3D12_P01Sample("aa_bench_actual_mode", double(g_gl.aaBenchmarkActualMode));
 			}
+			QD3D12_P01Sample("p02b7i2_aa_requested",double(g_gl.nativeEdgeAA));
+			QD3D12_P01Sample("p02b7i2_aa_actual",double(g_gl.aaBenchmarkActualMode));
 			QD3D12_P01Sample("p02b7_lod_mode",double(g_gl.textureLODMode));
 			QD3D12_P01Sample("p02b7b_cutout_mode",double(g_gl.p02b7CutoutMode));
 			QD3D12_P01Sample("p02b_lightmap_mode", double(g_p02BLightmapAuditMode));
@@ -11337,7 +11460,7 @@ void APIENTRY glNativeEdgeAABenchmarkPhaseui(GLuint phase)
 
 void APIENTRY glNativeEdgeAAModeui(GLuint mode)
 {
-	g_gl.nativeEdgeAA = mode <= 2u ? mode : 0u;
+	g_gl.nativeEdgeAA = mode <= 4u ? mode : 0u;
 }
 
 void APIENTRY glTextureLODModeui(GLuint mode)
