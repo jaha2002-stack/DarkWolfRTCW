@@ -11,6 +11,15 @@
 static void ck(bool x,const char* msg){if(!x){std::fprintf(stderr,"FAIL %s\n",msg);std::exit(1);}}
 int main(){
  {
+ using namespace DW_VisualDefects;
+ for(unsigned m=0;m<=4;++m)ck(independentMode(m)==float(m),"native independent mode exact");
+ for(unsigned m=5;m<=7;++m)ck(independentMode(m)==3.0f+float(m-4)*0.125f && independentMode(m)<3.5f,"cutout probe leaves mode-3 thresholds intact");
+ ck(independentMode(8)==0.0f,"invalid probe disabled");
+ for(unsigned g=0;g<4;++g)for(unsigned m=0;m<16;++m)for(unsigned v=0;v<2;++v)
+   ck(cutoutProbe(g,m,v!=0)==(g!=2&&m==14&&!v),"cutout scope excludes viewmodels and unlit");
+ std::puts("P02B7J5 CUTOUT LIGHT PROBE CONTRACT PASS");
+ }
+ {
  using namespace DW_StaticLight;
  for(int i=0;i<4096;++i)ck(tagged(encode(i))&&id(encode(i))==i,"stationary identity roundtrip");
  ck(!tagged(0)&&!tagged(10)&&!tagged(11)&&!tagged(-1)&&!tagged(0x800000),"ordinary overdraw untouched");
