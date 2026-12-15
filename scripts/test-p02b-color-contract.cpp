@@ -5,10 +5,19 @@
 #include "../src/cgame/dw_p02_aim_viewport.h"
 #include "../src/opengl/dw_def005_blas_arena.h"
 #include "../src/opengl/dw_p02_gloss_mips.h"
+#include "../src/game/dw_p02_static_light.h"
 #include <cstdlib>
 #include <cstdio>
 static void ck(bool x,const char* msg){if(!x){std::fprintf(stderr,"FAIL %s\n",msg);std::exit(1);}}
 int main(){
+ {
+ using namespace DW_StaticLight;
+ for(int i=0;i<4096;++i)ck(tagged(encode(i))&&id(encode(i))==i,"stationary identity roundtrip");
+ ck(!tagged(0)&&!tagged(10)&&!tagged(11)&&!tagged(-1)&&!tagged(0x800000),"ordinary overdraw untouched");
+ ck(!canUse(-1)&&!canUse(0)&&canUse(1)&&canUse(256)&&!canUse(257),"bounded complete reference or legacy fallback");
+ std::puts("P02B7J3 STATIONARY LIGHT ROUTING CONTRACT PASS");
+ }
+
  {
  using namespace DW_GlossMip;
  std::vector<uint8_t> src={20,40,60,0, 100,120,140,64, 200,220,240,128, 80,100,120,255}, out;
