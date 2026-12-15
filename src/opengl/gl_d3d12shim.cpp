@@ -3875,6 +3875,22 @@ static void QD3D12_ExecuteMainCommandListAndWait(QD3D12Window& w)
 	g_gl.frameOwner = &w;
 }
 
+// Submit the recorded raster work before DXR on the same direct queue.
+ // Reset the command LIST only: the allocator and upload ring remain live
+ // until the original end-of-frame fence or a later explicit synchronous drain.
+static void QD3D12_SubmitRasterBeforeLighting(QD3D12Window& w)
+{
+    QD3D12HangScope watch("P02B9B raster queue handoff");
+    QD3D12_CHECK(g_gl.cmdList->Close());
+    ID3D12CommandList* lists[]={g_gl.cmdList.Get()};
+    g_gl.queue->ExecuteCommandLists(1,lists);
+    auto& fr=w.frames[w.frameIndex];
+    fr.fenceValue=QD3D12_SignalQueue();
+    QD3D12_CHECK(g_gl.cmdList->Reset(fr.cmdAlloc.Get(),nullptr));
+    g_gl.frameOpen=true;
+    g_gl.frameOwner=&w;
+}
+
 static void QD3D12_RunRayAIDenoiseIfEnabled(ID3D12GraphicsCommandList* cl, QD3D12Window& w, ID3D12Resource* lightingResource)
 {
 	(void)cl;
@@ -11238,7 +11254,16 @@ void glLightScene(const glP02LightCapture_t* capture)
 		if(!QD3D12_CaptureP02Base(*g_currentWindow,frame)) Com_Printf("P02B6_CAPTURE_FAILED frame=%llu\n",(unsigned long long)frame);
 	}
 
-	if (!glRaytracingBuildScene())
+	const bool captureFrame=capture!=nullptr || QD3D12_IsFinalCaptureRequested();
+    const bool nativeQueueView=!g_currentWindow->isPbuffer && g_currentWindow->swapChain &&
+        g_gl.framePhase==QD3D12_FRAME_LOW_RES && !g_gl.sceneResolvedThisFrame &&
+        g_gl.frameOpen && g_gl.frameOwner==g_currentWindow &&
+        g_gl.upscalerBackend==QD3D12_UPSCALER_NONE &&
+        !g_gl.enableRayAIDenoise && !g_gl.enableFSRRayRegeneration &&
+        !QD3D12_WantsDLSSRayReconstruction() &&
+        g_currentWindow->renderWidth==g_currentWindow->width &&
+        g_currentWindow->renderHeight==g_currentWindow->height;
+    if (!glRaytracingBuildSceneForLighting(nativeQueueView,captureFrame))
 	{
 		QD3D12_P01Fallback("acceleration_structure_unavailable");
 		return;
@@ -11324,7 +11349,10 @@ void glLightScene(const glP02LightCapture_t* capture)
 
 	{
 		QD3D12CpuTimer timer("cpu_raster_before_dxr_ms");
-		QD3D12_ExecuteMainCommandListAndWait(*g_currentWindow);
+        const bool queueOnly=glRaytracingQueueRasterBeforeLighting(nativeQueueView,captureFrame);
+        QD3D12_P01Sample("p02b9b_raster_queued",queueOnly?1.0:0.0);
+        if(queueOnly)QD3D12_SubmitRasterBeforeLighting(*g_currentWindow);
+        else QD3D12_ExecuteMainCommandListAndWait(*g_currentWindow);
 	}
 	cl = g_gl.cmdList.Get();
 
