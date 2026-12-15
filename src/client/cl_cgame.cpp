@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "client.h"
 #include "../game/botlib.h"
+#include "../game/dw_p02_static_light.h"
 
 static dllhandle_t vmHandle = NULL;
 idClientGameVM* cgvm = NULL;
@@ -43,6 +44,34 @@ extern qboolean getCameraInfo(int camNum, int time, float* origin, float* angles
 // RF, this is only used when running a local server
 extern void SV_SendMoveSpeedsToGame( int entnum, char *text );
 extern qboolean SV_GetModelInfo( int clientNum, char *modelName, animModelInfo_t **modelInfo );
+extern int SV_DWCollectStationaryLights(DW_StaticLight::Record* out,int capacity,int clientNum);
+
+// Frame-local read-only light reference. No persistent game entity pointers.
+static DW_StaticLight::Record dwStaticLights[DW_StaticLight::Capacity];
+static int dwStaticLightCount=0,dwLightProbeMode=0,dwStaticSuppressed=0;
+static bool dwLightProbeReady=false;
+static void CL_DWBeginLightProbe()
+{
+    dwStaticLightCount=0;dwStaticSuppressed=0;dwLightProbeReady=false;
+    dwLightProbeMode=0;
+    if(!com_sv_running || !com_sv_running->integer || cls.state!=CA_ACTIVE ||
+       clc.demoplaying || clc.serverAddress.type!=NA_LOOPBACK || !cl.snap.valid ||
+       Cvar_VariableIntegerValue("g_gametype")!=GT_SINGLE_PLAYER ||
+       !Cvar_VariableIntegerValue("r_dxr") || Cvar_VariableIntegerValue("r_smp"))
+        return;
+    dwLightProbeMode=Cvar_VariableIntegerValue("dw_p02LightSource");
+    if(dwLightProbeMode!=1)return;
+    dwStaticLightCount=SV_DWCollectStationaryLights(dwStaticLights,DW_StaticLight::Capacity,cl.snap.ps.clientNum);
+    dwLightProbeReady=DW_StaticLight::canUse(dwStaticLightCount);
+}
+static bool CL_DWHasStationaryLight(int entity)
+{
+    if(!dwLightProbeReady)return false;
+    int lo=0,hi=dwStaticLightCount;
+    while(lo<hi){const int mid=lo+(hi-lo)/2;
+        if(dwStaticLights[mid].entity<entity)lo=mid+1;else hi=mid;}
+    return lo<dwStaticLightCount && dwStaticLights[lo].entity==entity;
+}
 
 
 /*
@@ -761,6 +790,7 @@ public:
 	virtual void R_ClearScene(void) override
 	{
 		re.ClearScene();
+		CL_DWBeginLightProbe();
 	}
 
 	virtual void R_AddRefEntityToScene(const refEntity_t* ent) override
@@ -785,6 +815,15 @@ public:
 
 	virtual void R_AddLightToScene(const vec3_t org, float intensity, float r, float g, float b, int overdraw) override
 	{
+		// Mode 3 is the explicit camera-fill-only control, not a production fix.
+		if(dwLightProbeMode==3)return;
+		if(DW_StaticLight::tagged(overdraw)){
+			if(CL_DWHasStationaryLight(DW_StaticLight::id(overdraw))){
+				++dwStaticSuppressed;
+				return;
+			}
+			overdraw=0; // preserve exact original submission when feature is OFF
+		}
 		re.AddLightToScene(org, intensity, r, g, b, overdraw);
 	}
 
@@ -800,6 +839,21 @@ public:
 
 	virtual void R_RenderScene(const refdef_t* fd) override
 	{
+		if(dwLightProbeReady && fd && !(fd->rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL))){
+			// Authoritative stationary reference; moving/transient sources use
+			// their original route. No PVS or snapshot capacity changes.
+			for(int i=0;i<dwStaticLightCount;++i){
+				const auto& light=dwStaticLights[i];
+				re.AddLightToScene(light.origin,light.radius,light.color[0],light.color[1],light.color[2],0);
+			}
+			static int lastLog=-1000;
+			const int now=Sys_Milliseconds();
+			if(now-lastLog>=1000){
+				lastLog=now;
+				Com_Printf("P02B7J3_STATIC count=%d replaced=%d mode=%d\n",dwStaticLightCount,dwStaticSuppressed,dwLightProbeMode);
+			}
+			dwLightProbeReady=false;
+		}
 		re.RenderScene(fd);
 	}
 
