@@ -585,6 +585,8 @@ typedef struct {
 	int dirty;
 
 	glfog_t glFog;                  // fog parameters	//----(SA)	added
+    struct drawSurf_s* p03b3Offscreen;
+    int p03b3Count, p03b3Dropped;
 
 } viewParms_t;
 
@@ -1398,6 +1400,8 @@ void R_DecomposeSort( unsigned sort, int *entityNum, shader_t **shader,
 
 // GR - add tessellation flag
 bool R_DXRPersonalShadow(const trRefEntity_t* ent);
+bool R_P03B3WantOffscreen(const trRefEntity_t* ent);
+void R_P03B3QueueOffscreen(surfaceBase_t* surface, shader_t* shader,int fogNum,int atiTess,int surfaceId,trDXRMesh_t* mesh,GeometryFlag_t flag=GEOMETRY_FLAG_NONE);
 bool R_DXRIsAdditiveEffect(const shader_t* shader);
 void R_AddDrawSurf( surfaceBase_t *surface, shader_t *shader, int fogIndex, int dlightMap, int atiTess, int dxrSurfaceId = -1, trDXRMesh_t* dxrMesh = NULL, GeometryFlag_t flag = GEOMETRY_FLAG_NONE, bool dxrShadowOnly = false);
 
@@ -1913,6 +1917,8 @@ typedef enum {
 // on an SMP machine
 typedef struct {
 	drawSurf_t drawSurfs[MAX_DRAWSURFS];
+    drawSurf_t p03b3Offscreen[2048];
+    int p03b3Used;
 	dlight_t dlights[MAX_DLIGHTS];
 	corona_t coronas[MAX_CORONAS];          //----(SA)
 	trRefEntity_t entities[MAX_ENTITIES];

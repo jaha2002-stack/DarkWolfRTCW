@@ -203,7 +203,8 @@ void R_MDRAddAnimSurfaces(trRefEntity_t* ent) {
 	// is outside the view frustum.
 	//
 	cull = R_MDRCullModel(header, ent);
-	if (cull == CULL_OUT && !dxrShadowOnly) {
+	const bool p03b3Offscreen=cull==CULL_OUT && !dxrShadowOnly && R_P03B3WantOffscreen(ent);
+	if (cull == CULL_OUT && !dxrShadowOnly && !p03b3Offscreen) {
 		return;
 	}
 
@@ -222,7 +223,7 @@ void R_MDRAddAnimSurfaces(trRefEntity_t* ent) {
 	}
 
 	// set up lighting
-	if (!personalModel || r_shadows->integer > 1)
+	if (!p03b3Offscreen && (!personalModel || r_shadows->integer > 1))
 	{
 		R_SetupEntityLighting(&tr.refdef, ent);
 	}
@@ -258,7 +259,9 @@ void R_MDRAddAnimSurfaces(trRefEntity_t* ent) {
 
 		// we will add shadows even if the main object isn't visible in the view
 
-		if (!personalModel)
+		if(p03b3Offscreen)
+            R_P03B3QueueOffscreen((surfaceBase_t*)surface,shader,fogNum,ATI_TESS_TRUFORM,i,&ent->dxrMesh,GEOMETRY_FLAG_SKELETAL);
+        else if (!personalModel)
 			R_AddDrawSurf((surfaceBase_t *)surface, shader, fogNum, qfalse, ATI_TESS_TRUFORM, i, &ent->dxrMesh, GEOMETRY_FLAG_SKELETAL);
 		else if (dxrShadowOnly && shader->sort == SS_OPAQUE)
 			R_AddDrawSurf((surfaceBase_t *)surface, shader, fogNum, qfalse, ATI_TESS_TRUFORM, i, &ent->dxrPersonalShadowMesh, GEOMETRY_FLAG_SKELETAL, true);

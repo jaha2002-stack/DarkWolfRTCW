@@ -346,14 +346,15 @@ void R_AddMDCSurfaces( trRefEntity_t *ent ) {
 	// is outside the view frustum.
 	//
 	cull = R_CullModel( header, ent );
-	if (cull == CULL_OUT && !dxrShadowOnly) {
+	const bool p03b3Offscreen=cull==CULL_OUT && !dxrShadowOnly && R_P03B3WantOffscreen(ent);
+	if (cull == CULL_OUT && !dxrShadowOnly && !p03b3Offscreen) {
 		return;
 	}
 
 	//
 	// set up lighting now that we know we aren't culled
 	//
-	if ( !personalModel || r_shadows->integer > 1 ) {
+	if ( !p03b3Offscreen && (!personalModel || r_shadows->integer > 1) ) {
 		R_SetupEntityLighting( &tr.refdef, ent );
 	}
 
@@ -409,7 +410,7 @@ void R_AddMDCSurfaces( trRefEntity_t *ent ) {
 		// we will add shadows even if the main object isn't visible in the view
 
 		// stencil shadows can't do personal models unless I polyhedron clip
-		if ( !personalModel
+		if ( !p03b3Offscreen && !personalModel
 			 && r_shadows->integer == 2
 			 && fogNum == 0
 			 && !( ent->e.renderfx & ( RF_NOSHADOW | RF_DEPTHHACK ) )
@@ -435,7 +436,9 @@ void R_AddMDCSurfaces( trRefEntity_t *ent ) {
 //----(SA)	done testing
 
 		// don't add third_person objects if not viewing through a portal
-		if ( !personalModel ) {
+		if (p03b3Offscreen) {
+            R_P03B3QueueOffscreen((surfaceBase_t*)surface,shader,fogNum,tr.currentModel->ATI_tess,i,&ent->dxrMesh);
+        } else if ( !personalModel ) {
 // GR - tessellate according to model capabilities
 			R_AddDrawSurf( (surfaceBase_t*)surface, shader, fogNum, qfalse, tr.currentModel->ATI_tess, i, &ent->dxrMesh);
 		} else if (dxrShadowOnly && shader->sort == SS_OPAQUE) {

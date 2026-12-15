@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "dw_p02_visual_defect_contract.h"
 #include "dw_p03b_animated_contract.h"
 #include "dw_p03b2_coverage_contract.h"
+#include "dw_p03b3_offscreen_contract.h"
 #include "../opengl/gl_d3d12profile.h"
 
 backEndData_t   *backEndData[SMP_FRAMES];
@@ -1080,7 +1081,7 @@ bool RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 }
 
 
-static bool s_p03bCandidate=false, s_p03bOpen=false, s_p03b2Coverage=false;
+static bool s_p03bCandidate=false, s_p03bOpen=false, s_p03b2Coverage=false, s_p03b3Coverage=false;
 static unsigned s_p03bFormats[4]{}, s_p03bFailures=0,s_p03bLate=0;
 static void RB_P03BFinish()
 {
@@ -1125,27 +1126,34 @@ static void RB_UpdateDrawSurfDXR(const drawSurf_t& draw, const orientationr_t& e
 
 // P03B.2: collect eligible late animated geometry before the first ray pass.
 // This is a CPU tessellation-only pass. The normal sorted raster list is untouched.
-static bool RB_P03B2LateProxy(const shader_t* sh)
+static DW_P03B3::Exclusion RB_P03B3Classify(const shader_t* sh)
 {
+    using E=DW_P03B3::Exclusion;
     if(sh->remappedShader) sh=sh->remappedShader;
-    if(sh->isSky || sh->polygonOffset || R_DXRIsAdditiveEffect(sh)) return false;
+    if(sh->isSky) return E::sky;
+    if(sh->polygonOffset) return E::overlay;
+    if(R_DXRIsAdditiveEffect(sh)) return E::additive;
+    bool hasStage=false;
     for(int i=0;i<sh->numUnfoggedPasses;++i){
         const auto* st=sh->stages[i];
         if(!st || !st->active || st->isDetail) continue;
+        hasStage=true;
         const unsigned b=st->stateBits;
         if(DW_P03B2::lateProxy((b&GLS_DEPTHMASK_TRUE)!=0,(b&GLS_ATEST_BITS)!=0,
-            (b&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS))!=0,false)) return true;
+            (b&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS))!=0,false)) return E::eligible;
     }
-    return false;
+    return hasStage?E::blendOrNoDepth:E::noStage;
 }
-static void RB_P03B2CollectLate(const drawSurf_t* draws,int count)
+static void RB_P03B2CollectLate(const drawSurf_t* draws,int count,bool offscreen=false)
 {
     if(!s_p03bOpen || !s_p03b2Coverage) return;
     unsigned late=0,eligible=0,captured=0,excluded=0,failed=0;
+    unsigned reason[9]{};
+    unsigned formats[4]{};
     if(tess.numIndexes || tess.numVertexes || (r_bonesDebug && r_bonesDebug->integer)){
-        QD3D12_P01Sample("p03b2_prepass_skipped",1.0);return;
+        QD3D12_P01Sample(offscreen?"p03b3_offscreen_skipped":"p03b2_prepass_skipped",1.0);return;
     }
-    QD3D12CpuTimer timer("cpu_p03b2_late_geometry_ms");
+    QD3D12CpuTimer timer(offscreen?"cpu_p03b3_offscreen_ms":"cpu_p03b2_late_geometry_ms");
     trRefEntity_t* previous=backEnd.currentEntity;
     const float originalTime=backEnd.refdef.floatTime;
     const orientationr_t oldOrientation=backEnd.or;
@@ -1156,14 +1164,16 @@ static void RB_P03B2CollectLate(const drawSurf_t* draws,int count)
         if(type!=SF_MD3 && type!=SF_MDC && type!=SF_MDS && type!=SF_MDR) continue;
         shader_t* shader;int entityNum,fogNum,dlighted,atiTess;
         R_DecomposeSort(draw.sort,&entityNum,&shader,&fogNum,&dlighted,&atiTess);
-        if(!shader || shader->sort<=SS_OPAQUE) continue;
+        if(!shader || (!offscreen && shader->sort<=SS_OPAQUE)) continue;
         ++late;
-        if(entityNum<0 || entityNum>=backEnd.refdef.num_entities ||
-           shader==tr.shadowShader || shader->sort==SS_STENCIL_SHADOW ||
-           !RB_P03B2LateProxy(shader)){++excluded;continue;}
+        using E=DW_P03B3::Exclusion;
+        E why=RB_P03B3Classify(shader);
+        if(entityNum<0 || entityNum>=backEnd.refdef.num_entities) why=E::invalidEntity;
+        else if(shader==tr.shadowShader || shader->sort==SS_STENCIL_SHADOW) why=E::legacyShadow;
+        if(why!=E::eligible){++excluded;++reason[int(why)];continue;}
         auto* ent=&backEnd.refdef.entities[entityNum];
         if(ent->e.reType!=RT_MODEL || (ent->e.renderfx&(RF_FIRST_PERSON|RF_DEPTHHACK|RF_THIRD_PERSON))){
-            ++excluded;continue;
+            ++excluded;++reason[int(E::invalidEntity)];continue;
         }
         ++eligible;
         backEnd.currentEntity=ent;
@@ -1177,17 +1187,29 @@ static void RB_P03B2CollectLate(const drawSurf_t* draws,int count)
         rb_surfaceTable[type](draw.surface);
         RB_UpdateDrawSurfDXR(draw,transform,0,0,batch);
         const unsigned after=s_p03bFormats[0]+s_p03bFormats[1]+s_p03bFormats[2]+s_p03bFormats[3];
-        if(after>before) ++captured;else ++failed;
+        if(after>before){++captured;++formats[type==SF_MD3?0:type==SF_MDC?1:type==SF_MDS?2:3];}else ++failed;
         tess.numVertexes=tess.numIndexes=0;
     }
     backEnd.currentEntity=previous;
     backEnd.refdef.floatTime=originalTime;
     backEnd.or=oldOrientation;
-    QD3D12_P01Sample("p03b2_late_total",double(late));
-    QD3D12_P01Sample("p03b2_late_eligible",double(eligible));
-    QD3D12_P01Sample("p03b2_late_captured",double(captured));
-    QD3D12_P01Sample("p03b2_late_excluded",double(excluded));
-    QD3D12_P01Sample("p03b2_late_failed",double(failed));
+    QD3D12_P01Sample(offscreen?"p03b3_offscreen_total":"p03b2_late_total",double(late));
+    QD3D12_P01Sample(offscreen?"p03b3_offscreen_eligible":"p03b2_late_eligible",double(eligible));
+    QD3D12_P01Sample(offscreen?"p03b3_offscreen_captured":"p03b2_late_captured",double(captured));
+    QD3D12_P01Sample(offscreen?"p03b3_offscreen_excluded":"p03b2_late_excluded",double(excluded));
+    QD3D12_P01Sample(offscreen?"p03b3_offscreen_failed":"p03b2_late_failed",double(failed));
+    static const char* names[8]={"sky","overlay","additive","blend_or_no_depth","no_stage","legacy_shadow","invalid_entity","unsupported_surface"};
+    for(int i=1;i<9;++i){
+        char key[96];
+        snprintf(key,sizeof(key),"p03b3_%s_excl_%s",offscreen?"offscreen":"late",names[i-1]);
+        QD3D12_P01Sample(key,double(reason[i]));
+    }
+    if(offscreen){
+        QD3D12_P01Sample("p03b3_offscreen_md3",double(formats[0]));
+        QD3D12_P01Sample("p03b3_offscreen_mdc",double(formats[1]));
+        QD3D12_P01Sample("p03b3_offscreen_mds",double(formats[2]));
+        QD3D12_P01Sample("p03b3_offscreen_mdr",double(formats[3]));
+    }
 }
 
 /*
@@ -1768,18 +1790,26 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	RB_UpdatePersonalShadows(drawSurfs, numDrawSurfs);
     RB_P03BFinish();
     const int p03bMode=ri.Cvar_Get("dw_p03Animated","0",0)->integer;
-    s_p03bCandidate=(p03bMode==1 || p03bMode==2) && !glConfig.smpActive;
-    s_p03b2Coverage=s_p03bCandidate && p03bMode==2;
+    s_p03bCandidate=(p03bMode>=1 && p03bMode<=3) && !glConfig.smpActive;
+    s_p03b2Coverage=s_p03bCandidate && p03bMode>=2;
+    s_p03b3Coverage=s_p03bCandidate && p03bMode==3;
     s_p03bLate=s_p03bFailures=0;
     for(auto& count:s_p03bFormats) count=0;
     const bool mainGeometryView=!(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)) && !backEnd.viewParms.isPortal;
     if(mainGeometryView && r_dxr && r_dxr->integer){
         QD3D12_P01Sample("p03b_mode",s_p03bCandidate?1.0:0.0);
         QD3D12_P01Sample("p03b2_mode",s_p03b2Coverage?1.0:0.0);
+        QD3D12_P01Sample("p03b3_mode",s_p03b3Coverage?1.0:0.0);
         QD3D12_P01Sample("p03a_mode",R_P03BrushOwnershipActive()?1.0:0.0);
         QD3D12_P01Sample("p03b_debug",r_dxrDebugEffect?double(r_dxrDebugEffect->integer):0.0);
         if(s_p03bCandidate){glRaytracingP03BeginAnimated();s_p03bOpen=true;}
         if(s_p03b2Coverage) RB_P03B2CollectLate(drawSurfs,numDrawSurfs);
+        if(s_p03b3Coverage){
+            QD3D12_P01Sample("p03b3_offscreen_queued",double(backEnd.viewParms.p03b3Count));
+            QD3D12_P01Sample("p03b3_offscreen_dropped",double(backEnd.viewParms.p03b3Dropped));
+            if(backEnd.viewParms.p03b3Count>0 && backEnd.viewParms.p03b3Offscreen)
+                RB_P03B2CollectLate(backEnd.viewParms.p03b3Offscreen,backEnd.viewParms.p03b3Count,true);
+        }
     }
     if(R_P03BrushOwnershipActive() && r_dxr && r_dxr->integer && !glConfig.smpActive && !backEnd.viewParms.isPortal && !(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)))
         R_P03SyncBrushInstances(backEnd.refdef);

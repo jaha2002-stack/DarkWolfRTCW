@@ -1,5 +1,6 @@
 #include "../src/renderer/dw_p03b_animated_contract.h"
 #include "../src/renderer/dw_p03b2_coverage_contract.h"
+#include "../src/renderer/dw_p03b3_offscreen_contract.h"
 #include <cassert>
 #include <cstdio>
 int main(){
@@ -14,5 +15,8 @@ int main(){
  assert(smokeLimit(1024,true,true)==4096&&smokeLimit(1024,false,true)==1024&&smokeLimit(1024,true,false)==1024&&smokeLimit(8192,true,true)==8192);
  assert(smokeFade(1024,1024,4096)==1&&smokeFade(3072,1024,4096)==1&&smokeFade(4096,1024,4096)==0);
  assert(std::abs(smokeFade(3584,1024,4096)-.5f)<.001f);
- std::puts("P03B2 membership, coverage and smoke range contracts PASS");
+ using namespace DW_P03B3;
+ assert(queueRoom(0,0)&&queueRoom(viewLimit-1,frameLimit-1));
+ assert(!queueRoom(viewLimit,0)&&!queueRoom(0,frameLimit)&&!queueRoom(-1,0));
+ std::puts("P03B3 membership, material, smoke and queue budget contracts PASS");
 }

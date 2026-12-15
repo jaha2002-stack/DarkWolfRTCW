@@ -65,6 +65,7 @@ void R_ToggleSmpFrame( void ) {
 	}
 
 	backEndData[tr.smpFrame]->commands.used = 0;
+    backEndData[tr.smpFrame]->p03b3Used=0;
 
 	r_firstSceneDrawSurf = 0;
 

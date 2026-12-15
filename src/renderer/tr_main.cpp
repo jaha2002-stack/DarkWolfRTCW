@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "tr_local.h"
+#include "dw_p03b3_offscreen_contract.h"
 #include "../opengl/gl_d3d12profile.h"
 #include "../opengl/dw_p02_fog_contract.h"
 
@@ -1581,6 +1582,29 @@ recurse:
 
 //==========================================================================================
 
+
+bool R_P03B3WantOffscreen(const trRefEntity_t* ent)
+{
+    return ent && r_dxr && r_dxr->integer && !glConfig.smpActive && !r_smp->integer &&
+        ri.Cvar_Get("dw_p03Animated","0",0)->integer==3 &&
+        !tr.viewParms.isPortal && !(tr.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)) &&
+        ent->e.reType==RT_MODEL && !(ent->e.renderfx&(RF_FIRST_PERSON|RF_DEPTHHACK|RF_THIRD_PERSON));
+}
+void R_P03B3QueueOffscreen(surfaceBase_t* surface,shader_t* shader,int fogNum,int atiTess,int surfaceId,trDXRMesh_t* mesh,GeometryFlag_t flag)
+{
+    auto& view=tr.viewParms;
+    auto& data=*backEndData[tr.smpFrame];
+    static_assert(sizeof(data.p03b3Offscreen)/sizeof(data.p03b3Offscreen[0])==DW_P03B3::frameLimit,"P03B3 frame capacity");
+    if(!view.p03b3Offscreen || !DW_P03B3::queueRoom(view.p03b3Count,data.p03b3Used)){
+        ++view.p03b3Dropped;return;
+    }
+    auto& draw=data.p03b3Offscreen[data.p03b3Used++];
+    draw.sort=(shader->sortedIndex<<QSORT_SHADERNUM_SHIFT) |
+        (atiTess<<QSORT_ATI_TESS_SHIFT) | tr.shiftedEntityNum | (fogNum<<QSORT_FOGNUM_SHIFT);
+    draw.surface=surface;draw.dxrMesh=mesh;draw.dxrSurfaceId=surfaceId;
+    draw.geoFlag=flag;draw.dxrShadowOnly=false;
+    ++view.p03b3Count;
+}
 bool R_DXRPersonalShadow(const trRefEntity_t* ent)
 {
 	return r_dxr && r_dxr->integer &&
@@ -1934,6 +1958,13 @@ void R_RenderView( viewParms_t *parms ) {
 	tr.viewCount++;
 
 	tr.viewParms = *parms;
+    tr.viewParms.p03b3Offscreen=nullptr;
+    tr.viewParms.p03b3Count=tr.viewParms.p03b3Dropped=0;
+    if(!tr.viewParms.isPortal && !(tr.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL))){
+        auto& data=*backEndData[tr.smpFrame];
+        if(data.p03b3Used>=0 && data.p03b3Used<DW_P03B3::frameLimit)
+            tr.viewParms.p03b3Offscreen=data.p03b3Offscreen+data.p03b3Used;
+    }
 	tr.viewParms.frameSceneNum = tr.frameSceneNum;
 	tr.viewParms.frameCount = tr.frameCount;
 
