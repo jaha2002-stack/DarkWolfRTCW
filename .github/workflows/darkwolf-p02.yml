@@ -1,8 +1,8 @@
-name: DarkWolf P02B.7J.3 Stationary Light Source Reference
+name: DarkWolf P02B.7J.4 Stationary Light Stability and Optimization
 
 on:
   push:
-    branches: [research/p02b-7j3-stationary-light-source]
+    branches: [research/p02b-7j4-stationary-light-opt]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -94,7 +94,7 @@ jobs:
           }
           if ($profile -match 'g_dwPlayerCapsule|g_dwCollisionAudit') { throw 'Collision diagnostic mode remains' }
           if ('set r_dxrTextureLODMode 9' -notin $profile) { throw 'Accepted F3 sampling mode missing' }
-          $keys=@('bind F1 "set r_dxrDynamicLights 1; set r_dxrMaxLights 16; set dw_p02LightSource 0; echo P02B7J3_BASE"','bind F2 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 1; echo P02B7J3_STATIC_REFERENCE"','bind F3 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 0; echo P02B7J3_PVS_REFERENCE"','bind F4 "set r_dxrDynamicLights 1; set r_dxrMaxLights 16; set dw_p02LightSource 3; echo P02B7J3_CAMERA_ONLY"')
+          $keys=@('bind F1 "set r_dxrDynamicLights 1; set r_dxrMaxLights 16; set dw_p02LightSource 0; echo P02B7J4_BASE"','bind F2 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 1; echo P02B7J4_FULL_REFERENCE"','bind F3 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 2; echo P02B7J4_INFLUENCE_128"','bind F4 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 4; echo P02B7J4_INFLUENCE_256"')
           foreach ($line in $keys) { if ($line -notin $profile) { throw "Missing exact reference binding: $line" } }
           if ('set dw_p02LightSource 0' -notin $profile -or @($profile -match '^bind F[1-4] ').Count -ne 4 -or @($profile -match '^bind F5 ').Count) { throw 'Incorrect diagnostic defaults or save binding' }
           # DXR HLSL intentionally changes in 7G.2; candidate hash and both DXC targets are verified above.
@@ -284,16 +284,24 @@ jobs:
             if (!$cl.Contains($needle)) { throw "Missing local adapter contract: $needle" }
           }
           if (!$cg.Contains('DW_StaticLight::encode(s1->number)')) { throw 'Exact stationary ID route missing' }
-          Write-Host 'Protected renderer/HLSL/geometry, gameplay snapshots and save format unchanged; bounded diagnostic adapter PASS'
+          $parent='9d6d86663124c813bc1bc9057430998ef2880c5f'
+          $increment=@(git diff --name-only $parent HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare owner-tested F2 parent' }
+          $scope=@('.github/workflows/darkwolf-p02.yml','src/game/dw_p02_static_light.h','src/client/cl_cgame.cpp','scripts/test-p02b-color-contract.cpp','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md')
+          foreach ($file in $increment) { if ($file -notin $scope) { throw "Unexpected incremental change: $file" } }
+          foreach ($needle in @('dwQueuedLights[MAX_GENTITIES]','optimized?MAX_GENTITIES:DW_StaticLight::Capacity','DW_StaticLight::fitsUpload(kept,other)','frustum.keep(dwStaticLights[i],scale,guard)','const bool fullBudget','if(use && DW_StaticLight::tagged','P02B7J4_OPT','P02B7J4_FALLBACK')) {
+            if (!$cl.Contains($needle)) { throw "Missing optimized adapter contract: $needle" }
+          }
+          Write-Host 'Protected renderer/HLSL/geometry, gameplay snapshots and save format unchanged; conservative selection candidate verified'
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload P02B7J3 reference test package
+      - name: Upload P02B7J4 optimized stationary-light test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-7J3-Stationary-Light-Reference-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-7J4-Stationary-Light-Optimization-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
