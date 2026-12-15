@@ -45,7 +45,7 @@ CG_ResetEntity
 static unsigned s_p03Generation[MAX_GENTITIES]{};
 void CG_P03Tag(refEntity_t* ent,int number,int role)
 {
-    if(!ent || number<0 || number>=MAX_GENTITIES || role<DW_P03_ROLE_GENERAL || role>DW_P03_ROLE_HEAD) return;
+    if(!ent || number<0 || number>=MAX_GENTITIES || role<DW_P03_ROLE_GENERAL || role>DW_P03_ROLE_MAX) return;
     if(!s_p03Generation[number]) s_p03Generation[number]=1;
     ent->p03IdentityTag=DW_P03_IDENTITY_MAGIC|unsigned(role);
     ent->p03EntityNumber=number;

@@ -2089,7 +2089,7 @@ qboolean CG_DrawRealWeapons( centity_t *cent ) {
 CG_AddWeaponWithPowerups
 ========================
 */
-static void CG_AddWeaponWithPowerups( refEntity_t *gun, int powerups, playerState_t *ps, centity_t *cent ) {
+static void CG_AddWeaponWithPowerups( refEntity_t *gun, int powerups, playerState_t *ps, centity_t *cent, int p03Role=0 ) {
 
 
 	// add powerup effects
@@ -2097,7 +2097,11 @@ static void CG_AddWeaponWithPowerups( refEntity_t *gun, int powerups, playerStat
 		gun->customShader = cgs.media.invisShader;
 		sys->R_AddRefEntityToScene( gun );
 	} else {
-		sys->R_AddRefEntityToScene( gun );
+        if(!ps && p03Role){
+            refEntity_t stable=*gun;
+            CG_P03Tag(&stable,cent->currentState.number,p03Role);
+            sys->R_AddRefEntityToScene(&stable);
+        } else sys->R_AddRefEntityToScene(gun);
 
 		if ( powerups & ( 1 << PW_BATTLESUIT ) ) {
 			gun->customShader = cgs.media.battleWeaponShader;
@@ -2653,7 +2657,7 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 	}
 
 	if ( drawpart && drawrealweap ) {
-		CG_AddWeaponWithPowerups( &gun, cent->currentState.powerups, ps, cent );
+		CG_AddWeaponWithPowerups( &gun, cent->currentState.powerups, ps, cent, DW_P03_ROLE_WEAPON );
 	}
 
 	if ( isPlayer ) {
@@ -2751,7 +2755,7 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 
 				barrel.hModel = weapon->wpPartModels[W_TP_MODEL][W_PART_1];
 				CG_PositionRotatedEntityOnTag( &barrel, &gun, "tag_barrel" );
-				CG_AddWeaponWithPowerups( &barrel, cent->currentState.powerups, ps, cent );
+				CG_AddWeaponWithPowerups( &barrel, cent->currentState.powerups, ps, cent, DW_P03_ROLE_BARREL );
 			}
 		}
 	}
@@ -2763,7 +2767,7 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 				barrel.hModel = weapon->modModel[0];
 				if ( barrel.hModel ) {
 					CG_PositionEntityOnTag( &barrel, &gun, "tag_scope", 0, NULL );
-					CG_AddWeaponWithPowerups( &barrel, cent->currentState.powerups, ps, cent );
+					CG_AddWeaponWithPowerups( &barrel, cent->currentState.powerups, ps, cent, DW_P03_ROLE_BARREL );
 				}
 			}
 		}

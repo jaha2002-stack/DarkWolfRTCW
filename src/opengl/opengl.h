@@ -1784,6 +1784,8 @@ void                       glRaytracingEndPersonalShadows(void);
 glRaytracingMeshHandle_t   glRaytracingCreateMesh(const glRaytracingMeshDesc_t* desc);
 int                        glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytracingMeshDesc_t* desc, bool comparePose = false);
 void                       glRaytracingDeleteMesh(glRaytracingMeshHandle_t meshHandle);
+bool                       glRaytracingP03CanReclaim();
+void                       glRaytracingP03ReclaimMesh(glRaytracingMeshHandle_t handle);
 
 glRaytracingInstanceHandle_t glRaytracingCreateInstance(const glRaytracingInstanceDesc_t* desc);
 int                          glRaytracingUpdateInstance(glRaytracingInstanceHandle_t instanceHandle, const glRaytracingInstanceDesc_t* desc);

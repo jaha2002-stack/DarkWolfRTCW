@@ -2,7 +2,7 @@
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 Remove-Item Env:DARKWOLF_DEF005_LEGACY -ErrorAction SilentlyContinue
-Write-Host 'P03C.1: F1 P02 geometry; F6 P03B.3; F2 stable owner identity. Accepted F11 smoke active from launch; F10 reference only. Each restarts renderer automatically. F3 diagnostic, F4 normal, F5 save unchanged, F7 Escape1, F8 Factory, F9 Forest, F12 screenshot. Exit normally for evidence ZIP.'
+Write-Host 'P03C.2: F1 P02 geometry; F6 P03C.1; F2 extended identity and reclamation. Accepted F11 smoke active from launch; F10 reference only. Each restarts renderer automatically. F3 diagnostic, F4 normal, F5 save unchanged, F7 Escape1, F8 Factory, F9 Forest, F12 screenshot. Exit normally for evidence ZIP.'
 try {
- & (Join-Path $root 'collect-test-windows.ps1') -GameRoot $root -Executable WolfSP.exe -Profile p03-geometry.cfg -Label P03C1-Stable-Identity -OutputRoot (Join-Path $root 'p03-results') -Telemetry -PersistResolution -HangDiagnostics -Dred -TimeoutSeconds 3600
+ & (Join-Path $root 'collect-test-windows.ps1') -GameRoot $root -Executable WolfSP.exe -Profile p03-geometry.cfg -Label P03C2-Identity-Lifecycle -OutputRoot (Join-Path $root 'p03-results') -Telemetry -PersistResolution -HangDiagnostics -Dred -TimeoutSeconds 3600
 } catch { Write-Warning $_.Exception.Message; exit 1 }

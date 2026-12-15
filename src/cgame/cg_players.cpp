@@ -5018,7 +5018,7 @@ void CG_Player( centity_t *cent ) {
 
 		acc.hModel = cgs.media.thirdPersonBinocModel;
 		CG_PositionEntityOnTag( &acc, &torso, "tag_weapon", 0, NULL );
-		CG_AddRefEntityWithPowerups( &acc, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir );
+		CG_AddRefEntityWithPowerups( &acc, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir, DW_P03_ROLE_BINOC );
 	}
 
 	if ( ( cent->currentState.clientNum != cg.snap->ps.clientNum ) &&
@@ -5026,7 +5026,7 @@ void CG_Player( centity_t *cent ) {
 
 		acc.hModel = cgs.media.cigModel;
 		CG_PositionEntityOnTag( &acc, &torso, "tag_weapon2", 0, NULL );
-		CG_AddRefEntityWithPowerups( &acc, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir );
+		CG_AddRefEntityWithPowerups( &acc, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir, DW_P03_ROLE_CIG );
 
 		// smoke
 		if ( !cg_paused.integer ) {    // don't add while paused
@@ -5051,7 +5051,7 @@ void CG_Player( centity_t *cent ) {
 			angles[YAW] = CG_SpinnerSpinAngle( cent );
 			AnglesToAxis( angles, acc.axis );
 			CG_PositionRotatedEntityOnTag( &acc, &legs, "tag_spinner" );
-			CG_AddRefEntityWithPowerups( &acc, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir );
+			CG_AddRefEntityWithPowerups( &acc, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir, DW_P03_ROLE_SPINNER );
 		}
 	}
 //----(SA)	modified
@@ -5171,7 +5171,7 @@ void CG_Player( centity_t *cent ) {
 				}
 			}
 
-			CG_AddRefEntityWithPowerups( &acc, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir );
+			CG_AddRefEntityWithPowerups( &acc, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir, DW_P03_ROLE_ARMOR_BASE+i );
 		}
 	} else if ( cent->currentState.aiChar == AICHAR_WARZOMBIE &&
 				( !Q_strcasecmp( (char *)ci->modelInfo->modelname, "dark" ) ) ) {
@@ -5241,7 +5241,7 @@ int parts[] = { 34,
 		for(i=0;i<16;i++) {
 			acc.hModel = cgs.media.superArmor[parts[i]];
 			CG_PositionEntityOnTag( &acc, &torso, tags[i], 0, NULL);
-			CG_AddRefEntityWithPowerups( &acc, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir );
+			CG_AddRefEntityWithPowerups( &acc, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir, DW_P03_ROLE_WARARMOR_BASE+i );
 		}
 */
 //
@@ -5332,7 +5332,7 @@ int parts[] = { 34,
 			continue;
 		}
 
-		CG_AddRefEntityWithPowerups( &acc, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir );
+		CG_AddRefEntityWithPowerups( &acc, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir, DW_P03_ROLE_ACCESSORY_BASE+i );
 	}
 
 	for ( i = 0; i < 8; i++ ) {
@@ -5351,7 +5351,7 @@ int parts[] = { 34,
 
 		}
 		CG_PositionEntityOnTag( &acc, &legs, va( "tag_animscript%s", i ), 0, NULL );
-		CG_AddRefEntityWithPowerups( &acc, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir );
+		CG_AddRefEntityWithPowerups( &acc, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir, DW_P03_ROLE_ANIMPART_BASE+i );
 	}
 
 

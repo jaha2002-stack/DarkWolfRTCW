@@ -1099,21 +1099,22 @@ struct P03CEntry {
 };
 static std::map<DW_P03C::Key,P03CEntry> s_p03cEntries;
 static uint64_t s_p03cEpoch=0;
-static bool s_p03cMode=false;
+static bool s_p03cMode=false,s_p03c2Mode=false;
 struct P03CStats {
+    unsigned reclaimed=0,reclaimedMeshes=0,reclaimDeferred=0;
     unsigned created=0,reused=0,relocated=0,historyValid=0,historyReset=0,
         conflicts=0,capacityFallback=0,untagged=0,stableSurfaces=0;
 };
 static P03CStats s_p03cStats;
 void R_P03CReset()
 {
-    s_p03cEntries.clear();s_p03cEpoch=0;s_p03cMode=false;
+    s_p03cEntries.clear();s_p03cEpoch=0;s_p03cMode=false;s_p03c2Mode=false;
     s_p03cStats=P03CStats{};
 }
 static P03CEntry* RB_P03CSelect(const float* matrix)
 {
     const auto& ent=backEnd.currentEntity->e;
-    if(!DW_P03C::valid(ent.p03IdentityTag,ent.p03Generation,ent.p03EntityNumber,MAX_GENTITIES)){
+    if(!DW_P03C::valid(ent.p03IdentityTag,ent.p03Generation,ent.p03EntityNumber,MAX_GENTITIES) || (!s_p03c2Mode && (ent.p03IdentityTag&255u)>5u)){
         ++s_p03cStats.untagged;return nullptr;
     }
     const DW_P03C::Key key{ent.p03EntityNumber,int(ent.p03IdentityTag&255u),
@@ -1159,10 +1160,27 @@ static void RB_P03CPublish(P03CEntry* entry)
         entry->captured=s_p03cEpoch;
     }
 }
+static void RB_P03C2Reclaim()
+{
+    if(!s_p03c2Mode || s_p03cEpoch%120!=0) return;
+    unsigned budget=2;
+    for(auto it=s_p03cEntries.begin();it!=s_p03cEntries.end() && budget;){
+        if(!DW_P03C::expired(it->second.seen,s_p03cEpoch)){++it;continue;}
+        if(!glRaytracingP03CanReclaim()){++s_p03cStats.reclaimDeferred;break;}
+        for(auto& surf:it->second.mesh.dxrSurfaces){
+            if(surf.dxrMeshHandle){glRaytracingP03ReclaimMesh(surf.dxrMeshHandle);++s_p03cStats.reclaimedMeshes;}
+        }
+        it=s_p03cEntries.erase(it);
+        --budget;++s_p03cStats.reclaimed;
+    }
+}
 static void RB_P03CReport()
 {
     if(!s_p03cMode)return;
     QD3D12_P01Sample("p03c_entries",double(s_p03cEntries.size()));
+    QD3D12_P01Sample("p03c2_reclaimed",double(s_p03cStats.reclaimed));
+    QD3D12_P01Sample("p03c2_reclaimed_meshes",double(s_p03cStats.reclaimedMeshes));
+    QD3D12_P01Sample("p03c2_reclaim_deferred",double(s_p03cStats.reclaimDeferred));
     QD3D12_P01Sample("p03c_created",double(s_p03cStats.created));
     QD3D12_P01Sample("p03c_reused",double(s_p03cStats.reused));
     QD3D12_P01Sample("p03c_relocated",double(s_p03cStats.relocated));
@@ -1177,6 +1195,7 @@ static void RB_P03BFinish()
 {
     if(!s_p03bOpen) return;
     glRaytracingP03EndAnimated();
+    RB_P03C2Reclaim();
     RB_P03CReport();
     QD3D12_P01Sample("p03b_md3",double(s_p03bFormats[0]));
     QD3D12_P01Sample("p03b_mdc",double(s_p03bFormats[1]));
@@ -1887,7 +1906,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
     s_p03bCandidate=(p03bMode>=1 && p03bMode<=3) && !glConfig.smpActive;
     s_p03b2Coverage=s_p03bCandidate && p03bMode>=2;
     s_p03b3Coverage=s_p03bCandidate && p03bMode==3;
-    s_p03cMode=false;
+    s_p03cMode=false;s_p03c2Mode=false;
     s_p03bLate=s_p03bFailures=0;
     for(auto& count:s_p03bFormats) count=0;
     const bool mainGeometryView=!(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)) && !backEnd.viewParms.isPortal;
@@ -1897,7 +1916,10 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
         QD3D12_P01Sample("p03b3_mode",s_p03b3Coverage?1.0:0.0);
         QD3D12_P01Sample("p03a_mode",R_P03BrushOwnershipActive()?1.0:0.0);
         QD3D12_P01Sample("p03b_debug",r_dxrDebugEffect?double(r_dxrDebugEffect->integer):0.0);
-        s_p03cMode=s_p03b3Coverage && ri.Cvar_Get("dw_p03Identity","0",0)->integer==1;
+        const int identityMode=ri.Cvar_Get("dw_p03Identity","0",0)->integer;
+        s_p03cMode=s_p03b3Coverage && (identityMode==1 || identityMode==2);
+        s_p03c2Mode=s_p03cMode && identityMode==2;
+        QD3D12_P01Sample("p03c2_mode",s_p03c2Mode?1.0:0.0);
         QD3D12_P01Sample("p03c_mode",s_p03cMode?1.0:0.0);
         if(s_p03cMode){++s_p03cEpoch;s_p03cStats=P03CStats{};}
         if(s_p03bCandidate){glRaytracingP03BeginAnimated();s_p03bOpen=true;}

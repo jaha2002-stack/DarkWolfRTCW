@@ -21,7 +21,7 @@ int main(){
  assert(queueRoom(0,0)&&queueRoom(viewLimit-1,frameLimit-1));
  assert(!queueRoom(viewLimit,0)&&!queueRoom(0,frameLimit)&&!queueRoom(-1,0));
  using namespace DW_P03C;
- assert(valid(magic|3u,1,27,1024)&&!valid(0,1,27,1024)&&!valid(magic|3u,0,27,1024)&&!valid(magic|6u,1,27,1024));
+ assert(valid(magic|3u,1,27,1024)&&!valid(0,1,27,1024)&&!valid(magic|3u,0,27,1024)&&valid(magic|6u,1,27,1024)&&valid(magic|159u,1,27,1024)&&!valid(magic|160u,1,27,1024));
  assert(!valid(magic|3u,1,-1,1024)&&!valid(magic|3u,1,1024,1024));
  assert(consecutive(1,2)&&!consecutive(0,1)&&!consecutive(1,3)&&!consecutive(3,1));
  std::map<Key,int> keys;
@@ -29,5 +29,6 @@ int main(){
  keys[a]=1;keys[b]=2;keys[c]=3;keys[d]=4;
  assert(keys.size()==4&&keys[a]==1&&keys[c]==3);
  assert(room(capacity-1)&&!room(capacity));
- std::puts("P03C1 identity keys, continuity and prior contracts PASS");
+ assert(!expired(0,901)&&!expired(1,900)&&expired(1,901)&&!expired(1000,10));
+ std::puts("P03C2 extended identity, expiration and prior contracts PASS");
 }

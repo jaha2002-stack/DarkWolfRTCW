@@ -32,6 +32,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "../opengl/gl_d3d12profile.h"
 #include "dw_p02_coplanar_contract.h"
 #include "dw_p03_brush_contract.h"
+#include "dw_p03c_identity_contract.h"
+#include <map>
 #include <cstring>
 
 /*
@@ -2341,12 +2343,18 @@ struct P03BrushSlot {
     std::vector<glRaytracingInstanceHandle_t> instances;
     float transform[12]{};
     bool active=false;
+    bool touched=false;
+    uint64_t lastSeen=0;
+    float previous[12]{};
+    bool historyValid=false;
 };
 struct P03BrushModel {
     std::vector<P03BrushSlot> slots;
+    std::map<DW_P03C::Key,P03BrushSlot> stableSlots;
     unsigned submitted=0;
 };
 static bool s_p03BrushMode=false;
+static uint64_t s_p03cBrushEpoch=0;
 static std::vector<glRaytracingMeshHandle_t> s_p03SurfaceMeshes;
 static std::vector<P03BrushModel> s_p03BrushModels;
 
@@ -2354,7 +2362,10 @@ bool R_P03BrushOwnershipActive() { return s_p03BrushMode && tr.world==&s_worldDa
 
 void R_P03SyncBrushInstances(const trRefdef_t& scene) {
     if(!R_P03BrushOwnershipActive()) return;
-    for(auto& model:s_p03BrushModels) model.submitted=0;
+    const bool identity=ri.Cvar_Get("dw_p03Identity","0",0)->integer==2;
+    ++s_p03cBrushEpoch;
+    unsigned stableCount=0,conflicts=0,brushReclaimed=0,stableReused=0;
+    for(auto& model:s_p03BrushModels){model.submitted=0;for(auto& kv:model.stableSlots)kv.second.touched=false;}
     unsigned submitted=0, surfaces=0, failures=0, retired=0, updates=0;
     for(int i=0;i<scene.num_entities;++i) {
         const auto& ent=scene.entities[i];
@@ -2370,10 +2381,29 @@ void R_P03SyncBrushInstances(const trRefdef_t& scene) {
         DW_P03::transform(orientation.modelMatrix,transform);
         if(!DW_P03::validTransform(transform)){++failures;continue;}
         auto& state=s_p03BrushModels[modelIndex];
-        const unsigned ordinal=state.submitted++;
+        P03BrushSlot* chosen=nullptr;
+        const auto& e=ent.e;
+        if(identity && DW_P03C::valid(e.p03IdentityTag,e.p03Generation,e.p03EntityNumber,MAX_GENTITIES)){
+            DW_P03C::Key key{e.p03EntityNumber,int(e.p03IdentityTag&255u),e.hModel,e.customSkin,e.customShader,e.skinNum,e.p03Generation};
+            auto it=state.stableSlots.find(key);
+            if(it!=state.stableSlots.end()){
+                if(!it->second.touched){chosen=&it->second;++stableReused;}
+                else ++conflicts;
+            } else if(state.stableSlots.size()<DW_P03C::capacity){
+                chosen=&state.stableSlots.emplace(key,P03BrushSlot{}).first->second;
+            }
+            if(chosen){++stableCount;chosen->touched=true;}
+        }
+        if(!chosen){
+            const unsigned ordinal=state.submitted++;
+            if(ordinal>=state.slots.size()) state.slots.resize(ordinal+1);
+            chosen=&state.slots[ordinal];
+        }
         ++submitted;
-        if(ordinal>=state.slots.size()) state.slots.resize(ordinal+1);
-        auto& slot=state.slots[ordinal];
+        auto& slot=*chosen;
+        slot.historyValid=DW_P03C::consecutive(slot.lastSeen,s_p03cBrushEpoch);
+        std::memcpy(slot.previous,slot.historyValid?slot.transform:transform,sizeof(transform));
+        slot.lastSeen=s_p03cBrushEpoch;
         if(slot.instances.empty()) slot.instances.resize(bm->numSurfaces,0);
         const bool changed=std::memcmp(slot.transform,transform,sizeof(transform))!=0;
         const int first=int(bm->firstSurface-s_worldData.surfaces);
@@ -2407,6 +2437,23 @@ void R_P03SyncBrushInstances(const trRefdef_t& scene) {
         }
         slot.active=false;
     }
+    for(auto& state:s_p03BrushModels) for(auto it=state.stableSlots.begin();it!=state.stableSlots.end();){
+        auto& slot=it->second;
+        if(!slot.touched && slot.active){
+            for(auto handle:slot.instances) if(handle){
+                if(glRaytracingSetP03InstanceActive(handle,false)) ++retired;else ++failures;
+            }
+            slot.active=false;
+        }
+        if(identity && !slot.active && DW_P03C::expired(slot.lastSeen,s_p03cBrushEpoch) && brushReclaimed<2){
+            for(auto handle:slot.instances) if(handle)glRaytracingDeleteInstance(handle);
+            it=state.stableSlots.erase(it);++brushReclaimed;
+        }else ++it;
+    }
+    QD3D12_P01Sample("p03c2_brush_stable",double(stableCount));
+    QD3D12_P01Sample("p03c2_brush_reused",double(stableReused));
+    QD3D12_P01Sample("p03c2_brush_conflicts",double(conflicts));
+    QD3D12_P01Sample("p03c2_brush_reclaimed",double(brushReclaimed));
     QD3D12_P01Sample("p03a_brush_occurrences",double(submitted));
     QD3D12_P01Sample("p03a_brush_surfaces",double(surfaces));
     QD3D12_P01Sample("p03a_brush_updates",double(updates));
@@ -2612,7 +2659,7 @@ static void R_CreateRaytracingWorldMeshes(void) {
 	int additiveEffects = 0;
     s_p03BrushMode=ri.Cvar_Get("dw_p03BrushOwnership","0",0)->integer==1 && !ri.Cvar_Get("r_smp","0",0)->integer;
     s_p03SurfaceMeshes.clear();
-    s_p03BrushModels.clear();
+    s_p03BrushModels.clear();s_p03cBrushEpoch=0;
     if(s_p03BrushMode) {
         s_p03SurfaceMeshes.resize(s_worldData.numsurfaces,0);
         s_p03BrushModels.resize(s_p03BmodelCount);

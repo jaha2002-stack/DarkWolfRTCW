@@ -1852,6 +1852,23 @@ void glRaytracingDeleteMesh(glRaytracingMeshHandle_t meshHandle)
 	g_glRaytracingScene.tlasNeedsRebuild = 1;
 }
 
+bool glRaytracingP03CanReclaim()
+{
+    if(glRaytracingShouldAbortWork() || !g_glRaytracingScene.initialized || !g_glRaytracingCmd.fence) return false;
+    const auto complete=g_glRaytracingCmd.fence->GetCompletedValue();
+    return complete!=UINT64(-1) && complete>=g_glRaytracingCmd.nextFenceValue;
+}
+void glRaytracingP03ReclaimMesh(glRaytracingMeshHandle_t handle)
+{
+    auto* mesh=glRaytracingFindMesh(handle);
+    if(!mesh || !mesh->descCpu.allowUpdate || !glRaytracingP03CanReclaim()) return;
+    glRaytracingDeleteMesh(handle);
+    // Old TLAS can still contain these addresses even after its GPU fence.
+    glRaytracingRetainReplacedBlas(mesh->blasResult[0]);
+    glRaytracingRetainReplacedBlas(mesh->blasResult[1]);
+    *mesh=glRaytracingMeshRecord_t{};
+}
+
 glRaytracingInstanceHandle_t glRaytracingCreateInstance(const glRaytracingInstanceDesc_t* desc)
 {
 	if (!g_glRaytracingScene.initialized || !desc)

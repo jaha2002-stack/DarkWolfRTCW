@@ -1278,7 +1278,7 @@ static void CG_Missile( centity_t *cent ) {
 	// Added this since it may be a propExlosion
 	if ( ent.hModel ) {
 		// add to refresh list, possibly with quad glow
-		CG_AddRefEntityWithPowerups( &ent, s1->powerups, TEAM_FREE, s1, vec3_origin );
+		CG_AddRefEntityWithPowerups( &ent, s1->powerups, TEAM_FREE, s1, vec3_origin, DW_P03_ROLE_MISSILE );
 	}
 
 }
