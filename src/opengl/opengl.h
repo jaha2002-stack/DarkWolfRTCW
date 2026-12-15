@@ -1802,6 +1802,7 @@ void                       glRaytracingLightingShutdown(void);
 bool                       glRaytracingLightingIsInitialized(void);
 void                       glRaytracingSetCleanVisualSafetyOptions(int safeMode, int errorLimit, int fenceWaitMs);
 void                       glRaytracingSetCleanVisualPerformanceOptions(int asyncSubmit, int buildInterval, int dispatchInterval);
+void                       glRaytracingSetCombatPerfMode(unsigned mode);
 void                       glRaytracingLightingSetEffectsOptions(const glRaytracingEffectsOptions_t* options);
 void                       glRaytracingLightingResetHistory(void);
 void                       glRaytracingLightingInvalidateOutput(void);
