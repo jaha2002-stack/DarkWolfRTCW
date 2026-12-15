@@ -360,9 +360,9 @@ jobs:
         run: |
           git checkout --detach $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { throw 'Cannot restore candidate' }
-          $base='b8e40834ef9f81e7d5dbb375ed0b9b4bbaccc97a'
+          $base='b8e40834ef9f81e7d5dbb375ed0b9b4bbabcc97a'
           $changed=@(git diff --name-only $base HEAD)
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted P02' }
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare exact accepted intermediate P03B2' }
           $expected=@('src/renderer/tr_main.cpp','src/renderer/tr_local.h','src/renderer/tr_scene.cpp','src/renderer/tr_mesh.cpp','src/renderer/tr_cmesh.cpp','src/renderer/tr_animation.cpp','src/renderer/tr_animation_mdr.cpp','src/renderer/dw_p03b3_offscreen_contract.h','src/renderer/tr_backend.cpp','test-cfgs/p03-geometry.cfg','scripts/run-p03-windows.ps1','scripts/test-p03b-animated-contract.cpp','docs/p03/P03B3_OFFSCREEN_COVERAGE.md','.github/workflows/darkwolf-p03b3.yml')
           if (@(Compare-Object ($expected | Sort-Object) ($changed | Sort-Object)).Count -ne 0) { throw 'Unexpected P03B3 scope' }
           $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
@@ -436,7 +436,7 @@ jobs:
           $manifest['candidateSourceCommit'] = '0d00e205437337b6d2615445e65ae81c96afbd00'
           $manifest['profile'] = 'P03B3 offscreen coverage; accepted F11 smoke in test profile; P02 F4 reference'
           $manifest['intermediateSourceRun'] = '49518919333'
-          $manifest['intermediateSourceCommit'] = 'b8e40834ef9f81e7d5dbb375ed0b9b4bbaccc97a'
+          $manifest['intermediateSourceCommit'] = 'b8e40834ef9f81e7d5dbb375ed0b9b4bbabcc97a'
           $manifest['acceptance'] = 'pending-owner-test'
           $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
           Copy-Item scripts/RUN_P03_GEOMETRY.bat -Destination $dist
