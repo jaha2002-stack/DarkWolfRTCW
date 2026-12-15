@@ -13,6 +13,20 @@ int main(){
  {
  using namespace DW_BLAS;
  for(unsigned mode=0;mode<=5;++mode){
+   ck(deferUnusedAS(mode,true,true,false,false,0)==(mode==1||mode==3),"9B AS mode isolation");
+   ck(queueRaster(mode,true,true,false)==(mode==2||mode==3),"9B queue mode isolation");
+ }
+ for(unsigned mask=0;mask<16;++mask){
+    bool qualified=(mask&1)!=0,valid=(mask&2)!=0,consumer=(mask&4)!=0,capture=(mask&8)!=0;
+    ck(deferUnusedAS(3,qualified,valid,consumer,capture,0)==(qualified&&valid&&!consumer&&!capture),"AS fail closed gate");
+ }
+ ck(deferUnusedAS(3,true,true,false,false,63)&&!deferUnusedAS(3,true,true,false,false,64),"bounded retirement maintenance");
+ ck(!queueRaster(3,false,true,false)&&!queueRaster(3,true,false,false)&&!queueRaster(3,true,true,true),"queue ownership and capture fallback");
+ std::puts("P02B9B GPU QUEUE / AS CONSUMER CONTRACT PASS");
+ }
+ {
+ using namespace DW_BLAS;
+ for(unsigned mode=0;mode<=5;++mode){
    ck(combatReuse(mode)==(mode==1||mode==3),"dynamic reuse mode isolation");
    ck(combatPool(mode,true)==(mode==2||mode==3)&&!combatPool(mode,false),"pooled dynamic mode isolation");
  }
