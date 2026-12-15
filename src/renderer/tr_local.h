@@ -1646,6 +1646,8 @@ WORLD MAP
 ============================================================
 */
 
+bool R_P03BrushOwnershipActive();
+void R_P03SyncBrushInstances(const trRefdef_t& scene);
 void R_AddBrushModelSurfaces( trRefEntity_t *e );
 void R_AddWorldSurfaces( void );
 

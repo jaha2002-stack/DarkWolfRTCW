@@ -31,6 +31,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "tr_local.h"
 #include "../opengl/gl_d3d12profile.h"
 #include "dw_p02_coplanar_contract.h"
+#include "dw_p03_brush_contract.h"
+#include <cstring>
 
 /*
 
@@ -43,6 +45,7 @@ void RE_LoadWorldMap( const char *name );
 */
 
 static world_t s_worldData;
+static int s_p03BmodelCount=0;
 static byte        *fileBase;
 
 int c_subdivisions;
@@ -1727,6 +1730,7 @@ static void R_LoadSubmodels( lump_t *l ) {
 	count = l->filelen / sizeof( *in );
 
 	s_worldData.bmodels = out = (bmodel_t *)ri.Hunk_Alloc( count * sizeof( *out ), h_low );
+	s_p03BmodelCount=count;
 
 	for ( i = 0 ; i < count ; i++, in++, out++ ) {
 		model_t *model;
@@ -2330,6 +2334,95 @@ typedef struct bspRaytracingMesh_s
 static bspRaytracingMesh_t* s_bspRtMeshes = NULL;
 static int                  s_numBspRtMeshes = 0;
 
+// P03A: one immutable BSP mesh per eligible surface, one RT instance per
+// submitted brush occurrence. Occurrence is a frame-local pairing, not a
+// persistent gameplay entity ID. Inactive slots are retained, not ray-visible.
+struct P03BrushSlot {
+    std::vector<glRaytracingInstanceHandle_t> instances;
+    float transform[12]{};
+    bool active=false;
+};
+struct P03BrushModel {
+    std::vector<P03BrushSlot> slots;
+    unsigned submitted=0;
+};
+static bool s_p03BrushMode=false;
+static std::vector<glRaytracingMeshHandle_t> s_p03SurfaceMeshes;
+static std::vector<P03BrushModel> s_p03BrushModels;
+
+bool R_P03BrushOwnershipActive() { return s_p03BrushMode && tr.world==&s_worldData; }
+
+void R_P03SyncBrushInstances(const trRefdef_t& scene) {
+    if(!R_P03BrushOwnershipActive()) return;
+    for(auto& model:s_p03BrushModels) model.submitted=0;
+    unsigned submitted=0, surfaces=0, failures=0, retired=0, updates=0;
+    for(int i=0;i<scene.num_entities;++i) {
+        const auto& ent=scene.entities[i];
+        if(ent.e.reType!=RT_MODEL || (ent.e.renderfx&(RF_FIRST_PERSON|RF_DEPTHHACK|RF_THIRD_PERSON))) continue;
+        const auto* model=R_GetModelByHandle(ent.e.hModel);
+        if(!model || model->type!=MOD_BRUSH || !model->bmodel) continue;
+        const auto* bm=model->bmodel;
+        const int modelIndex=int(bm-s_worldData.bmodels);
+        if(modelIndex<=0 || modelIndex>=s_p03BmodelCount) continue;
+        orientationr_t orientation{};
+        R_RotateForEntity(&ent,nullptr,&orientation);
+        float transform[12];
+        DW_P03::transform(orientation.modelMatrix,transform);
+        if(!DW_P03::validTransform(transform)){++failures;continue;}
+        auto& state=s_p03BrushModels[modelIndex];
+        const unsigned ordinal=state.submitted++;
+        ++submitted;
+        if(ordinal>=state.slots.size()) state.slots.resize(ordinal+1);
+        auto& slot=state.slots[ordinal];
+        if(slot.instances.empty()) slot.instances.resize(bm->numSurfaces,0);
+        const bool changed=std::memcmp(slot.transform,transform,sizeof(transform))!=0;
+        const int first=int(bm->firstSurface-s_worldData.surfaces);
+        for(int j=0;j<bm->numSurfaces;++j) {
+            const int surface=first+j;
+            if(surface<0 || surface>=int(s_p03SurfaceMeshes.size())) {++failures;continue;}
+            const auto mesh=s_p03SurfaceMeshes[surface];
+            if(!mesh) continue; // original BSP eligibility; alpha is P04.
+            auto& handle=slot.instances[j];
+            glRaytracingInstanceDesc_t desc{};
+            desc.meshHandle=mesh;
+            desc.instanceID=GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH;
+            desc.mask=0xFF;
+            std::memcpy(desc.transform,transform,sizeof(transform));
+            if(!handle) {handle=glRaytracingCreateInstance(&desc);++updates;}
+            else {
+                if(changed && !glRaytracingUpdateInstance(handle,&desc)) {++failures;continue;}
+                if(!slot.active && !glRaytracingSetP03InstanceActive(handle,true)){++failures;continue;}
+                if(changed) ++updates;
+            }
+            if(handle) ++surfaces; else ++failures;
+        }
+        std::memcpy(slot.transform,transform,sizeof(transform));
+        slot.active=true;
+    }
+    for(auto& state:s_p03BrushModels) for(unsigned j=0;j<state.slots.size();++j) {
+        auto& slot=state.slots[j];
+        if(DW_P03::retainSlot(j,state.submitted) || !slot.active) continue;
+        for(auto handle:slot.instances) if(handle) {
+            if(glRaytracingSetP03InstanceActive(handle,false)) ++retired; else ++failures;
+        }
+        slot.active=false;
+    }
+    QD3D12_P01Sample("p03a_brush_occurrences",double(submitted));
+    QD3D12_P01Sample("p03a_brush_surfaces",double(surfaces));
+    QD3D12_P01Sample("p03a_brush_updates",double(updates));
+    QD3D12_P01Sample("p03a_brush_retired",double(retired));
+    QD3D12_P01Sample("p03a_brush_failures",double(failures));
+    if(ri.Cvar_Get("logfile","0",0)->integer) {
+        static int last=-1000;
+        const int now=ri.Milliseconds();
+        if(now-last>=1000 || now<last) {
+            last=now;
+            ri.Printf(PRINT_ALL,"P03A_BRUSH occurrences=%u surfaces=%u updates=%u retired=%u failures=%u\n",submitted,surfaces,updates,retired,failures);
+        }
+    }
+}
+
+
 
 // -----------------------------------------------------------------------------
 // Helper: build a ray tracing mesh from an SF_FACE
@@ -2517,6 +2610,14 @@ static void R_CreateRaytracingWorldMeshes(void) {
 	int i;
 	int count = 0;
 	int additiveEffects = 0;
+    s_p03BrushMode=ri.Cvar_Get("dw_p03BrushOwnership","0",0)->integer==1 && !ri.Cvar_Get("r_smp","0",0)->integer;
+    s_p03SurfaceMeshes.clear();
+    s_p03BrushModels.clear();
+    if(s_p03BrushMode) {
+        s_p03SurfaceMeshes.resize(s_worldData.numsurfaces,0);
+        s_p03BrushModels.resize(s_p03BmodelCount);
+    }
+    unsigned worldInstances=0, submodelMeshes=0, failedInstances=0;
 
 	if (!s_worldData.surfaces || s_worldData.numsurfaces <= 0) {
 		return;
@@ -2592,7 +2693,13 @@ static void R_CreateRaytracingWorldMeshes(void) {
 			instDesc.transform[4] = 0.0f; instDesc.transform[5] = 1.0f; instDesc.transform[6] = 0.0f; instDesc.transform[7] = 0.0f;
 			instDesc.transform[8] = 0.0f; instDesc.transform[9] = 0.0f; instDesc.transform[10] = 1.0f; instDesc.transform[11] = 0.0f;
 
-			glRaytracingCreateInstance(&instDesc);
+			if(s_p03BrushMode) {
+                s_p03SurfaceMeshes[i]=mesh;
+                const bool world=DW_P03::worldOwns(i,int(worldModel.firstSurface-s_worldData.surfaces),worldModel.numSurfaces);
+                if(DW_P03::identityInstance(true,world)) {
+                    if(glRaytracingCreateInstance(&instDesc)) ++worldInstances; else ++failedInstances;
+                } else ++submodelMeshes;
+            } else glRaytracingCreateInstance(&instDesc);
 
 			s_bspRtMeshes[count].handle = mesh;
 			s_bspRtMeshes[count].surfaceIndex = i;
@@ -2604,6 +2711,7 @@ static void R_CreateRaytracingWorldMeshes(void) {
 
 	ri.Printf(PRINT_ALL, "...created %d ray tracing meshes from BSP world, skipped %d additive effects\n",
 		s_numBspRtMeshes, additiveEffects);
+    if(s_p03BrushMode) ri.Printf(PRINT_ALL,"P03A_MAP worldInstances=%u submodelMeshes=%u bakedSubmodelInstances=0 failures=%u\n",worldInstances,submodelMeshes,failedInstances);
 }
 
 /*

@@ -601,6 +601,7 @@ struct glRaytracingMeshRecord_t
 
 struct glRaytracingInstanceRecord_t
 {
+    bool p03Inactive=false;
 	uint64_t personalShadowFrame = 0;
 	uint32_t handle;
 	int      alive;
@@ -948,7 +949,7 @@ static int glRaytracingResolveInstanceDesc(
 	D3D12_RAYTRACING_INSTANCE_DESC* outDesc,
 	D3D12_GPU_VIRTUAL_ADDRESS* outBlasGpuVA)
 {
-	if (!inst || !inst->alive ||
+	if (!inst || !inst->alive || inst->p03Inactive ||
 		(inst->descCpu.instanceID == GL_RAYTRACING_INSTANCE_PERSONAL_SHADOW && !inst->descCpu.mask))
 		return 0;
 
@@ -1906,6 +1907,17 @@ int glRaytracingUpdateInstance(glRaytracingInstanceHandle_t instanceHandle, cons
 	}
 
 	return 1;
+}
+
+int glRaytracingSetP03InstanceActive(glRaytracingInstanceHandle_t handle,bool active)
+{
+    auto* inst=glRaytracingFindInstance(handle);
+    if(!inst || inst->descCpu.instanceID!=GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH) return 0;
+    if(inst->p03Inactive==!active) return 1;
+    inst->p03Inactive=!active;
+    glRaytracingInvalidateInstanceCache(inst);
+    g_glRaytracingScene.tlasNeedsRebuild=1;
+    return 1;
 }
 
 void glRaytracingDeleteInstance(glRaytracingInstanceHandle_t instanceHandle)

@@ -1788,6 +1788,7 @@ void                       glRaytracingDeleteMesh(glRaytracingMeshHandle_t meshH
 glRaytracingInstanceHandle_t glRaytracingCreateInstance(const glRaytracingInstanceDesc_t* desc);
 int                          glRaytracingUpdateInstance(glRaytracingInstanceHandle_t instanceHandle, const glRaytracingInstanceDesc_t* desc);
 void                         glRaytracingDeleteInstance(glRaytracingInstanceHandle_t instanceHandle);
+int                          glRaytracingSetP03InstanceActive(glRaytracingInstanceHandle_t instanceHandle, bool active);
 
 int                        glRaytracingBuildMesh(glRaytracingMeshHandle_t meshHandle);
 int                        glRaytracingBuildAllMeshes(void);

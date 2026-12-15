@@ -1079,6 +1079,7 @@ static void RB_UpdateDrawSurfDXR(const drawSurf_t& draw, const orientationr_t& e
 {
 	if (!draw.dxrMesh)
 		return;
+    if(R_P03BrushOwnershipActive() && R_GetModelByHandle(backEnd.currentEntity->e.hModel)->type==MOD_BRUSH) return;
 
 	// The raster pose also depends on interpolation, torso pose and LOD.
 	const surfaceType_t type = draw.surface->surfaceType;
@@ -1666,6 +1667,8 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	// clear the z buffer, set the modelview, etc
 	RB_BeginDrawingView();
 	RB_UpdatePersonalShadows(drawSurfs, numDrawSurfs);
+    if(R_P03BrushOwnershipActive() && r_dxr && r_dxr->integer && !glConfig.smpActive && !backEnd.viewParms.isPortal && !(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)))
+        R_P03SyncBrushInstances(backEnd.refdef);
 
 	// draw everything
 	oldEntityNum = -1;
