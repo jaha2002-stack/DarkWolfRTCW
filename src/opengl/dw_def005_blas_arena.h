@@ -5,6 +5,14 @@
 namespace DW_BLAS {
 using Size = uint64_t;
 constexpr Size Alignment = 256, InputAlignment = 16, PageLimit = 64ull * 1024 * 1024;
+// P02B.9B: conservative permission checks; never bypass a ray consumer,
+ // diagnostic capture, invalid AS or bounded retirement maintenance.
+constexpr bool deferUnusedAS(unsigned mode,bool qualified,bool validAS,bool rayConsumer,bool capture,size_t retained){
+    return mode<=3u && (mode&1u)!=0u && qualified && validAS && !rayConsumer && !capture && retained<64;
+}
+constexpr bool queueRaster(unsigned mode,bool qualified,bool sameQueue,bool capture){
+    return mode<=3u && (mode&2u)!=0u && qualified && sameQueue && !capture;
+}
 constexpr bool combatReuse(unsigned mode){return mode<=3u && (mode&1u)!=0u;}
 constexpr bool combatPool(unsigned mode,bool pooled){return pooled && mode<=3u && (mode&2u)!=0u;}
 constexpr bool canRefit(bool built,bool forceFull,bool allowUpdate,bool source,Size capacity,Size required){
