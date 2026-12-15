@@ -47,12 +47,18 @@ extern qboolean SV_GetModelInfo( int clientNum, char *modelName, animModelInfo_t
 extern int SV_DWCollectStationaryLights(DW_StaticLight::Record* out,int capacity,int clientNum);
 
 // Frame-local read-only light reference. No persistent game entity pointers.
-static DW_StaticLight::Record dwStaticLights[DW_StaticLight::Capacity];
+static DW_StaticLight::Record dwStaticLights[MAX_GENTITIES];
+struct DW_QueuedLight { float origin[3],radius,color[3];int overdraw; };
+static DW_QueuedLight dwQueuedLights[MAX_GENTITIES];
+static int dwQueuedCount=0;
+static bool dwKeepLight[MAX_GENTITIES];
+static bool dwDeferred=false;
 static int dwStaticLightCount=0,dwLightProbeMode=0,dwStaticSuppressed=0;
 static bool dwLightProbeReady=false;
 static void CL_DWBeginLightProbe()
 {
     dwStaticLightCount=0;dwStaticSuppressed=0;dwLightProbeReady=false;
+    dwQueuedCount=0;dwDeferred=false;
     dwLightProbeMode=0;
     if(!com_sv_running || !com_sv_running->integer || cls.state!=CA_ACTIVE ||
        clc.demoplaying || clc.serverAddress.type!=NA_LOOPBACK || !cl.snap.valid ||
@@ -60,9 +66,11 @@ static void CL_DWBeginLightProbe()
        !Cvar_VariableIntegerValue("r_dxr") || Cvar_VariableIntegerValue("r_smp"))
         return;
     dwLightProbeMode=Cvar_VariableIntegerValue("dw_p02LightSource");
-    if(dwLightProbeMode!=1)return;
-    dwStaticLightCount=SV_DWCollectStationaryLights(dwStaticLights,DW_StaticLight::Capacity,cl.snap.ps.clientNum);
-    dwLightProbeReady=DW_StaticLight::canUse(dwStaticLightCount);
+    if(dwLightProbeMode!=1 && dwLightProbeMode!=2 && dwLightProbeMode!=4)return;
+    const bool optimized=dwLightProbeMode==2 || dwLightProbeMode==4;
+    dwStaticLightCount=SV_DWCollectStationaryLights(dwStaticLights,optimized?MAX_GENTITIES:DW_StaticLight::Capacity,cl.snap.ps.clientNum);
+    dwLightProbeReady=optimized?(dwStaticLightCount>0 && dwStaticLightCount<=MAX_GENTITIES):DW_StaticLight::canUse(dwStaticLightCount);
+    dwDeferred=optimized && dwLightProbeReady;
 }
 static bool CL_DWHasStationaryLight(int entity)
 {
@@ -817,6 +825,21 @@ public:
 	{
 		// Mode 3 is the explicit camera-fill-only control, not a production fix.
 		if(dwLightProbeMode==3)return;
+        if(dwDeferred){
+            if(dwQueuedCount<MAX_GENTITIES){
+                auto& q=dwQueuedLights[dwQueuedCount++];
+                for(int k=0;k<3;++k)q.origin[k]=org[k];
+                q.radius=intensity;q.color[0]=r;q.color[1]=g;q.color[2]=b;q.overdraw=overdraw;
+                return;
+            }
+            // Preserve the original calls/order on staging overflow.
+            for(int j=0;j<dwQueuedCount;++j){
+                const auto& q=dwQueuedLights[j];
+                re.AddLightToScene(q.origin,q.radius,q.color[0],q.color[1],q.color[2],DW_StaticLight::tagged(q.overdraw)?0:q.overdraw);
+            }
+            dwQueuedCount=0;dwDeferred=false;dwLightProbeReady=false;
+            Com_Printf("P02B7J4_FALLBACK staging_overflow\n");
+        }
 		if(DW_StaticLight::tagged(overdraw)){
 			if(CL_DWHasStationaryLight(DW_StaticLight::id(overdraw))){
 				++dwStaticSuppressed;
@@ -839,6 +862,50 @@ public:
 
 	virtual void R_RenderScene(const refdef_t* fd) override
 	{
+		if(dwDeferred){
+            const bool worldView=fd && !(fd->rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL));
+            // Only the existing unshadowed direct-light profile has been
+            // qualified for this receiver-domain optimization.
+            const bool directOnly=!Cvar_VariableIntegerValue("r_dxrShadows") &&
+                !Cvar_VariableIntegerValue("r_dxrDynamicLightShadows") &&
+                !Cvar_VariableIntegerValue("r_dxrContactShadows") &&
+                !Cvar_VariableIntegerValue("r_dxrReflections") &&
+                !Cvar_VariableIntegerValue("r_dxrGI");
+            const bool fullBudget=Cvar_VariableIntegerValue("r_dxrMaxLights")==DW_StaticLight::Capacity;
+            const float scale=Cvar_VariableValue("r_dxrDynamicLightRadiusScale");
+            const float guard=dwLightProbeMode==2?128.0f:256.0f;
+            DW_StaticLight::ReceiverFrustum frustum;
+            const bool cull=worldView && directOnly && frustum.init(fd->vieworg,fd->viewaxis,fd->fov_x,fd->fov_y);
+            int kept=0,other=0;
+            for(int i=0;i<dwStaticLightCount;++i){
+                dwKeepLight[i]=!cull || frustum.keep(dwStaticLights[i],scale,guard);
+                kept+=dwKeepLight[i]?1:0;
+            }
+            for(int j=0;j<dwQueuedCount;++j){
+                const auto& q=dwQueuedLights[j];
+                if(!DW_StaticLight::tagged(q.overdraw)||!CL_DWHasStationaryLight(DW_StaticLight::id(q.overdraw)))++other;
+            }
+            const bool use=worldView && directOnly && fullBudget && DW_StaticLight::fitsUpload(kept,other);
+            for(int j=0;j<dwQueuedCount;++j){
+                const auto& q=dwQueuedLights[j];
+                if(use && DW_StaticLight::tagged(q.overdraw) && CL_DWHasStationaryLight(DW_StaticLight::id(q.overdraw)))continue;
+                re.AddLightToScene(q.origin,q.radius,q.color[0],q.color[1],q.color[2],DW_StaticLight::tagged(q.overdraw)?0:q.overdraw);
+            }
+            if(use){
+                for(int i=0;i<dwStaticLightCount;++i)if(dwKeepLight[i]){
+                    const auto& l=dwStaticLights[i];
+                    re.AddLightToScene(l.origin,l.radius,l.color[0],l.color[1],l.color[2],0);
+                }
+            }
+            static int lastOptLog=-1000;
+            const int now=Sys_Milliseconds();
+            if(now-lastOptLog>=1000){
+                lastOptLog=now;
+                Com_Printf("P02B7J4_OPT mode=%d registered=%d kept=%d other=%d cull=%d fallback=%d guard=%.0f\n",
+                    dwLightProbeMode,dwStaticLightCount,kept,other,int(cull),int(!use),guard);
+            }
+            dwQueuedCount=0;dwDeferred=false;dwLightProbeReady=false;
+        }
 		if(dwLightProbeReady && fd && !(fd->rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL))){
 			// Authoritative stationary reference; moving/transient sources use
 			// their original route. No PVS or snapshot capacity changes.
