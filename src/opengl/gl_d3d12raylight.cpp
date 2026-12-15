@@ -685,6 +685,13 @@ struct glRaytracingSceneState_t
 
 static glRaytracingSceneState_t g_glRaytracingScene;
 static unsigned g_p02CombatPerfMode=0;
+static unsigned g_p02FramePacingMode=0;
+static bool g_p02DeferredAS=false;
+void glRaytracingSetFramePacingMode(unsigned mode){g_p02FramePacingMode=mode<=3u?mode:0u;}
+bool glRaytracingQueueRasterBeforeLighting(bool qualified,bool capture){
+    return DW_BLAS::queueRaster(g_p02FramePacingMode,qualified,
+        g_glRaytracingCmd.queue.Get()!=nullptr && g_glRaytracingCmd.queue.Get()==QD3D12_GetQueue(),capture);
+}
 void glRaytracingSetCombatPerfMode(unsigned mode){g_p02CombatPerfMode=mode<=3u?mode:0u;}
 
 static void glRaytracingRetainReplacedBlas(glRaytracingBuffer_t& buffer)
@@ -1683,6 +1690,7 @@ void glRaytracingClear(void)
 		return;
 
 	g_glRaytracingCleanVisualBuildFrame = 0;
+    g_p02DeferredAS=false;
 	glRaytracingLightingInvalidateOutput();
 	if (g_glRaytracingCmd.initialized && QD3D12_P01Enabled())
 		Com_Printf("P02_LIFETIME map_reset dxr_fence=%llu\n", g_glRaytracingCmd.nextFenceValue);
@@ -2124,6 +2132,32 @@ struct glRaytracingLightingState_t
 };
 
 static glRaytracingLightingState_t g_glRaytracingLighting;
+// The original TLAS remains valid and bound. Dirty CPU geometry is retained;
+// the first ray-consuming frame must rebuild before dispatch, regardless of cadence.
+int glRaytracingBuildSceneForLighting(bool qualified,bool capture)
+{
+    if(glRaytracingShouldAbortWork() || !g_glRaytracingScene.initialized)return 0;
+    const auto& e=g_glRaytracingLighting.constants.effects;
+    const bool consumer=e.shadowsEnabled || e.dynamicLightShadows || e.contactShadows ||
+        e.aoEnabled || e.skyEnabled || e.reflectionsEnabled || e.giEnabled || e.sunEnabled ||
+        e.debugEffect || g_glRaytracingLighting.constants.debugMode;
+    const bool valid=g_glRaytracingScene.tlasBuilt && g_glRaytracingScene.activeInstanceCount>0 &&
+        glRaytracingGetTopLevelAS()!=nullptr;
+    const bool defer=DW_BLAS::deferUnusedAS(g_p02FramePacingMode,qualified,valid,consumer,capture,
+        g_glRaytracingScene.replacedBlas.size());
+    QD3D12_P01Sample("p02b9b_mode",double(g_p02FramePacingMode));
+    QD3D12_P01Sample("p02b9b_as_deferred",defer?1.0:0.0);
+    QD3D12_P01Sample("p02b9b_retained_blas",double(g_glRaytracingScene.replacedBlas.size()));
+    if(defer){g_p02DeferredAS=true;return 1;}
+    if(g_p02DeferredAS){
+        QD3D12_P01Sample("p02b9b_as_resume",1.0);
+        {QD3D12CpuTimer timer("cpu_blas_path_ms");if(!glRaytracingBuildAllMeshes())return 0;}
+        {QD3D12CpuTimer timer("cpu_tlas_path_ms");if(!glRaytracingBuildSceneInternal())return 0;}
+        g_p02DeferredAS=false;
+        return 1;
+    }
+    return glRaytracingBuildScene();
+}
 static const UINT GL_RAYTRACING_LAB_DESCRIPTORS_PER_PASS = 12;
 static const UINT GL_RAYTRACING_LAB_PASS_COUNT = 2;
 static const char* const g_glRaytracingLightingHlslParts[] =
