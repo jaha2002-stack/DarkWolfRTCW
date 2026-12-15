@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "tr_local.h"
 #include "dw_p02_visual_defect_contract.h"
 #include "dw_p03b_animated_contract.h"
+#include "dw_p03b2_coverage_contract.h"
 #include "../opengl/gl_d3d12profile.h"
 
 backEndData_t   *backEndData[SMP_FRAMES];
@@ -1079,7 +1080,7 @@ bool RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 }
 
 
-static bool s_p03bCandidate=false, s_p03bOpen=false;
+static bool s_p03bCandidate=false, s_p03bOpen=false, s_p03b2Coverage=false;
 static unsigned s_p03bFormats[4]{}, s_p03bFailures=0,s_p03bLate=0;
 static void RB_P03BFinish()
 {
@@ -1119,6 +1120,74 @@ static void RB_UpdateDrawSurfDXR(const drawSurf_t& draw, const orientationr_t& e
             ++s_p03bFormats[type==SF_MD3?0:type==SF_MDC?1:type==SF_MDS?2:3];
         else ++s_p03bFailures;
     }
+}
+
+
+// P03B.2: collect eligible late animated geometry before the first ray pass.
+// This is a CPU tessellation-only pass. The normal sorted raster list is untouched.
+static bool RB_P03B2LateProxy(const shader_t* sh)
+{
+    if(sh->remappedShader) sh=sh->remappedShader;
+    if(sh->isSky || sh->polygonOffset || R_DXRIsAdditiveEffect(sh)) return false;
+    for(int i=0;i<sh->numUnfoggedPasses;++i){
+        const auto* st=sh->stages[i];
+        if(!st || !st->active || st->isDetail) continue;
+        const unsigned b=st->stateBits;
+        if(DW_P03B2::lateProxy((b&GLS_DEPTHMASK_TRUE)!=0,(b&GLS_ATEST_BITS)!=0,
+            (b&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS))!=0,false)) return true;
+    }
+    return false;
+}
+static void RB_P03B2CollectLate(const drawSurf_t* draws,int count)
+{
+    if(!s_p03bOpen || !s_p03b2Coverage) return;
+    unsigned late=0,eligible=0,captured=0,excluded=0,failed=0;
+    if(tess.numIndexes || tess.numVertexes || (r_bonesDebug && r_bonesDebug->integer)){
+        QD3D12_P01Sample("p03b2_prepass_skipped",1.0);return;
+    }
+    QD3D12CpuTimer timer("cpu_p03b2_late_geometry_ms");
+    trRefEntity_t* previous=backEnd.currentEntity;
+    const float originalTime=backEnd.refdef.floatTime;
+    const orientationr_t oldOrientation=backEnd.or;
+    for(int i=0;i<count;++i){
+        const auto& draw=draws[i];
+        if(!draw.dxrMesh || draw.dxrShadowOnly || !draw.surface) continue;
+        const auto type=draw.surface->surfaceType;
+        if(type!=SF_MD3 && type!=SF_MDC && type!=SF_MDS && type!=SF_MDR) continue;
+        shader_t* shader;int entityNum,fogNum,dlighted,atiTess;
+        R_DecomposeSort(draw.sort,&entityNum,&shader,&fogNum,&dlighted,&atiTess);
+        if(!shader || shader->sort<=SS_OPAQUE) continue;
+        ++late;
+        if(entityNum<0 || entityNum>=backEnd.refdef.num_entities ||
+           shader==tr.shadowShader || shader==tr.projectionShadowShader ||
+           !RB_P03B2LateProxy(shader)){++excluded;continue;}
+        auto* ent=&backEnd.refdef.entities[entityNum];
+        if(ent->e.reType!=RT_MODEL || (ent->e.renderfx&(RF_FIRST_PERSON|RF_DEPTHHACK|RF_THIRD_PERSON))){
+            ++excluded;continue;
+        }
+        ++eligible;
+        backEnd.currentEntity=ent;
+        backEnd.refdef.floatTime=originalTime-ent->e.shaderTime;
+        R_RotateForEntity(ent,&backEnd.viewParms,&backEnd.or);
+        orientationr_t transform;
+        R_RotateForEntity(ent,nullptr,&transform);
+        RB_BeginSurface(shader,fogNum);
+        const unsigned batch=tess.batchSerial;
+        const unsigned before=s_p03bFormats[0]+s_p03bFormats[1]+s_p03bFormats[2]+s_p03bFormats[3];
+        rb_surfaceTable[type](draw.surface);
+        RB_UpdateDrawSurfDXR(draw,transform,0,0,batch);
+        const unsigned after=s_p03bFormats[0]+s_p03bFormats[1]+s_p03bFormats[2]+s_p03bFormats[3];
+        if(after>before) ++captured;else ++failed;
+        tess.numVertexes=tess.numIndexes=0;
+    }
+    backEnd.currentEntity=previous;
+    backEnd.refdef.floatTime=originalTime;
+    backEnd.or=oldOrientation;
+    QD3D12_P01Sample("p03b2_late_total",double(late));
+    QD3D12_P01Sample("p03b2_late_eligible",double(eligible));
+    QD3D12_P01Sample("p03b2_late_captured",double(captured));
+    QD3D12_P01Sample("p03b2_late_excluded",double(excluded));
+    QD3D12_P01Sample("p03b2_late_failed",double(failed));
 }
 
 /*
@@ -1698,15 +1767,19 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	RB_BeginDrawingView();
 	RB_UpdatePersonalShadows(drawSurfs, numDrawSurfs);
     RB_P03BFinish();
-    s_p03bCandidate=ri.Cvar_Get("dw_p03Animated","0",0)->integer==1 && !glConfig.smpActive;
+    const int p03bMode=ri.Cvar_Get("dw_p03Animated","0",0)->integer;
+    s_p03bCandidate=(p03bMode==1 || p03bMode==2) && !glConfig.smpActive;
+    s_p03b2Coverage=s_p03bCandidate && p03bMode==2;
     s_p03bLate=s_p03bFailures=0;
     for(auto& count:s_p03bFormats) count=0;
     const bool mainGeometryView=!(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)) && !backEnd.viewParms.isPortal;
     if(mainGeometryView && r_dxr && r_dxr->integer){
         QD3D12_P01Sample("p03b_mode",s_p03bCandidate?1.0:0.0);
+        QD3D12_P01Sample("p03b2_mode",s_p03b2Coverage?1.0:0.0);
         QD3D12_P01Sample("p03a_mode",R_P03BrushOwnershipActive()?1.0:0.0);
         QD3D12_P01Sample("p03b_debug",r_dxrDebugEffect?double(r_dxrDebugEffect->integer):0.0);
         if(s_p03bCandidate){glRaytracingP03BeginAnimated();s_p03bOpen=true;}
+        if(s_p03b2Coverage) RB_P03B2CollectLate(drawSurfs,numDrawSurfs);
     }
     if(R_P03BrushOwnershipActive() && r_dxr && r_dxr->integer && !glConfig.smpActive && !backEnd.viewParms.isPortal && !(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)))
         R_P03SyncBrushInstances(backEnd.refdef);

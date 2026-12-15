@@ -149,6 +149,8 @@ vmCvar_t cg_autoactivate;
 vmCvar_t cg_useSuggestedWeapons;    //----(SA)	added
 vmCvar_t cg_emptyswitch;
 vmCvar_t cg_particleDist;
+vmCvar_t cg_dwSmokeRange;
+vmCvar_t cg_dwSmokeTrace;
 vmCvar_t cg_particleLOD;
 vmCvar_t cg_blinktime;      //----(SA)	added
 
@@ -300,6 +302,8 @@ cvarTable_t cvarTable[] = {
 
 //----(SA)	added
 	{ &cg_particleDist, "cg_particleDist", "1024", CVAR_ARCHIVE },
+    { &cg_dwSmokeRange, "cg_dwSmokeRange", "0", 0 },
+    { &cg_dwSmokeTrace, "cg_dwSmokeTrace", "0", 0 },
 	{ &cg_particleLOD, "cg_particleLOD", "0", CVAR_ARCHIVE },
 	{ &cg_useSuggestedWeapons, "cg_useSuggestedWeapons", "1", CVAR_ARCHIVE }, //----(SA)	added
 //----(SA)	end

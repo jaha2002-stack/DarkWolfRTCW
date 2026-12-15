@@ -1,4 +1,5 @@
 #include "../src/renderer/dw_p03b_animated_contract.h"
+#include "../src/renderer/dw_p03b2_coverage_contract.h"
 #include <cassert>
 #include <cstdio>
 int main(){
@@ -7,5 +8,11 @@ int main(){
  assert(retire(true,7,8)&&!retire(false,7,8)&&!retire(true,8,8));
  assert(validTriangles(3,3)&&validTriangles(10,12)&&!validTriangles(3,4)&&!validTriangles(0,3));
  assert(!validIndex(-1,3)&&validIndex(0,3)&&validIndex(2,3)&&!validIndex(3,3));
- std::puts("P03B animated membership and triangle contract PASS");
+ using namespace DW_P03B2;
+ assert(lateProxy(true,false,false,false)&&lateProxy(false,true,true,false));
+ assert(!lateProxy(false,false,true,false)&&!lateProxy(true,false,true,false)&&!lateProxy(true,true,false,true));
+ assert(smokeLimit(1024,true,true)==4096&&smokeLimit(1024,false,true)==1024&&smokeLimit(1024,true,false)==1024&&smokeLimit(8192,true,true)==8192);
+ assert(smokeFade(1024,1024,4096)==1&&smokeFade(3072,1024,4096)==1&&smokeFade(4096,1024,4096)==0);
+ assert(std::abs(smokeFade(3584,1024,4096)-.5f)<.001f);
+ std::puts("P03B2 membership, coverage and smoke range contracts PASS");
 }

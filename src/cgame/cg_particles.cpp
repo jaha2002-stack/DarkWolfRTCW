@@ -30,6 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 // cg_particles.c
 
 #include "cg_local.h"
+#include "../renderer/dw_p03b2_coverage_contract.h"
+extern vmCvar_t cg_dwSmokeRange, cg_dwSmokeTrace;
 
 #define MUSTARD     1
 #define BLOODRED    2
@@ -140,6 +142,18 @@ vec3_t vforward, vright, vup;
 vec3_t rforward, rright, rup;
 
 float oldtime;
+
+struct DW_SmokeStats {
+    unsigned emitted=0,poolRejected=0,lodRejected=0,blackSeen=0,legacyFar=0,actualFar=0,behind=0,submitted=0;
+    float maxDistance=0.f,maxEmitterDistance=0.f;
+};
+static DW_SmokeStats s_dwSmoke;
+static int s_dwSmokeLast=0;
+static bool DW_BlackSmoke(qhandle_t h){
+    return h && (h==cgs.media.smokePuffShaderb1 || h==cgs.media.smokePuffShaderb2 ||
+        h==cgs.media.smokePuffShaderb3 || h==cgs.media.smokePuffShaderb4 || h==cgs.media.smokePuffShaderb5);
+}
+
 
 
 /*
@@ -429,6 +443,10 @@ void CG_AddParticleToScene( cparticle_t *p, vec3_t org, float alpha ) {
 		verts[3].modulate[2] = 255;
 		verts[3].modulate[3] = 255;
 	} else if ( p->type == P_SMOKE || p->type == P_SMOKE_IMPACT )     { // create a front rotating facing polygon
+        const bool black= p->type==P_SMOKE && DW_BlackSmoke(p->pshader);
+        const bool trace=black && cg_dwSmokeTrace.integer;
+        float rangeFade=1.f;
+        if(trace) ++s_dwSmoke.blackSeen;
 
 //		if ( p->type == P_SMOKE_IMPACT && Distance( cg.snap->ps.origin, org ) > 1024) {
 //			return;
@@ -446,19 +464,32 @@ void CG_AddParticleToScene( cparticle_t *p, vec3_t org, float alpha ) {
 			dot = DotProduct( dir, cg.refdef.viewaxis[0] );
 
 			if ( dot < 0 ) { // behind camera
+                if(trace) ++s_dwSmoke.behind;
 				return;
 			}
 
-			fardist = ( cg_particleDist.value * cg_particleDist.value );
+            const float baseDistance=cg_particleDist.value;
+            const float limit=DW_P03B2::smokeLimit(baseDistance,cg_dwSmokeRange.integer==1,black);
+			fardist = limit*limit;
+            float legacyFar=baseDistance*baseDistance;
 			// push distance out when zooming
 			if ( cg.predictedPlayerState.eFlags & EF_ZOOMING ) {
 				fardist *= 2;
+                legacyFar *= 2;
 			}
+            if(trace){
+                if(distSqrd>legacyFar) ++s_dwSmoke.legacyFar;
+                const float distance=std::sqrt(distSqrd);
+                if(distance>s_dwSmoke.maxDistance) s_dwSmoke.maxDistance=distance;
+            }
+            if(black && cg_dwSmokeRange.integer==1 && limit>baseDistance)
+                rangeFade=DW_P03B2::smokeFade(std::sqrt(distSqrd),std::sqrt(legacyFar),std::sqrt(fardist));
 
 //			if(fabs(dot) < 0.8)
 //				return;
 
-			if ( distSqrd > fardist ) {
+			if ( distSqrd > fardist || rangeFade<=0.f ) {
+                if(trace) ++s_dwSmoke.actualFar;
 				return;
 			}
 		}
@@ -518,6 +549,8 @@ void CG_AddParticleToScene( cparticle_t *p, vec3_t org, float alpha ) {
 			invratio = 1;
 		}
 
+        invratio *= rangeFade;
+        if(trace && p->pshader) ++s_dwSmoke.submitted;
 		width = p->width + ( ratio * ( p->endwidth - p->width ) );
 		height = p->height + ( ratio * ( p->endheight - p->height ) );
 
@@ -1049,6 +1082,11 @@ void CG_AddParticles( void ) {
 	}
 
 	active_particles = active;
+    if(cg_dwSmokeTrace.integer && (cg.time<s_dwSmokeLast || cg.time-s_dwSmokeLast>=1000)){
+        s_dwSmokeLast=cg.time;
+        CG_Printf("DEF014_SMOKE t=%d mode=%d base=%.0f cam=%.0f,%.0f,%.0f emitted=%u poolReject=%u lodReject=%u seen=%u legacyFar=%u actualFar=%u behind=%u submitted=%u maxDist=%.0f maxEmitterDist=%.0f\n",cg.time,cg_dwSmokeRange.integer,cg_particleDist.value,cg.refdef.vieworg[0],cg.refdef.vieworg[1],cg.refdef.vieworg[2],s_dwSmoke.emitted,s_dwSmoke.poolRejected,s_dwSmoke.lodRejected,s_dwSmoke.blackSeen,s_dwSmoke.legacyFar,s_dwSmoke.actualFar,s_dwSmoke.behind,s_dwSmoke.submitted,s_dwSmoke.maxDistance,s_dwSmoke.maxEmitterDistance);
+        s_dwSmoke=DW_SmokeStats{};
+    }
 }
 
 /*
@@ -1263,13 +1301,21 @@ void CG_ParticleSmoke( qhandle_t pshader, centity_t *cent ) {
 		CG_Printf( "CG_ParticleSmoke == ZERO!\n" );
 	}
 
+	const bool blackEvent=cg_dwSmokeTrace.integer && (cent->currentState.density<1 || cent->currentState.density>5);
+    if(blackEvent){
+        const float d=Distance(cent->currentState.origin,cg.refdef.vieworg);
+        if(d>s_dwSmoke.maxEmitterDistance) s_dwSmoke.maxEmitterDistance=d;
+    }
 	if ( !free_particles ) {
+        if(blackEvent) ++s_dwSmoke.poolRejected;
 		return;
 	}
 
 	if ( !CG_ParticleLODCheck() ) {
+        if(blackEvent) ++s_dwSmoke.lodRejected;
 		return;
 	}
+    if(blackEvent) ++s_dwSmoke.emitted;
 
 	p = free_particles;
 	free_particles = p->next;
