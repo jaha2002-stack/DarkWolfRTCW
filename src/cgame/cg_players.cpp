@@ -4170,7 +4170,7 @@ Adds a piece with modifications or duplications for powerups
 Also called by CG_Missile for quad rockets, but nobody can tell...
 ===============
 */
-void CG_AddRefEntityWithPowerups( refEntity_t *ent, int powerups, int team, entityState_t *es, const vec3_t fireRiseDir ) {
+void CG_AddRefEntityWithPowerups( refEntity_t *ent, int powerups, int team, entityState_t *es, const vec3_t fireRiseDir, int p03Role ) {
 	centity_t *cent;
 	refEntity_t backupRefEnt; //, parentEnt;
 	qboolean onFire = qfalse;
@@ -4362,7 +4362,12 @@ void CG_AddRefEntityWithPowerups( refEntity_t *ent, int powerups, int team, enti
 			ent->reFlags |= REFLAG_FORCE_LOD;
 		}
 
-		sys->R_AddRefEntityToScene( ent );
+        // Tag only the base body submission. Effects use the original untagged entity.
+        if(p03Role){
+            refEntity_t stable=*ent;
+            CG_P03Tag(&stable,es->number,p03Role);
+            sys->R_AddRefEntityToScene(&stable);
+        } else sys->R_AddRefEntityToScene(ent);
 
 		if ( powerups & ( 1 << PW_QUAD ) ) {
 			if ( team == TEAM_RED ) {
@@ -4768,7 +4773,7 @@ void CG_Player( centity_t *cent ) {
 	VectorCopy( legs.origin, legs.oldorigin );   // don't positionally lerp at all
 
 	if ( !ci->isSkeletal ) {
-		CG_AddRefEntityWithPowerups( &legs, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir );
+		CG_AddRefEntityWithPowerups( &legs, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir, DW_P03_ROLE_LEGS );
 	}
 
 	cent->pe.legsRefEnt = legs;
@@ -4821,7 +4826,7 @@ void CG_Player( centity_t *cent ) {
 
 	if ( !ci->isSkeletal ) {
 
-		CG_AddRefEntityWithPowerups( &torso,    cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir );
+		CG_AddRefEntityWithPowerups( &torso,    cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir, DW_P03_ROLE_TORSO );
 
 	} else {    // SKELETAL ANIMATION
 
@@ -4833,7 +4838,7 @@ void CG_Player( centity_t *cent ) {
 		memcpy( legs.torsoAxis, torso.axis, sizeof( torso.axis ) );
 		legs.torsoBacklerp = torso.backlerp;
 
-		CG_AddRefEntityWithPowerups( &legs, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir );
+		CG_AddRefEntityWithPowerups( &legs, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir, DW_P03_ROLE_LEGS );
 
 		cent->pe.legsRefEnt = legs;
 		torso = legs;       // so tag calls use the correct values
@@ -4986,7 +4991,7 @@ void CG_Player( centity_t *cent ) {
 	}
 
 
-	CG_AddRefEntityWithPowerups( &head, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir );
+	CG_AddRefEntityWithPowerups( &head, cent->currentState.powerups, ci->team, &cent->currentState, cent->fireRiseDir, DW_P03_ROLE_HEAD );
 
 	cent->pe.headRefEnt = head;
 

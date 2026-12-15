@@ -40,7 +40,22 @@ If you have questions concerning this license or the applicable additional terms
 CG_ResetEntity
 ==================
 */
+// A new continuity generation on snapshot re-entry or teleport. Conservative:
+ // this does not claim a network spawn ID when the server does not send one.
+static unsigned s_p03Generation[MAX_GENTITIES]{};
+void CG_P03Tag(refEntity_t* ent,int number,int role)
+{
+    if(!ent || number<0 || number>=MAX_GENTITIES || role<DW_P03_ROLE_GENERAL || role>DW_P03_ROLE_HEAD) return;
+    if(!s_p03Generation[number]) s_p03Generation[number]=1;
+    ent->p03IdentityTag=DW_P03_IDENTITY_MAGIC|unsigned(role);
+    ent->p03EntityNumber=number;
+    ent->p03Generation=s_p03Generation[number];
+}
 static void CG_ResetEntity( centity_t *cent ) {
+    const int number=cent->currentState.number;
+    if(number>=0 && number<MAX_GENTITIES){
+        if(++s_p03Generation[number]==0) ++s_p03Generation[number];
+    }
 	// if an event is set, assume it is new enough to use
 	// if the event had timed out, it would have been cleared
 	// RF, not needed for wolf

@@ -2823,6 +2823,7 @@ void RE_LoadWorldMap( const char *name ) {
 	ri.Cmd_ExecuteText( EXEC_NOW, "updatescreen\n" );
 
 	glRaytracingClear();
+    R_P03CReset();
 	R_CreateRaytracingWorldMeshes();
 	glRaytracingBuildScene();
 

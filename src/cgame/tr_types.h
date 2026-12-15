@@ -160,7 +160,17 @@ typedef struct {
 	int raytraceMeshHandle;
 	int raytraceInstanceHandle;
 // jmarshall end
+    // P03C native renderer/cgame ABI: explicit opt-in owner; zero for ordinary submissions.
+    unsigned p03IdentityTag, p03Generation;
+    int p03EntityNumber;
 } refEntity_t;
+
+#define DW_P03_IDENTITY_MAGIC 0x50334300u
+#define DW_P03_ROLE_GENERAL 1
+#define DW_P03_ROLE_MOVER 2
+#define DW_P03_ROLE_LEGS 3
+#define DW_P03_ROLE_TORSO 4
+#define DW_P03_ROLE_HEAD 5
 
 //----(SA)
 

@@ -1,6 +1,8 @@
 #include "../src/renderer/dw_p03b_animated_contract.h"
 #include "../src/renderer/dw_p03b2_coverage_contract.h"
 #include "../src/renderer/dw_p03b3_offscreen_contract.h"
+#include "../src/renderer/dw_p03c_identity_contract.h"
+#include <map>
 #include <cassert>
 #include <cstdio>
 int main(){
@@ -18,5 +20,14 @@ int main(){
  using namespace DW_P03B3;
  assert(queueRoom(0,0)&&queueRoom(viewLimit-1,frameLimit-1));
  assert(!queueRoom(viewLimit,0)&&!queueRoom(0,frameLimit)&&!queueRoom(-1,0));
- std::puts("P03B3 membership, material, smoke and queue budget contracts PASS");
+ using namespace DW_P03C;
+ assert(valid(magic|3u,1,27,1024)&&!valid(0,1,27,1024)&&!valid(magic|3u,0,27,1024)&&!valid(magic|6u,1,27,1024));
+ assert(!valid(magic|3u,1,-1,1024)&&!valid(magic|3u,1,1024,1024));
+ assert(consecutive(1,2)&&!consecutive(0,1)&&!consecutive(1,3)&&!consecutive(3,1));
+ std::map<Key,int> keys;
+ Key a{27,3,4,5,6,0,1}, b{27,4,4,5,6,0,1}, c{27,3,4,5,6,0,2}, d{28,3,4,5,6,0,1};
+ keys[a]=1;keys[b]=2;keys[c]=3;keys[d]=4;
+ assert(keys.size()==4&&keys[a]==1&&keys[c]==3);
+ assert(room(capacity-1)&&!room(capacity));
+ std::puts("P03C1 identity keys, continuity and prior contracts PASS");
 }

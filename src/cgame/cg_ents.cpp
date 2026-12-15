@@ -629,6 +629,7 @@ static void CG_General( centity_t *cent ) {
 	}
 
 	// add to refresh list
+    CG_P03Tag(&ent,s1->number,DW_P03_ROLE_GENERAL);
 	sys->R_AddRefEntityToScene( &ent );
 
 	memcpy( &cent->refEnt, &ent, sizeof( refEntity_t ) );
@@ -1962,9 +1963,11 @@ static void CG_Mover( centity_t *cent ) {
 			ent.oldframe -= 1;
 			ent.backlerp = 1 - cg.frameInterpolation;
 		}
+        CG_P03Tag(&ent,s1->number,DW_P03_ROLE_MOVER);
 		sys->R_AddRefEntityToScene( &ent );
 		memcpy( &cent->refEnt, &ent, sizeof( refEntity_t ) );
 	} else {
+        CG_P03Tag(&ent,s1->number,DW_P03_ROLE_MOVER);
 		sys->R_AddRefEntityToScene( &ent );
 	}
 

@@ -31,6 +31,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "dw_p03b_animated_contract.h"
 #include "dw_p03b2_coverage_contract.h"
 #include "dw_p03b3_offscreen_contract.h"
+#include "dw_p03c_identity_contract.h"
+#include <map>
+#include <cstring>
 #include "../opengl/gl_d3d12profile.h"
 
 backEndData_t   *backEndData[SMP_FRAMES];
@@ -1083,10 +1086,98 @@ bool RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 
 static bool s_p03bCandidate=false, s_p03bOpen=false, s_p03b2Coverage=false, s_p03b3Coverage=false;
 static unsigned s_p03bFormats[4]{}, s_p03bFailures=0,s_p03bLate=0;
+
+// P03C.1: explicit owner keys, not render-list ordinal. Entries and their GPU
+// handles are retained until the existing fenced map reset; never recycle
+// an unrelated owner's cache. No change to shader InstanceID/tag semantics.
+struct P03CEntry {
+    trDXRMesh_t mesh{};
+    uint64_t seen=0,captured=0;
+    int slot=-1,lastTime=0;
+    float current[12]{},previous[12]{};
+    bool historyValid=false;
+};
+static std::map<DW_P03C::Key,P03CEntry> s_p03cEntries;
+static uint64_t s_p03cEpoch=0;
+static bool s_p03cMode=false;
+struct P03CStats {
+    unsigned created=0,reused=0,relocated=0,historyValid=0,historyReset=0,
+        conflicts=0,capacityFallback=0,untagged=0,stableSurfaces=0;
+};
+static P03CStats s_p03cStats;
+void R_P03CReset()
+{
+    s_p03cEntries.clear();s_p03cEpoch=0;s_p03cMode=false;
+    s_p03cStats=P03CStats{};
+}
+static P03CEntry* RB_P03CSelect(const float* matrix)
+{
+    const auto& ent=backEnd.currentEntity->e;
+    if(!DW_P03C::valid(ent.p03IdentityTag,ent.p03Generation,ent.p03EntityNumber,MAX_GENTITIES)){
+        ++s_p03cStats.untagged;return nullptr;
+    }
+    const DW_P03C::Key key{ent.p03EntityNumber,int(ent.p03IdentityTag&255u),
+        ent.hModel,ent.customSkin,ent.customShader,ent.skinNum,ent.p03Generation};
+    const int slot=int(backEnd.currentEntity-backEnd.refdef.entities);
+    auto it=s_p03cEntries.find(key);
+    if(it==s_p03cEntries.end()){
+        if(!DW_P03C::room(unsigned(s_p03cEntries.size()))){
+            ++s_p03cStats.capacityFallback;return nullptr;
+        }
+        it=s_p03cEntries.emplace(key,P03CEntry{}).first;
+        ++s_p03cStats.created;
+    }
+    auto& entry=it->second;
+    if(entry.seen==s_p03cEpoch){
+        if(entry.slot!=slot){++s_p03cStats.conflicts;return nullptr;}
+        return &entry;
+    }
+    const int now=backEnd.refdef.time;
+    const bool valid=DW_P03C::consecutive(entry.captured,s_p03cEpoch) &&
+        now>=entry.lastTime && int64_t(now)-int64_t(entry.lastTime)<=250;
+    if(entry.seen){
+        ++s_p03cStats.reused;
+        if(entry.slot!=slot) ++s_p03cStats.relocated;
+    }
+    float transform[12];
+    RB_CopyModelMatrixToDXRTransform(matrix,transform);
+    std::memcpy(entry.previous,valid?entry.current:transform,sizeof(transform));
+    std::memcpy(entry.current,transform,sizeof(transform));
+    entry.historyValid=valid;
+    entry.seen=s_p03cEpoch;
+    entry.slot=slot;
+    entry.lastTime=now;
+    return &entry;
+}
+static void RB_P03CPublish(P03CEntry* entry)
+{
+    if(!entry)return;
+    ++s_p03cStats.stableSurfaces;
+    if(entry->captured!=s_p03cEpoch){
+        if(entry->historyValid) ++s_p03cStats.historyValid;
+        else ++s_p03cStats.historyReset;
+        entry->captured=s_p03cEpoch;
+    }
+}
+static void RB_P03CReport()
+{
+    if(!s_p03cMode)return;
+    QD3D12_P01Sample("p03c_entries",double(s_p03cEntries.size()));
+    QD3D12_P01Sample("p03c_created",double(s_p03cStats.created));
+    QD3D12_P01Sample("p03c_reused",double(s_p03cStats.reused));
+    QD3D12_P01Sample("p03c_relocated",double(s_p03cStats.relocated));
+    QD3D12_P01Sample("p03c_history_valid",double(s_p03cStats.historyValid));
+    QD3D12_P01Sample("p03c_history_reset",double(s_p03cStats.historyReset));
+    QD3D12_P01Sample("p03c_conflicts",double(s_p03cStats.conflicts));
+    QD3D12_P01Sample("p03c_capacity_fallback",double(s_p03cStats.capacityFallback));
+    QD3D12_P01Sample("p03c_untagged_surfaces",double(s_p03cStats.untagged));
+    QD3D12_P01Sample("p03c_stable_surfaces",double(s_p03cStats.stableSurfaces));
+}
 static void RB_P03BFinish()
 {
     if(!s_p03bOpen) return;
     glRaytracingP03EndAnimated();
+    RB_P03CReport();
     QD3D12_P01Sample("p03b_md3",double(s_p03bFormats[0]));
     QD3D12_P01Sample("p03b_mdc",double(s_p03bFormats[1]));
     QD3D12_P01Sample("p03b_mds",double(s_p03bFormats[2]));
@@ -1111,15 +1202,18 @@ static void RB_UpdateDrawSurfDXR(const drawSurf_t& draw, const orientationr_t& e
 	// Single-batch surfaces start at zero if their overflow check flushed the batch.
 	if (tess.batchSerial != startBatch && (animated || type == SF_FACE || type == SF_TRIANGLES))
 		startVertex = startIndex = 0;
-	const bool captured=RB_UpdateDXRMesh(draw.dxrMesh, backEnd.currentEntity->e.frame, draw.dxrSurfaceId,
+    P03CEntry* stable=animated && s_p03bOpen && s_p03cMode?RB_P03CSelect(entityMatrix.modelMatrix):nullptr;
+    trDXRMesh_t* mesh=stable?&stable->mesh:draw.dxrMesh;
+	const bool captured=RB_UpdateDXRMesh(mesh, backEnd.currentEntity->e.frame, draw.dxrSurfaceId,
 		startVertex, tess.numVertexes, startIndex, tess.numIndexes, animated,animated && s_p03bCandidate);
     if(animated && s_p03bCandidate && !captured){++s_p03bFailures;return;}
-	RB_UpdateDXRInstance(draw.dxrMesh, draw.dxrSurfaceId, 0, entityMatrix.modelMatrix);
+	RB_UpdateDXRInstance(mesh, draw.dxrSurfaceId, 0, entityMatrix.modelMatrix);
     if(animated && s_p03bOpen){
-        auto* surface=draw.dxrMesh->Surface(draw.dxrSurfaceId);
-        if(surface && glRaytracingP03TouchAnimated(surface->dxrInstanceHandle))
+        auto* surface=mesh->Surface(draw.dxrSurfaceId);
+        if(surface && glRaytracingP03TouchAnimated(surface->dxrInstanceHandle)){
             ++s_p03bFormats[type==SF_MD3?0:type==SF_MDC?1:type==SF_MDS?2:3];
-        else ++s_p03bFailures;
+            RB_P03CPublish(stable);
+        } else ++s_p03bFailures;
     }
 }
 
@@ -1793,6 +1887,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
     s_p03bCandidate=(p03bMode>=1 && p03bMode<=3) && !glConfig.smpActive;
     s_p03b2Coverage=s_p03bCandidate && p03bMode>=2;
     s_p03b3Coverage=s_p03bCandidate && p03bMode==3;
+    s_p03cMode=false;
     s_p03bLate=s_p03bFailures=0;
     for(auto& count:s_p03bFormats) count=0;
     const bool mainGeometryView=!(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)) && !backEnd.viewParms.isPortal;
@@ -1802,6 +1897,9 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
         QD3D12_P01Sample("p03b3_mode",s_p03b3Coverage?1.0:0.0);
         QD3D12_P01Sample("p03a_mode",R_P03BrushOwnershipActive()?1.0:0.0);
         QD3D12_P01Sample("p03b_debug",r_dxrDebugEffect?double(r_dxrDebugEffect->integer):0.0);
+        s_p03cMode=s_p03b3Coverage && ri.Cvar_Get("dw_p03Identity","0",0)->integer==1;
+        QD3D12_P01Sample("p03c_mode",s_p03cMode?1.0:0.0);
+        if(s_p03cMode){++s_p03cEpoch;s_p03cStats=P03CStats{};}
         if(s_p03bCandidate){glRaytracingP03BeginAnimated();s_p03bOpen=true;}
         if(s_p03b2Coverage) RB_P03B2CollectLate(drawSurfs,numDrawSurfs);
         if(s_p03b3Coverage){

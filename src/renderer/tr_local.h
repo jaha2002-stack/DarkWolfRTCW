@@ -1401,6 +1401,7 @@ void R_DecomposeSort( unsigned sort, int *entityNum, shader_t **shader,
 // GR - add tessellation flag
 bool R_DXRPersonalShadow(const trRefEntity_t* ent);
 bool R_P03B3WantOffscreen(const trRefEntity_t* ent);
+void R_P03CReset();
 void R_P03B3QueueOffscreen(surfaceBase_t* surface, shader_t* shader,int fogNum,int atiTess,int surfaceId,trDXRMesh_t* mesh,GeometryFlag_t flag=GEOMETRY_FLAG_NONE);
 bool R_DXRIsAdditiveEffect(const shader_t* shader);
 void R_AddDrawSurf( surfaceBase_t *surface, shader_t *shader, int fogIndex, int dlightMap, int atiTess, int dxrSurfaceId = -1, trDXRMesh_t* dxrMesh = NULL, GeometryFlag_t flag = GEOMETRY_FLAG_NONE, bool dxrShadowOnly = false);
