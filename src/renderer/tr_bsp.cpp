@@ -2367,24 +2367,54 @@ void R_P03SyncBrushInstances(const trRefdef_t& scene) {
     unsigned stableCount=0,conflicts=0,brushReclaimed=0,stableReused=0;
     for(auto& model:s_p03BrushModels){model.submitted=0;for(auto& kv:model.stableSlots)kv.second.touched=false;}
     unsigned submitted=0, surfaces=0, failures=0, retired=0, updates=0;
-    for(int i=0;i<scene.num_entities;++i) {
-        const auto& ent=scene.entities[i];
-        if(ent.e.reType!=RT_MODEL || (ent.e.renderfx&(RF_FIRST_PERSON|RF_DEPTHHACK|RF_THIRD_PERSON))) continue;
-        const auto* model=R_GetModelByHandle(ent.e.hModel);
-        if(!model || model->type!=MOD_BRUSH || !model->bmodel) continue;
-        const auto* bm=model->bmodel;
-        const int modelIndex=int(bm-s_worldData.bmodels);
-        if(modelIndex<=0 || modelIndex>=s_p03BmodelCount) continue;
-        orientationr_t orientation{};
-        R_RotateForEntity(&ent,nullptr,&orientation);
+    unsigned supplemental=0,supplementalSurfaces=0,duplicates=0,supplementalFailures=0,surfaceBudgetDropped=0;
+    int surfaceBudgetUsed=0;
+    const bool offscreen=identity && ri.Cvar_Get("dw_p03Offscreen","0",0)->integer==1;
+    const int extra=offscreen && scene.p03dBrushes.count>=0 && scene.p03dBrushes.count<=DW_P03D::capacity?scene.p03dBrushes.count:0;
+    // A conservative model-index gate also covers untagged raster submissions
+    // and the older cgame snapshot during interpolation. Never duplicate a brush.
+    std::vector<unsigned char> present;
+    if(extra)present.resize(s_p03BmodelCount,0);
+    for(int i=0;i<scene.num_entities+extra;++i) {
+        const bool supplement=i>=scene.num_entities;
+        const trRefEntity_t* ent=nullptr;
+        int modelIndex=0;
         float transform[12];
-        DW_P03::transform(orientation.modelMatrix,transform);
-        if(!DW_P03::validTransform(transform)){++failures;continue;}
+        DW_P03C::Key key{};
+        bool keyed=false;
+        if(!supplement){
+            ent=&scene.entities[i];
+            if(ent->e.reType!=RT_MODEL || (ent->e.renderfx&(RF_FIRST_PERSON|RF_DEPTHHACK|RF_THIRD_PERSON)))continue;
+            const auto* model=R_GetModelByHandle(ent->e.hModel);
+            if(!model || model->type!=MOD_BRUSH || !model->bmodel)continue;
+            modelIndex=int(model->bmodel-s_worldData.bmodels);
+            if(!DW_P03D::validModel(modelIndex,s_p03BmodelCount))continue;
+            if(extra)present[modelIndex]=1;
+            orientationr_t orientation{};
+            R_RotateForEntity(ent,nullptr,&orientation);
+            DW_P03::transform(orientation.modelMatrix,transform);
+            const auto& e=ent->e;
+            keyed=identity && DW_P03C::valid(e.p03IdentityTag,e.p03Generation,e.p03EntityNumber,MAX_GENTITIES);
+            if(keyed)key=DW_P03C::Key{e.p03EntityNumber,int(e.p03IdentityTag&255u),e.hModel,e.customSkin,e.customShader,e.skinNum,e.p03Generation};
+        }else{
+            const auto& record=scene.p03dBrushes.records[i-scene.num_entities];
+            modelIndex=record.model;
+            if(!DW_P03D::validModel(modelIndex,s_p03BmodelCount)){++supplementalFailures;continue;}
+            if(present[modelIndex]){++duplicates;continue;}
+            // Use authoritative collision transform; no cgame animation or effects.
+            float axis[3][3];
+            AnglesToAxis(record.angles,axis);
+            for(int r=0;r<3;++r){for(int c=0;c<3;++c)transform[r*4+c]=axis[c][r];transform[r*4+3]=record.origin[r];}
+            // Separate namespace; never claim temporal continuity across the snapshot handoff.
+            keyed=true;
+            key=DW_P03C::Key{record.number,160,modelIndex,0,0,0,1};
+        }
+        if(!DW_P03::validTransform(transform)){if(supplement)++supplementalFailures;else ++failures;continue;}
+        const auto* bm=&s_worldData.bmodels[modelIndex];
+        if(supplement && !DW_P03D::surfaceRoom(surfaceBudgetUsed,bm->numSurfaces)){++surfaceBudgetDropped;continue;}
         auto& state=s_p03BrushModels[modelIndex];
         P03BrushSlot* chosen=nullptr;
-        const auto& e=ent.e;
-        if(identity && DW_P03C::valid(e.p03IdentityTag,e.p03Generation,e.p03EntityNumber,MAX_GENTITIES)){
-            DW_P03C::Key key{e.p03EntityNumber,int(e.p03IdentityTag&255u),e.hModel,e.customSkin,e.customShader,e.skinNum,e.p03Generation};
+        if(keyed){
             auto it=state.stableSlots.find(key);
             if(it!=state.stableSlots.end()){
                 if(!it->second.touched){chosen=&it->second;++stableReused;}
@@ -2394,14 +2424,16 @@ void R_P03SyncBrushInstances(const trRefdef_t& scene) {
             }
             if(chosen){++stableCount;chosen->touched=true;}
         }
+        if(!chosen && supplement){++supplementalFailures;continue;}
         if(!chosen){
             const unsigned ordinal=state.submitted++;
             if(ordinal>=state.slots.size()) state.slots.resize(ordinal+1);
             chosen=&state.slots[ordinal];
         }
         ++submitted;
+        if(supplement){++supplemental;surfaceBudgetUsed+=bm->numSurfaces;}
         auto& slot=*chosen;
-        slot.historyValid=DW_P03C::consecutive(slot.lastSeen,s_p03cBrushEpoch);
+        slot.historyValid=!supplement && DW_P03C::consecutive(slot.lastSeen,s_p03cBrushEpoch);
         std::memcpy(slot.previous,slot.historyValid?slot.transform:transform,sizeof(transform));
         slot.lastSeen=s_p03cBrushEpoch;
         if(slot.instances.empty()) slot.instances.resize(bm->numSurfaces,0);
@@ -2424,7 +2456,7 @@ void R_P03SyncBrushInstances(const trRefdef_t& scene) {
                 if(!slot.active && !glRaytracingSetP03InstanceActive(handle,true)){++failures;continue;}
                 if(changed) ++updates;
             }
-            if(handle) ++surfaces; else ++failures;
+            if(handle){++surfaces;if(supplement)++supplementalSurfaces;}else ++failures;
         }
         std::memcpy(slot.transform,transform,sizeof(transform));
         slot.active=true;
@@ -2450,6 +2482,17 @@ void R_P03SyncBrushInstances(const trRefdef_t& scene) {
             it=state.stableSlots.erase(it);++brushReclaimed;
         }else ++it;
     }
+    QD3D12_P01Sample("p03d_mode",offscreen?1.0:0.0);
+    QD3D12_P01Sample("p03d_eligible",double(scene.p03dBrushes.eligible));
+    QD3D12_P01Sample("p03d_selected",double(extra));
+    QD3D12_P01Sample("p03d_budget_dropped",double(scene.p03dBrushes.dropped));
+    QD3D12_P01Sample("p03d_surface_budget_used",double(surfaceBudgetUsed));
+    QD3D12_P01Sample("p03d_surface_budget_dropped",double(surfaceBudgetDropped));
+    QD3D12_P01Sample("p03d_invalid_source",double(scene.p03dBrushes.invalid));
+    QD3D12_P01Sample("p03d_duplicate_skipped",double(duplicates));
+    QD3D12_P01Sample("p03d_supplemental_brushes",double(supplemental));
+    QD3D12_P01Sample("p03d_supplemental_surfaces",double(supplementalSurfaces));
+    QD3D12_P01Sample("p03d_supplemental_failures",double(supplementalFailures));
     QD3D12_P01Sample("p03c2_brush_stable",double(stableCount));
     QD3D12_P01Sample("p03c2_brush_reused",double(stableReused));
     QD3D12_P01Sample("p03c2_brush_conflicts",double(conflicts));

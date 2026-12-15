@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "client.h"
 #include "../game/botlib.h"
 #include "../game/dw_p02_static_light.h"
+#include "../game/dw_p03d_offscreen_brush.h"
 
 static dllhandle_t vmHandle = NULL;
 idClientGameVM* cgvm = NULL;
@@ -45,6 +46,30 @@ extern qboolean getCameraInfo(int camNum, int time, float* origin, float* angles
 extern void SV_SendMoveSpeedsToGame( int entnum, char *text );
 extern qboolean SV_GetModelInfo( int clientNum, char *modelName, animModelInfo_t **modelInfo );
 extern int SV_DWCollectStationaryLights(DW_StaticLight::Record* out,int capacity,int clientNum);
+extern void SV_DWCollectOffscreenBrushes(DW_P03D::Batch* out,const bool* present,int clientNum,const float* eye);
+extern void R_P03DStageBrushes(const DW_P03D::Batch& batch);
+static void CL_P03DStageBrushes(const refdef_t* fd)
+{
+    DW_P03D::Batch batch{};
+    if(fd && !(fd->rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)) &&
+       com_sv_running && com_sv_running->integer && cls.state==CA_ACTIVE &&
+       !clc.demoplaying && clc.serverAddress.type==NA_LOOPBACK && cl.snap.valid &&
+       !(cl.snap.ps.eFlags&EF_VIEWING_CAMERA) &&
+       Cvar_VariableIntegerValue("g_gametype")==GT_SINGLE_PLAYER &&
+       Cvar_VariableIntegerValue("r_dxr") && !Cvar_VariableIntegerValue("r_smp") &&
+       Cvar_VariableIntegerValue("dw_p03BrushOwnership")==1 &&
+       Cvar_VariableIntegerValue("dw_p03Identity")==2 &&
+       Cvar_VariableIntegerValue("dw_p03Offscreen")==1 &&
+       cl.snap.numEntities>=0 && cl.snap.numEntities<=MAX_PARSE_ENTITIES){
+        bool present[MAX_GENTITIES]{};
+        for(int i=0;i<cl.snap.numEntities;++i){
+            const int n=cl.parseEntities[(cl.snap.parseEntitiesNum+i)&(MAX_PARSE_ENTITIES-1)].number;
+            if(n>=0 && n<MAX_GENTITIES)present[n]=true;
+        }
+        SV_DWCollectOffscreenBrushes(&batch,present,cl.snap.ps.clientNum,fd->vieworg);
+    }
+    R_P03DStageBrushes(batch);
+}
 
 // Frame-local read-only light reference. No persistent game entity pointers.
 static DW_StaticLight::Record dwStaticLights[DW_StaticLight::Capacity];
@@ -854,6 +879,7 @@ public:
 			}
 			dwLightProbeReady=false;
 		}
+        CL_P03DStageBrushes(fd);
 		re.RenderScene(fd);
 	}
 

@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "server.h"
 #include "../game/dw_p02_static_light.h"
+#include "../game/dw_p03d_offscreen_brush.h"
 #include <cmath>
 
 #define MAX_STRINGFIELD             80
@@ -107,6 +108,40 @@ int SV_DWCollectStationaryLights(DW_StaticLight::Record* out,int capacity,int cl
         }
     }
     return count;
+}
+
+// Local single-player, geometry-only snapshot supplement. Never modifies gentity
+// state, visibility, game snapshots, or events. Brush models already have map BLAS.
+void SV_DWCollectOffscreenBrushes(DW_P03D::Batch* out,const bool* present,int clientNum,const float* eye)
+{
+    if(!out)return;
+    *out=DW_P03D::Batch{};
+    if(!present || !eye || !DW_P03D::finite3(eye) || !sv_gametype ||
+       sv_gametype->integer!=GT_SINGLE_PLAYER || sv.state!=SS_GAME ||
+       !sv.gentities || sv.num_entities<0 || sv.num_entities>MAX_GENTITIES)return;
+    const int inlineCount=CM_NumInlineModels();
+    for(int i=0;i<sv.num_entities && i<ENTITYNUM_MAX_NORMAL;++i){
+        if(present[i] || i==clientNum)continue;
+        const auto* ent=SV_GentityNum(i);
+        const auto& s=ent->s;
+        if(!ent->r.linked || s.number!=i || !ent->r.bmodel || s.solid!=SOLID_BMODEL ||
+           (s.eType!=ET_MOVER && s.eType!=ET_ALARMBOX) || s.modelindex2 ||
+           s.density==ET_MOVERSCALED || (s.eFlags&EF_NODRAW) ||
+           (ent->r.svFlags&(SVF_NOCLIENT|SVF_PORTAL|SVF_VISDUMMY|SVF_VISDUMMY_MULTIPLE)))continue;
+        if((ent->r.svFlags&SVF_SINGLECLIENT) && ent->r.singleClient!=clientNum)continue;
+        if((ent->r.svFlags&SVF_NOTSINGLECLIENT) && ent->r.singleClient==clientNum)continue;
+        if(!DW_P03D::validModel(s.modelindex,inlineCount) ||
+           !DW_P03D::finite3(ent->r.currentOrigin) || !DW_P03D::finite3(ent->r.currentAngles) ||
+           !DW_P03D::finite3(ent->r.absmin) || !DW_P03D::finite3(ent->r.absmax)){
+            ++out->invalid;continue;
+        }
+        const float d=DW_P03D::distanceSq(eye,ent->r.absmin,ent->r.absmax);
+        if(!DW_P03D::inRange(d))continue;
+        DW_P03D::Record record{};
+        record.number=i;record.model=s.modelindex;record.distanceSq=d;
+        for(int k=0;k<3;++k){record.origin[k]=ent->r.currentOrigin[k];record.angles[k]=ent->r.currentAngles[k];}
+        DW_P03D::add(*out,record);
+    }
 }
 
 playerState_t *SV_GameClientNum( int num ) {

@@ -2,6 +2,7 @@
 #include "../src/renderer/dw_p03b2_coverage_contract.h"
 #include "../src/renderer/dw_p03b3_offscreen_contract.h"
 #include "../src/renderer/dw_p03c_identity_contract.h"
+#include "../src/game/dw_p03d_offscreen_brush.h"
 #include <map>
 #include <cassert>
 #include <cstdio>
@@ -30,5 +31,16 @@ int main(){
  assert(keys.size()==4&&keys[a]==1&&keys[c]==3);
  assert(room(capacity-1)&&!room(capacity));
  assert(!expired(0,901)&&!expired(1,900)&&expired(1,901)&&!expired(1000,10));
- std::puts("P03C2 extended identity, expiration and prior contracts PASS");
+ assert(DW_P03D::validModel(1,2)&&!DW_P03D::validModel(0,2)&&!DW_P03D::validModel(2,2));
+ assert(DW_P03D::surfaceRoom(0,2048)&&!DW_P03D::surfaceRoom(1,2048)&&!DW_P03D::surfaceRoom(0,0));
+ float eye[3]={0,0,0}, lo[3]={3,4,-1}, hi[3]={8,9,1};
+ assert(DW_P03D::distanceSq(eye,lo,hi)==25.f);
+ assert(DW_P03D::distanceSq(eye,hi,lo)<0.f);
+ assert(DW_P03D::inRange(4096.f*4096.f)&&!DW_P03D::inRange(4097.f*4097.f)&&!DW_P03D::inRange(-1.f));
+ DW_P03D::Batch batch{};
+ for(int i=80;i>=0;--i){DW_P03D::Record r{};r.number=i;r.distanceSq=float(i);DW_P03D::add(batch,r);}
+ assert(batch.count==64&&batch.eligible==81&&batch.dropped==17&&batch.records[0].number==0&&batch.records[63].number==63);
+ DW_P03D::Record tie{};tie.number=-1;tie.distanceSq=0;DW_P03D::add(batch,tie);
+ assert(batch.records[0].number==-1&&batch.records[1].number==0&&batch.dropped==18);
+ std::puts("P03D1 bounded server brush selection and prior contracts PASS");
 }

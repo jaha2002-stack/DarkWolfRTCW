@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #define TR_LOCAL_H
 
 #include "../game/q_shared.h"
+#include "../game/dw_p03d_offscreen_brush.h"
 #include "../qcommon/qfiles.h"
 #include "../qcommon/qcommon.h"
 #include "tr_public.h"
@@ -524,6 +525,7 @@ typedef struct {
 
 	int numDrawSurfs;
 	struct drawSurf_s   *drawSurfs;
+    DW_P03D::Batch p03dBrushes;
 } trRefdef_t;
 
 

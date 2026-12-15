@@ -583,7 +583,13 @@ Rendering a scene may require multiple views to be rendered
 to handle mirrors,
 @@@@@@@@@@@@@@@@@@@@@
 */
+static DW_P03D::Batch s_p03dStagedBrushes{};
+void R_P03DStageBrushes(const DW_P03D::Batch& batch){s_p03dStagedBrushes=batch;}
+
 void RE_RenderScene( const refdef_t *fd ) {
+    // Copy by value into the render command's refdef, no borrowed server pointers.
+    tr.refdef.p03dBrushes=s_p03dStagedBrushes;
+    s_p03dStagedBrushes=DW_P03D::Batch{};
 	viewParms_t parms;
 	int startTime;
 
