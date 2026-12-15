@@ -25,6 +25,7 @@ extern void __cdecl Com_Printf(const char* fmt, ...);
 #include <assert.h>
 #include "gl_d3d12fence.h"
 #include "dw_p02b_color_contract.h"
+#include "../renderer/dw_p02_visual_defect_contract.h"
 #include "dw_def005_blas_arena.h"
 
 #pragma comment(lib, "dxcompiler.lib")
@@ -2650,6 +2651,55 @@ float3 P02HDRToSDR(float3 radiance){
     }
     return P02EncodeLinearRGB(c);
 }
+// P02B7J5_BEGIN resolve helper
+uint P02CutoutProbeMode()
+{
+    return gCameraSpecular.w>3.0 && gCameraSpecular.w<3.5 ?
+        (uint)round((gCameraSpecular.w-3.0)*8.0):0u;
+}
+bool P02CutoutReceiver(uint flags)
+{
+    return (flags&3u)!=2u && ((flags>>2u)&15u)==14u && (flags&64u)==0u;
+}
+float3 P02ResolveHDRCode(int2 p,float4 raw)
+{
+    float3 c=raw.a>=1.0?P02HDRToSDR(raw.rgb):ApplyOutputPost(P02EncodeLinearRGB(raw.rgb));
+    if(raw.a==2.0){
+        float4 atmosphere=gAtmosphereTex.Load(int3(p,0));
+        c=saturate(c*atmosphere.a+atmosphere.rgb);
+    }
+    return c;
+}
+float3 P02CutoutResidualAA(uint2 pixel,float3 center,float4 raw)
+{
+    if(gDynamicLightsEnabled==0 || (P02CutoutProbeMode()&2u)==0u)return center;
+    int2 p=int2(pixel);
+    float d=gDepthTex.Load(int3(p,0));
+    if(d<=0.0||d>=1.0)return center;
+    uint flags=(uint)max(0.0,floor(gPositionTex.Load(int3(p,0)).w+0.5));
+    if((flags&3u)==2u||(flags&64u)!=0u)return center;
+    bool cutout=P02CutoutReceiver(flags);
+    float3 residual=center-gAlbedoTex.Load(int3(p,0)).rgb;
+    float3 correction=0.0;
+    static const int2 offsets[4]={int2(-1,0),int2(1,0),int2(0,-1),int2(0,1)};
+    [unroll] for(int k=0;k<4;++k){
+        int2 q=p+offsets[k];
+        if(any(q<0)||q.x>=(int)gScreenSize.x||q.y>=(int)gScreenSize.y)continue;
+        float nd=gDepthTex.Load(int3(q,0));
+        if(nd<=0.0||nd>=1.0)continue;
+        uint nf=(uint)max(0.0,floor(gPositionTex.Load(int3(q,0)).w+0.5));
+        if((nf&3u)==2u||(nf&64u)!=0u||P02CutoutReceiver(nf)==cutout)continue;
+        if(abs(int((flags>>8u)&255u)-int((nf>>8u)&255u))>8)continue;
+        float4 nr=gRawLightingTex.Load(int3(q,0));
+        if(nr.a!=raw.a)continue;
+        float3 neighborResidual=P02ResolveHDRCode(q,nr)-gAlbedoTex.Load(int3(q,0)).rgb;
+        // Symmetric bounded exchange of the light residual only.
+        // Keep the original raster sample, geometry and texture coverage.
+        correction+=clamp(neighborResidual-residual,-0.25,0.25)*0.125;
+    }
+    return saturate(center+correction);
+}
+// P02B7J5_END resolve helper
 float4 ResolveLabPixel(uint2 pixel)
 {
     float4 centerSample = gRawLightingTex.Load(int3(pixel, 0));
@@ -2661,6 +2711,9 @@ float4 ResolveLabPixel(uint2 pixel)
             float4 atmosphere=gAtmosphereTex.Load(int3(pixel,0));
             sdr=saturate(sdr*atmosphere.a+atmosphere.rgb);
         }
+        // P02B7J5_BEGIN resolve
+        sdr=P02CutoutResidualAA(pixel,sdr,centerSample);
+        // P02B7J5_END resolve
         return float4(sdr,gAlbedoTex.Load(int3(pixel,0)).a);
     }
     float centerDepth = gDepthTex.Load(int3(pixel, 0));
@@ -2852,7 +2905,11 @@ R"DXRHLSL(    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
             calibratedBase=fixedFog?P02AcceptedLook(bake.rgb):saturate(P02AcceptedLook(bake.rgb)*atmosphere.a+atmosphere.rgb);
         }
     }
-    float cavity = ComputeCavity(pixel, worldPos, N);
+    // P02B7J5_BEGIN cavity
+    bool stableCutout=P02CutoutReceiver(packedFlags) && (P02CutoutProbeMode()&1u)!=0u;
+    // Thin proxy geometry must not derive lighting from alternating background taps.
+    float cavity = stableCutout ? 1.0 : ComputeCavity(pixel, worldPos, N);
+    // P02B7J5_END cavity
     float microShadow = lerp(0.90, 1.0, cavity);
     float3 albedo = lerp(baseAlbedo, baseAlbedo * cavity, 0.35) * microShadow;
     float ao = ComputeAmbientOcclusion(worldPos, N, pixel);
@@ -2930,6 +2987,9 @@ R"DXRHLSL(    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
                         float3 R = reflect(-V,N);
                         float band = pow(saturate(abs(dot(R,float3(0.76249285,0.45749571,0.45749571)))),8.0);
                         float angular = (0.12+0.88*max(band,pow(1.0-NoV,3.0)))*(0.15+0.85*(1.0-NoV));
+                        // P02B7J5_BEGIN angular
+                        if(stableCutout) angular=0.18; // broad view-invariant diagnostic response
+                        // P02B7J5_END angular
                         float3 tint = lerp(float3(0.16,0.16,0.16),saturate(calibratedBase),0.65);
                         float3 envSpec=tint*light.color*(intensity*0.40*gCameraSpecular.x*gSpecularStrength*angular);
                         float peak=max(envSpec.r,max(envSpec.g,envSpec.b));
@@ -4180,7 +4240,7 @@ void glRaytracingLightingSetCameraSpecular(float strength, float power, bool mat
 
 void glRaytracingLightingSetIndependentMode(uint32_t mode)
 {
-	g_glRaytracingLighting.constants.cameraSpecular[3] = mode <= 4u ? (float)mode : 0.0f;
+	g_glRaytracingLighting.constants.cameraSpecular[3] = DW_VisualDefects::independentMode(mode);
 }
 
 void glRaytracingLightingSetDebugMode(uint32_t mode)
