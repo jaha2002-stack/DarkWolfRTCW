@@ -3300,6 +3300,8 @@ static std::string glRaytracingBuildP02ComputeResolveSource(const std::string& s
     };
     if(!appendRange("cbuffer LightingCB : register(b0)","StructuredBuffer<Light> gLights"))return {};
     result+="Texture2D<float4> gAlbedoTex : register(t1);\n"
+            "Texture2D<float> gDepthTex : register(t2);\n"
+            "Texture2D<float4> gPositionTex : register(t4);\n"
             "Texture2D<float4> gRawLightingTex : register(t6);\n"
             "Texture2D<float4> gAtmosphereTex : register(t10);\n"
             "RWTexture2D<float4> gOutputTex : register(u0);\n";
