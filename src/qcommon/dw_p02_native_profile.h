@@ -1,5 +1,5 @@
 #pragma once
-// P02 final F4 acceptance candidate, source Run 49493026637. Promotion pending owner test.
+// P03C intermediate native candidate, source Run 49539334074. Protected P02 Run 49499452241; promotion pending owner test.
 namespace DW_NativeProfile {
 struct Setting { const char* name; const char* value; };
 static constexpr Setting accepted[] = {
@@ -122,5 +122,10 @@ static constexpr Setting accepted[] = {
     {"r_dwP02IndependentAlbedo", "3"},
     {"r_dwP02CoplanarFix", "1"},
     {"r_wolffog", "1"},
+    {"dw_p03BrushOwnership", "1"},
+    {"dw_p03Animated", "3"},
+    {"dw_p03Identity", "2"},
+    {"cg_dwSmokeRange", "1"},
+    {"cg_dwSmokeTrace", "0"},
 };
 }
