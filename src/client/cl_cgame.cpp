@@ -848,7 +848,7 @@ public:
 			}
 			static int lastLog=-1000;
 			const int now=Sys_Milliseconds();
-			if(now-lastLog>=1000){
+			if(Cvar_VariableIntegerValue("logfile") && now-lastLog>=1000){
 				lastLog=now;
 				Com_Printf("P02B7J3_STATIC count=%d replaced=%d mode=%d\n",dwStaticLightCount,dwStaticSuppressed,dwLightProbeMode);
 			}

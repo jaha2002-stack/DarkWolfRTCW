@@ -1,8 +1,8 @@
-name: DarkWolf P02B.9B GPU Synchronization and Frame Pacing
+name: DarkWolf P02 Final F4 Clean Production
 
 on:
   push:
-    branches: [research/p02b-9b-sync-frame-pacing]
+    branches: [release/p02-final-f4-clean-production]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -138,6 +138,12 @@ jobs:
             if ($line -match '^\s*seta?\s+(r_[A-Za-z0-9_]+|com_maxfps)\s+([^\s"]+)\s*$') { $profile[$Matches[1]]=$Matches[2] }
           }
           $profile.Remove('r_dxrTextureAudit')
+          # Overlay the exact accepted candidate binding, leaving diagnostics unchanged.
+          $f4 = @(Get-Content test-cfgs/p02-stability.cfg | Where-Object { $_ -match '^bind F4 ' })
+          if ($f4.Count -ne 1) { throw 'Missing F4 reference' }
+          $overlay = [regex]::Matches($f4[0], 'set ([A-Za-z0-9_]+) ([0-9]+);')
+          if ($overlay.Count -ne 5) { throw 'Unexpected F4 overlay' }
+          foreach ($entry in $overlay) { $profile[$entry.Groups[1].Value] = $entry.Groups[2].Value }
           $native = Get-Content src/qcommon/dw_p02_native_profile.h -Raw
           $entries = [regex]::Matches($native,'\{"([^"]+)", "([^"]+)"\}')
           if ($entries.Count -ne $profile.Count) { throw 'Native profile count mismatch' }
@@ -275,12 +281,12 @@ jobs:
           $base='4101de0ae34d1b479cf3ceb2acd2496ce2c20ea6'
           $changed=@(git diff --name-only $base HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare protected runtime' }
-          $allowed=@('src/opengl/gl_d3d12shim.cpp','src/opengl/opengl.h','src/renderer/tr_backend.cpp','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','.github/workflows/darkwolf-p02.yml','src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md')
+          $allowed=@('src/opengl/gl_d3d12shim.cpp','src/opengl/opengl.h','src/renderer/tr_backend.cpp','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','.github/workflows/darkwolf-p02.yml','src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','src/qcommon/dw_p02_native_profile.h')
           foreach ($file in $changed) {
             if ($file -notin $allowed) { throw "Unexpected protected runtime difference: $file" }
           }
           $native=Get-Content src/qcommon/dw_p02_native_profile.h -Raw
-          if (!$native.Contains('{"r_dxrTextureLODMode", "9"}') -or !$native.Contains('{"r_dxrMaxLights", "16"}')) { throw 'Protected native defaults changed' }
+          foreach ($entry in @('{"r_dxrTextureLODMode", "9"}','{"r_dxrMaxLights", "256"}','{"dw_p02LightSource", "1"}','{"dw_p02CombatPerf", "3"}','{"dw_p02FramePacing", "3"}')) { if (!$native.Contains($entry)) { throw "Final F4 native setting missing: $entry" } }
           $sv=Get-Content src/server/sv_game.cpp -Raw
           $cl=Get-Content src/client/cl_cgame.cpp -Raw
           $cg=Get-Content src/cgame/cg_light.cpp -Raw
@@ -294,7 +300,7 @@ jobs:
           $parent='9d6d86663124c813bc1bc9057430998ef2880c5f'
           $increment=@(git diff --name-only $parent HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare confirmed F2 reference' }
-          $scope=@('src/opengl/gl_d3d12shim.cpp','.github/workflows/darkwolf-p02.yml','src/opengl/opengl.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','src/renderer/tr_backend.cpp','scripts/test-p02b-color-contract.cpp','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md')
+          $scope=@('src/opengl/gl_d3d12shim.cpp','.github/workflows/darkwolf-p02.yml','src/opengl/opengl.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','src/renderer/tr_backend.cpp','scripts/test-p02b-color-contract.cpp','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','src/qcommon/dw_p02_native_profile.h','src/client/cl_cgame.cpp')
           foreach ($file in $increment) { if ($file -notin $scope) { throw "Unexpected incremental change: $file" } }
           $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           $backend=Get-Content src/renderer/tr_backend.cpp -Raw
@@ -328,15 +334,66 @@ jobs:
             if (!$a.Success -or !$b.Success -or $a.Value -cne $b.Value) { throw 'Existing final frame, present or synchronous drain changed' }
           }
           Write-Host 'Previous F4 build policy, HLSL, fence lifetime, native profile and 9B gates PASS'
+      - name: Verify final production delta against exact Run 49493026637
+        shell: pwsh
+        run: |
+          $base = 'eda1386e9ff0c8e260d12b2b3aa96fa3a11ab5e6'
+          $diff = @(git diff --name-only $base HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve candidate parent' }
+          $expected = @('.github/workflows/darkwolf-p02.yml','src/qcommon/dw_p02_native_profile.h','src/client/cl_cgame.cpp','docs/p02/STABILITY_RU.md')
+          if (@(Compare-Object ($expected | Sort-Object) ($diff | Sort-Object)).Count -ne 0) { throw 'Unexpected production scope' }
+          $old = (git show ($base+':src/client/cl_cgame.cpp')) -join [char]10
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot load original client' }
+          $new = (Get-Content src/client/cl_cgame.cpp) -join [char]10
+          if ($new -cne $old.Replace('if(now-lastLog>=1000){','if(Cvar_VariableIntegerValue("logfile") && now-lastLog>=1000){')) { throw 'Unexpected client behavior change' }
+          $old = (git show ($base+':src/qcommon/dw_p02_native_profile.h')) -join [char]10
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot load original profile' }
+          $old = $old.Replace('// Accepted P02B engine graphics contract, Run 48757459996.','// P02 final F4 acceptance candidate, source Run 49493026637. Promotion pending owner test.')
+          $old = $old.Replace('{"r_dxrMaxLights", "16"},',('{"r_dxrMaxLights", "256"},' + [char]10 + '    {"dw_p02LightSource", "1"},' + [char]10 + '    {"dw_p02CombatPerf", "3"},' + [char]10 + '    {"dw_p02FramePacing", "3"},'))
+          if (((Get-Content src/qcommon/dw_p02_native_profile.h) -join [char]10) -cne $old) { throw 'Unexpected production profile change' }
+          Write-Host 'Exact F4 candidate renderer, shaders, physics, fog, geometry and diagnostic-off defaults preserved'
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload P02B9B GPU synchronization test package
+      - name: Prepare and hash single native production package
+        shell: pwsh
+        run: |
+          $dist = (Resolve-Path dist).Path
+          foreach ($file in @('RUN_P02_STABILITY.bat','run-p02-windows.ps1','collect-test-windows.ps1','main/p01-common.cfg','main/p02-stability.cfg','main/dxr_lab_common.cfg','STABILITY_RU.md')) {
+            Remove-Item -LiteralPath (Join-Path $dist $file) -ErrorAction Stop
+          }
+          $readme = @'
+          DarkWolf IceBridge — P02 Final F4 Clean Production (acceptance candidate)
+          Source Run: 49493026637
+          Launch WolfSP.exe normally in your existing RTCW installation.
+          F4 profile is embedded: dynamic lights 1, max lights 256, stationary feed 1,
+          combat performance 3, frame pacing 3, 75 FPS, VSync 1.
+          No diagnostic BAT or config required. Preserve original game data and saves.
+          Test Factory combat, Escape1, Forest, Norway, Tram, SFM, SWF, Dam and Chateau.
+          Dig grate and Chateau chair flicker are deferred; not claimed fixed.
+          No promotion before owner acceptance. CI is not a target GPU gameplay test.
+          '@
+          Set-Content -LiteralPath (Join-Path $dist 'README-P02-FINAL.txt') -Value $readme -Encoding UTF8
+          $manifestPath = Join-Path $dist 'BUILD-MANIFEST.json'
+          $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
+          $manifest['candidateSourceRun'] = '49493026637'
+          $manifest['candidateSourceCommit'] = 'eda1386e9ff0c8e260d12b2b3aa96fa3a11ab5e6'
+          $manifest['profile'] = 'P02 Final F4'
+          $manifest['acceptance'] = 'pending-owner-test'
+          $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+          $expected = @('WolfSP.exe','main/cgamex64.dll','main/qagamex64.dll','main/uix64.dll','OpenAL32.dll','dxcompiler.dll','dxil.dll','sl.common.dll','sl.interposer.dll','licenses/streamline/3rd-party-licenses.md','licenses/streamline/license.txt','BUILD-MANIFEST.json','SHA256SUMS.txt','README-P02-FINAL.txt')
+          $actual = @(Get-ChildItem -LiteralPath $dist -File -Force -Recurse | ForEach-Object { $_.FullName.Substring($dist.Length+1).Replace('\','/') })
+          if (@(Compare-Object ($expected | Sort-Object) ($actual | Sort-Object)).Count -ne 0) { throw 'Unexpected native production package files' }
+          Get-ChildItem -LiteralPath $dist -File -Recurse |
+            Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object FullName | ForEach-Object {
+              '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant(), $_.FullName.Substring($dist.Length+1).Replace('\','/')
+            } | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ASCII
+      - name: Upload P02 Final F4 Clean Production
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-9B-GPU-Sync-Frame-Pacing-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02-Final-F4-Clean-Production-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error

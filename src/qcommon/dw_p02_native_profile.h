@@ -1,5 +1,5 @@
 #pragma once
-// Accepted P02B engine graphics contract, Run 48757459996.
+// P02 final F4 acceptance candidate, source Run 49493026637. Promotion pending owner test.
 namespace DW_NativeProfile {
 struct Setting { const char* name; const char* value; };
 static constexpr Setting accepted[] = {
@@ -41,7 +41,10 @@ static constexpr Setting accepted[] = {
     {"r_dxrContactShadows", "0"},
     {"r_dxrContactShadowLength", "128"},
     {"r_dxrDynamicLights", "1"},
-    {"r_dxrMaxLights", "16"},
+    {"r_dxrMaxLights", "256"},
+    {"dw_p02LightSource", "1"},
+    {"dw_p02CombatPerf", "3"},
+    {"dw_p02FramePacing", "3"},
     {"r_dxrDynamicLightIntensityScale", "1.0"},
     {"r_dxrDynamicLightRadiusScale", "1.0"},
     {"r_dxrDynamicLightShadows", "0"},
