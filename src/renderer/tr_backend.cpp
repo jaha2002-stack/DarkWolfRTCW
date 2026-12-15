@@ -1585,6 +1585,7 @@ RB_RenderDrawSurfList
 */
 void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
     glRaytracingSetCombatPerfMode(unsigned(ri.Cvar_Get("dw_p02CombatPerf", "0", 0)->integer));
+    glRaytracingSetFramePacingMode(unsigned(ri.Cvar_Get("dw_p02FramePacing", "0", 0)->integer));
 	shader_t        *shader, *oldShader;
 	int fogNum, oldFogNum;
 	int entityNum, oldEntityNum;
