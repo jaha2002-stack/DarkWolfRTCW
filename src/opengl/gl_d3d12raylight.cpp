@@ -2681,6 +2681,7 @@ float3 P02CutoutResidualAA(uint2 pixel,float3 center,float4 raw)
     bool cutout=P02CutoutReceiver(flags);
     float3 residual=center-gAlbedoTex.Load(int3(p,0)).rgb;
     float3 correction=0.0;
+    bool boundary=false;
     static const int2 offsets[4]={int2(-1,0),int2(1,0),int2(0,-1),int2(0,1)};
     [unroll] for(int k=0;k<4;++k){
         int2 q=p+offsets[k];
@@ -2695,9 +2696,10 @@ float3 P02CutoutResidualAA(uint2 pixel,float3 center,float4 raw)
         float3 neighborResidual=P02ResolveHDRCode(q,nr)-gAlbedoTex.Load(int3(q,0)).rgb;
         // Symmetric bounded exchange of the light residual only.
         // Keep the original raster sample, geometry and texture coverage.
+        boundary=true;
         correction+=clamp(neighborResidual-residual,-0.25,0.25)*0.125;
     }
-    return saturate(center+correction);
+    return boundary?saturate(center+correction):center;
 }
 // P02B7J5_END resolve helper
 float4 ResolveLabPixel(uint2 pixel)
@@ -2729,7 +2731,8 @@ float4 ResolveLabPixel(uint2 pixel)
     // Filter only the RT/light residual. The original full-resolution albedo
     // stays at the center pixel, so HD texture packs and fine RTCW details are
     // not blurred by the denoiser.
-    if (gDenoiserEnabled != 0 && gDenoiserRadius > 0)
+)DXRHLSL",
+R"DXRHLSL(    if (gDenoiserEnabled != 0 && gDenoiserRadius > 0)
     {
         int radius = min((int)gDenoiserRadius, 3);
         float3 accumResidual = 0.0;
@@ -2769,8 +2772,7 @@ float4 ResolveLabPixel(uint2 pixel)
         currentResidual = lerp(currentResidual, filteredResidual, saturate(gDenoiserStrength));
     }
 
-)DXRHLSL",
-R"DXRHLSL(    if (gTemporalEnabled != 0 && gHistoryValid != 0)
+    if (gTemporalEnabled != 0 && gHistoryValid != 0)
     {
         float3 historyResidual = gHistoryTex.Load(int3(pixel, 0)).rgb - stableBase;
         float3 minResidual = currentResidual;
@@ -2906,7 +2908,7 @@ R"DXRHLSL(    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
         }
     }
     // P02B7J5_BEGIN cavity
-    bool stableCutout=P02CutoutReceiver(packedFlags) && (P02CutoutProbeMode()&1u)!=0u;
+    bool stableCutout=gDynamicLightsEnabled!=0 && P02CutoutReceiver(packedFlags) && (P02CutoutProbeMode()&1u)!=0u;
     // Thin proxy geometry must not derive lighting from alternating background taps.
     float cavity = stableCutout ? 1.0 : ComputeCavity(pixel, worldPos, N);
     // P02B7J5_END cavity
