@@ -9,6 +9,13 @@ constexpr unsigned pack(unsigned geometry,unsigned material,bool viewModel){
 constexpr unsigned material(unsigned packed){return (packed >> 2u) & 15u;}
 constexpr bool viewModel(unsigned packed){return (packed & ViewModelBit)!=0u;}
 constexpr unsigned CutoutMetal=14u, PolishedDielectric=15u;
+// Exact binary fractions preserve all original mode-3 thresholds and ABI.
+constexpr float independentMode(unsigned mode){
+    return mode<=4u?float(mode):(mode<=7u?3.0f+float(mode-4u)*0.125f:0.0f);
+}
+constexpr bool cutoutProbe(unsigned geometry,unsigned material,bool firstPerson){
+    return geometry!=2u && material==CutoutMetal && !firstPerson;
+}
 // The two remaining material slots fit the existing four-bit contract.
 constexpr unsigned refine(unsigned prior,bool alphaTest,bool environment,bool polishedFamily,bool opaqueCandidate){
     return (prior==5u && alphaTest)?CutoutMetal:
