@@ -1159,7 +1159,7 @@ static void RB_P03B2CollectLate(const drawSurf_t* draws,int count)
         if(!shader || shader->sort<=SS_OPAQUE) continue;
         ++late;
         if(entityNum<0 || entityNum>=backEnd.refdef.num_entities ||
-           shader==tr.shadowShader || shader==tr.projectionShadowShader ||
+           shader==tr.shadowShader || shader->sort==SS_STENCIL_SHADOW ||
            !RB_P03B2LateProxy(shader)){++excluded;continue;}
         auto* ent=&backEnd.refdef.entities[entityNum];
         if(ent->e.reType!=RT_MODEL || (ent->e.renderfx&(RF_FIRST_PERSON|RF_DEPTHHACK|RF_THIRD_PERSON))){
