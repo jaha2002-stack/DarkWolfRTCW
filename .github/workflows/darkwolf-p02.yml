@@ -1,8 +1,8 @@
-name: DarkWolf P02B.7J.1 Preliminary Clean Production
+name: DarkWolf P02B.7J.3 Stationary Light Source Reference
 
 on:
   push:
-    branches: [production/p02b-7j1-preliminary-clean]
+    branches: [research/p02b-7j3-stationary-light-source]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -94,10 +94,9 @@ jobs:
           }
           if ($profile -match 'g_dwPlayerCapsule|g_dwCollisionAudit') { throw 'Collision diagnostic mode remains' }
           if ('set r_dxrTextureLODMode 9' -notin $profile) { throw 'Accepted F3 sampling mode missing' }
-          foreach ($key in @('F1','F2','F3','F4')) {
-            if ("unbind $key" -notin $profile) { throw "Missing cleanup for $key" }
-          }
-          if (@($profile -match '^\s*bind F[1-5]\s').Count) { throw 'Experimental switch or save override remains' }
+          $keys=@('bind F1 "set r_dxrDynamicLights 1; set r_dxrMaxLights 16; set dw_p02LightSource 0; echo P02B7J3_BASE"','bind F2 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 1; echo P02B7J3_STATIC_REFERENCE"','bind F3 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 0; echo P02B7J3_PVS_REFERENCE"','bind F4 "set r_dxrDynamicLights 1; set r_dxrMaxLights 16; set dw_p02LightSource 3; echo P02B7J3_CAMERA_ONLY"')
+          foreach ($line in $keys) { if ($line -notin $profile) { throw "Missing exact reference binding: $line" } }
+          if ('set dw_p02LightSource 0' -notin $profile -or @($profile -match '^bind F[1-4] ').Count -ne 4 -or @($profile -match '^bind F5 ').Count) { throw 'Incorrect diagnostic defaults or save binding' }
           # DXR HLSL intentionally changes in 7G.2; candidate hash and both DXC targets are verified above.
           $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           foreach ($needle in @('packedFlags &= 255u;','fixedFog?2.0:1.0','centerSample.a==2.0','sdr=saturate(sdr*atmosphere.a+atmosphere.rgb);')) {
@@ -202,7 +201,7 @@ jobs:
           $changed = @(git diff --name-only 733046921b5a1e20a7522bf3cabc0b24518964e6 HEAD -- src)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted 8B source' }
           foreach ($file in $changed) {
-            if ($file -notin @('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','src/qcommon/dw_p02_native_profile.h')) { throw "Unrelated engine change: $file" }
+            if ($file -notin @('src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','src/qcommon/dw_p02_native_profile.h')) { throw "Unrelated engine change: $file" }
           }
       - name: Verify finalized material-stage classification
         shell: pwsh
@@ -220,7 +219,7 @@ jobs:
         run: |
           $changed = @(git diff --name-only 5350d29f73aa0115624f2b9af7357ad63b00e437 HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted source' }
-          $allowed = @('.github/workflows/darkwolf-p02.yml','src/qcommon/dw_p02_native_profile.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','docs/p02/DEF005_BLAS.md')
+          $allowed = @('src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','.github/workflows/darkwolf-p02.yml','src/qcommon/dw_p02_native_profile.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','docs/p02/DEF005_BLAS.md')
           foreach ($file in $changed) { if ($file -notin $allowed) { throw "Unexpected DEF005 change: $file" } }
           $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           $old = (git show '5350d29f73aa0115624f2b9af7357ad63b00e437:src/opengl/gl_d3d12raylight.cpp') -join [char]10
@@ -241,7 +240,7 @@ jobs:
           $changed = @(git diff --name-only $base HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare protected source' }
           foreach ($file in $changed) {
-            if ($file -notin @('.github/workflows/darkwolf-p02.yml','src/qcommon/dw_p02_native_profile.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','scripts/test-p02b-color-contract.cpp','test-cfgs/p02-stability.cfg','scripts/run-p02-windows.ps1','scripts/package-p01.ps1','docs/p02/STABILITY_RU.md')) { throw "Unexpected P02B7J change: $file" }
+            if ($file -notin @('src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','.github/workflows/darkwolf-p02.yml','src/qcommon/dw_p02_native_profile.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','scripts/test-p02b-color-contract.cpp','test-cfgs/p02-stability.cfg','scripts/run-p02-windows.ps1','scripts/package-p01.ps1','docs/p02/STABILITY_RU.md')) { throw "Unexpected P02B7J change: $file" }
           }
           $shim=Get-Content src/opengl/gl_d3d12shim.cpp -Raw
           $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
@@ -263,38 +262,38 @@ jobs:
           $runner=Get-Content scripts/run-p02-windows.ps1 -Raw
           if (!$runner.Contains('Remove-Item Env:DARKWOLF_DEF005_LEGACY')) { throw 'Diagnostic launcher must retain Pooled BLAS' }
           Write-Host 'P02B7J protected source, AA, original shaders, post ABI and Pooled allocation PASS'
-      - name: Verify exact owner-tested F3 runtime and native production defaults
+      - name: Verify protected runtime and read-only local stationary reference
         shell: pwsh
         run: |
-          $accepted='0547810c4e30c77c431225d0f929e6c446335bb0'
-          $changed=@(git diff --name-only $accepted HEAD)
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare owner-tested 7J1 source' }
+          $base='4101de0ae34d1b479cf3ceb2acd2496ce2c20ea6'
+          $changed=@(git diff --name-only $base HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare protected runtime' }
+          $allowed=@('.github/workflows/darkwolf-p02.yml','src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md')
           foreach ($file in $changed) {
-            if ($file -notin @('.github/workflows/darkwolf-p02.yml','src/qcommon/dw_p02_native_profile.h','test-cfgs/p02-stability.cfg','scripts/run-p02-windows.ps1','docs/p02/STABILITY_RU.md')) { throw "Owner-tested runtime changed: $file" }
+            if ($file -notin $allowed) { throw "Unexpected protected runtime difference: $file" }
           }
-          $old=(git show ($accepted+':src/qcommon/dw_p02_native_profile.h')) -join [char]10
-          if ($LASTEXITCODE -ne 0 -or !$old.Contains('{"r_dxrTextureLODMode", "1"}')) { throw 'Cannot read original native profile' }
-          $expected=$old.Replace('{"r_dxrTextureLODMode", "1"}','{"r_dxrTextureLODMode", "9"}')
-          $actual=(Get-Content src/qcommon/dw_p02_native_profile.h) -join [char]10
-          if ($actual -cne $expected) { throw 'Unexpected native profile difference' }
-          $shim=Get-Content src/opengl/gl_d3d12shim.cpp -Raw
-          $common=Get-Content src/qcommon/common.cpp -Raw
-          $be=Get-Content src/renderer/tr_backend.cpp -Raw
-          $mip=Get-Content src/opengl/dw_p02_gloss_mips.h -Raw
-          if (!$common.Contains('Cvar_Set(setting.name, setting.value);') -or !$be.Contains('glTextureLODModeui(r_dxrTextureLODMode') -or !$shim.Contains('g_gl.p02b7jMode=(mode>=5&&mode<=10)?mode:0u;')) { throw 'Native F3 activation path missing' }
-          if (!$mip.Contains('return mode==8||mode==9;') -or !$mip.Contains('return mode==8||mode==10;') -or !$mip.Contains('role==13&&(mode==5||mode==6||(mode>=8&&mode<=10))')) { throw 'Accepted F3 sampling selection changed' }
-          $cfg=Get-Content test-cfgs/p02-stability.cfg
-          if (@($cfg -match '^set r_dxrTextureLODMode 9$').Count -ne 1) { throw 'Native and BAT sampling modes differ' }
-          Write-Host 'Owner-tested 7J1 runtime unchanged; F3 mode 9 is the only native profile change'
+          $native=Get-Content src/qcommon/dw_p02_native_profile.h -Raw
+          if (!$native.Contains('{"r_dxrTextureLODMode", "9"}') -or !$native.Contains('{"r_dxrMaxLights", "16"}')) { throw 'Protected native defaults changed' }
+          $sv=Get-Content src/server/sv_game.cpp -Raw
+          $cl=Get-Content src/client/cl_cgame.cpp -Raw
+          $cg=Get-Content src/cgame/cg_light.cpp -Raw
+          foreach ($needle in @('sv.state!=SS_GAME','sv_gametype->integer!=GT_SINGLE_PLAYER','state.eType!=ET_LIGHT','state.pos.trType!=TR_STATIONARY','if(count==capacity)return -1;','record.origin[k]=state.pos.trBase[k]','SVF_NOCLIENT','SVF_SINGLECLIENT','SVF_NOTSINGLECLIENT')) {
+            if (!$sv.Contains($needle)) { throw "Missing server reference contract: $needle" }
+          }
+          foreach ($needle in @('clc.serverAddress.type!=NA_LOOPBACK','clc.demoplaying','!cl.snap.valid','Cvar_VariableIntegerValue("r_smp")','DW_StaticLight::canUse(dwStaticLightCount)','CL_DWHasStationaryLight(DW_StaticLight::id(overdraw))','overdraw=0;','if(dwLightProbeMode==3)return;','RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL','P02B7J3_STATIC')) {
+            if (!$cl.Contains($needle)) { throw "Missing local adapter contract: $needle" }
+          }
+          if (!$cg.Contains('DW_StaticLight::encode(s1->number)')) { throw 'Exact stationary ID route missing' }
+          Write-Host 'Protected renderer/HLSL/geometry, gameplay snapshots and save format unchanged; bounded diagnostic adapter PASS'
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload P02B7J1 Preliminary Clean Production package
+      - name: Upload P02B7J3 reference test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-7J1-Preliminary-Clean-Production-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-7J3-Stationary-Light-Reference-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
