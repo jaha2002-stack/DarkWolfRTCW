@@ -5,6 +5,19 @@
 namespace DW_BLAS {
 using Size = uint64_t;
 constexpr Size Alignment = 256, InputAlignment = 16, PageLimit = 64ull * 1024 * 1024;
+constexpr bool combatReuse(unsigned mode){return mode<=3u && (mode&1u)!=0u;}
+constexpr bool combatPool(unsigned mode,bool pooled){return pooled && mode<=3u && (mode&2u)!=0u;}
+constexpr bool canRefit(bool built,bool forceFull,bool allowUpdate,bool source,Size capacity,Size required){
+    return built && !forceFull && allowUpdate && source && capacity>=required && required>0;
+}
+constexpr int destinationSlot(int current,bool built,bool allowUpdate){return built && allowUpdate?(current&1)^1:current&1;}
+constexpr bool cacheMatches(uint32_t oldV,uint32_t oldI,uint32_t oldB,uint32_t oldG,
+    uint32_t v,uint32_t i,uint32_t b,uint32_t g){
+    return oldV==v && oldI==i && oldB==b && oldG==g;
+}
+constexpr bool retainDynamicUpload(bool pooledDynamic,size_t staticCount,Size size){
+    return pooledDynamic && staticCount==0 && size<=16ull*1024*1024;
+}
 inline bool align(Size bytes, Size a, Size& out) {
     if (!a || (a & (a-1)) || bytes > UINT64_MAX-(a-1)) return false;
     out = (bytes+a-1)&~(a-1); return true;
