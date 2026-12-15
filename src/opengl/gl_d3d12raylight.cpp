@@ -26,6 +26,7 @@ extern void __cdecl Com_Printf(const char* fmt, ...);
 #include "gl_d3d12fence.h"
 #include "dw_p02b_color_contract.h"
 #include "dw_def005_blas_arena.h"
+#include "../renderer/dw_p03b_animated_contract.h"
 
 #pragma comment(lib, "dxcompiler.lib")
 #pragma comment(lib, "d3dcompiler.lib")
@@ -602,6 +603,8 @@ struct glRaytracingMeshRecord_t
 struct glRaytracingInstanceRecord_t
 {
     bool p03Inactive=false;
+    bool p03bTracked=false;
+    uint64_t p03bSeen=0;
 	uint64_t personalShadowFrame = 0;
 	uint32_t handle;
 	int      alive;
@@ -688,6 +691,10 @@ static glRaytracingSceneState_t g_glRaytracingScene;
 static unsigned g_p02CombatPerfMode=0;
 static unsigned g_p02FramePacingMode=0;
 static bool g_p02DeferredAS=false;
+static std::vector<glRaytracingInstanceHandle_t> g_p03bTracked;
+static uint64_t g_p03bFrame=0;
+static bool g_p03bEnabled=false;
+static unsigned g_p03bActivated=0;
 void glRaytracingSetFramePacingMode(unsigned mode){g_p02FramePacingMode=mode<=3u?mode:0u;}
 bool glRaytracingQueueRasterBeforeLighting(bool qualified,bool capture){
     return DW_BLAS::queueRaster(g_p02FramePacingMode,qualified,
@@ -1692,6 +1699,7 @@ void glRaytracingClear(void)
 
 	g_glRaytracingCleanVisualBuildFrame = 0;
     g_p02DeferredAS=false;
+    g_p03bTracked.clear();g_p03bFrame=0;g_p03bEnabled=false;g_p03bActivated=0;
 	glRaytracingLightingInvalidateOutput();
 	if (g_glRaytracingCmd.initialized && QD3D12_P01Enabled())
 		Com_Printf("P02_LIFETIME map_reset dxr_fence=%llu\n", g_glRaytracingCmd.nextFenceValue);
@@ -1918,6 +1926,51 @@ int glRaytracingSetP03InstanceActive(glRaytracingInstanceHandle_t handle,bool ac
     glRaytracingInvalidateInstanceCache(inst);
     g_glRaytracingScene.tlasNeedsRebuild=1;
     return 1;
+}
+
+// P03B.1: track only explicitly submitted ordinary animated instances.
+void glRaytracingP03BeginAnimated()
+{
+    ++g_p03bFrame;
+    g_p03bEnabled=true;
+    g_p03bActivated=0;
+}
+bool glRaytracingP03TouchAnimated(glRaytracingInstanceHandle_t handle)
+{
+    auto* inst=glRaytracingFindInstance(handle);
+    if(!inst || inst->descCpu.instanceID!=0) return false;
+    const auto* mesh=glRaytracingFindMeshConst(inst->descCpu.meshHandle);
+    if(!mesh || !mesh->descCpu.allowUpdate) return false;
+    if(!inst->p03bTracked){inst->p03bTracked=true;g_p03bTracked.push_back(handle);}
+    inst->p03bSeen=g_p03bFrame;
+    if(inst->p03Inactive){
+        inst->p03Inactive=false;
+        glRaytracingInvalidateInstanceCache(inst);
+        g_glRaytracingScene.tlasNeedsRebuild=1;
+        ++g_p03bActivated;
+    }
+    return true;
+}
+void glRaytracingP03EndAnimated()
+{
+    unsigned active=0,retired=0;size_t write=0;
+    for(auto handle:g_p03bTracked){
+        auto* inst=glRaytracingFindInstance(handle);
+        if(!inst) continue;
+        g_p03bTracked[write++]=handle;
+        if(DW_P03B::touched(inst->p03bSeen,g_p03bFrame)){++active;continue;}
+        if(DW_P03B::retire(!inst->p03Inactive,inst->p03bSeen,g_p03bFrame)){
+            inst->p03Inactive=true;
+            glRaytracingInvalidateInstanceCache(inst);
+            g_glRaytracingScene.tlasNeedsRebuild=1;
+            ++retired;
+        }
+    }
+    g_p03bTracked.resize(write);
+    QD3D12_P01Sample("p03b_active",double(active));
+    QD3D12_P01Sample("p03b_retired",double(retired));
+    QD3D12_P01Sample("p03b_reactivated",double(g_p03bActivated));
+    QD3D12_P01Sample("p03b_tracked",double(write));
 }
 
 void glRaytracingDeleteInstance(glRaytracingInstanceHandle_t instanceHandle)
@@ -2161,8 +2214,9 @@ int glRaytracingBuildSceneForLighting(bool qualified,bool capture)
     QD3D12_P01Sample("p02b9b_as_deferred",defer?1.0:0.0);
     QD3D12_P01Sample("p02b9b_retained_blas",double(g_glRaytracingScene.replacedBlas.size()));
     if(defer){g_p02DeferredAS=true;return 1;}
-    if(g_p02DeferredAS){
-        QD3D12_P01Sample("p02b9b_as_resume",1.0);
+    if(g_p02DeferredAS || (g_p03bEnabled && consumer)){
+        QD3D12_P01Sample("p03b_force_current_as",g_p03bEnabled && consumer?1.0:0.0);
+        QD3D12_P01Sample("p02b9b_as_resume",g_p02DeferredAS?1.0:0.0);
         {QD3D12CpuTimer timer("cpu_blas_path_ms");if(!glRaytracingBuildAllMeshes())return 0;}
         {QD3D12CpuTimer timer("cpu_tlas_path_ms");if(!glRaytracingBuildSceneInternal())return 0;}
         g_p02DeferredAS=false;

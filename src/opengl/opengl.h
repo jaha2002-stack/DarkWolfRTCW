@@ -1789,6 +1789,9 @@ glRaytracingInstanceHandle_t glRaytracingCreateInstance(const glRaytracingInstan
 int                          glRaytracingUpdateInstance(glRaytracingInstanceHandle_t instanceHandle, const glRaytracingInstanceDesc_t* desc);
 void                         glRaytracingDeleteInstance(glRaytracingInstanceHandle_t instanceHandle);
 int                          glRaytracingSetP03InstanceActive(glRaytracingInstanceHandle_t instanceHandle, bool active);
+void                         glRaytracingP03BeginAnimated();
+bool                         glRaytracingP03TouchAnimated(glRaytracingInstanceHandle_t handle);
+void                         glRaytracingP03EndAnimated();
 
 int                        glRaytracingBuildMesh(glRaytracingMeshHandle_t meshHandle);
 int                        glRaytracingBuildAllMeshes(void);

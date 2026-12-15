@@ -28,6 +28,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "tr_local.h"
 #include "dw_p02_visual_defect_contract.h"
+#include "dw_p03b_animated_contract.h"
 #include "../opengl/gl_d3d12profile.h"
 
 backEndData_t   *backEndData[SMP_FRAMES];
@@ -984,12 +985,12 @@ RB_UpdateDXRMesh
 ==================
 */
 
-void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int startVertex, int endVertex, int startIndex, int endIndex, bool comparePose = false)
+bool RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int startVertex, int endVertex, int startIndex, int endIndex, bool comparePose = false, bool validateGeometry = false)
 {
 	trDXRSurface_t* surf = mesh ? mesh->Surface(surfaceId) : nullptr;
 	if (!surf)
 	{
-		return;
+		return false;
 	}
 
 	if (startVertex < 0)
@@ -1012,18 +1013,19 @@ void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 
 	if (endVertex <= startVertex || endIndex <= startIndex)
 	{
-		return;
+		return false;
 	}
 
 	const int vertexCount = endVertex - startVertex;
 	const int indexCount = endIndex - startIndex;
+    if(validateGeometry && !DW_P03B::validTriangles(vertexCount,indexCount)) return false;
 
 	// Deduplicate per surface, not per brush model. The previous whole-mesh
 	// shortcut dropped every surface after the first one and removed thin
 	// shadow casters such as iron doors, grilles and torch brackets.
 	if (!comparePose && surf->cachedFrame == currentFrame)
 	{
-		return;
+		return surf->dxrMeshHandle != 0;
 	}
 	surf->cachedFrame = currentFrame;
 
@@ -1048,6 +1050,7 @@ void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 	for (int i = 0; i < indexCount; ++i)
 	{
 		const int localIndex = tess.indexes[startIndex + i] - startVertex;
+        if(validateGeometry && !DW_P03B::validIndex(localIndex,vertexCount)) return false;
 		indices[i] = (localIndex >= 0 && localIndex < vertexCount) ? (uint32_t)localIndex : 0;
 	}
 
@@ -1072,6 +1075,22 @@ void RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 		}
 	}
 
+    return surf->dxrMeshHandle != 0;
+}
+
+
+static bool s_p03bCandidate=false, s_p03bOpen=false;
+static unsigned s_p03bFormats[4]{}, s_p03bFailures=0,s_p03bLate=0;
+static void RB_P03BFinish()
+{
+    if(!s_p03bOpen) return;
+    glRaytracingP03EndAnimated();
+    QD3D12_P01Sample("p03b_md3",double(s_p03bFormats[0]));
+    QD3D12_P01Sample("p03b_mdc",double(s_p03bFormats[1]));
+    QD3D12_P01Sample("p03b_mds",double(s_p03bFormats[2]));
+    QD3D12_P01Sample("p03b_mdr",double(s_p03bFormats[3]));
+    QD3D12_P01Sample("p03b_extract_failures",double(s_p03bFailures));
+    s_p03bOpen=false;
 }
 
 static void RB_UpdateDrawSurfDXR(const drawSurf_t& draw, const orientationr_t& entityMatrix,
@@ -1084,12 +1103,22 @@ static void RB_UpdateDrawSurfDXR(const drawSurf_t& draw, const orientationr_t& e
 	// The raster pose also depends on interpolation, torso pose and LOD.
 	const surfaceType_t type = draw.surface->surfaceType;
 	const bool animated = type == SF_MD3 || type == SF_MDC || type == SF_MDS || type == SF_MDR;
+    // Main opaque scene ownership only: portal and post-lighting surfaces cannot
+    // republish a stale ordinary instance. Alpha/translucent RT semantics are P04.
+    if(animated && s_p03bCandidate && !s_p03bOpen){++s_p03bLate;return;}
 	// Single-batch surfaces start at zero if their overflow check flushed the batch.
 	if (tess.batchSerial != startBatch && (animated || type == SF_FACE || type == SF_TRIANGLES))
 		startVertex = startIndex = 0;
-	RB_UpdateDXRMesh(draw.dxrMesh, backEnd.currentEntity->e.frame, draw.dxrSurfaceId,
-		startVertex, tess.numVertexes, startIndex, tess.numIndexes, animated);
+	const bool captured=RB_UpdateDXRMesh(draw.dxrMesh, backEnd.currentEntity->e.frame, draw.dxrSurfaceId,
+		startVertex, tess.numVertexes, startIndex, tess.numIndexes, animated,animated && s_p03bCandidate);
+    if(animated && s_p03bCandidate && !captured){++s_p03bFailures;return;}
 	RB_UpdateDXRInstance(draw.dxrMesh, draw.dxrSurfaceId, 0, entityMatrix.modelMatrix);
+    if(animated && s_p03bOpen){
+        auto* surface=draw.dxrMesh->Surface(draw.dxrSurfaceId);
+        if(surface && glRaytracingP03TouchAnimated(surface->dxrInstanceHandle))
+            ++s_p03bFormats[type==SF_MD3?0:type==SF_MDC?1:type==SF_MDS?2:3];
+        else ++s_p03bFailures;
+    }
 }
 
 /*
@@ -1376,6 +1405,7 @@ static glRaytracingEffectsOptions_t RB_BuildDXREffectsOptions(void)
 static void RB_RunRaytracedLightingPass(void)
 {
 	static int s_lastDXRDebugPrintTime = 0;
+    RB_P03BFinish(); // publish membership before any consuming ray dispatch
 
 	if (backEnd.raytraceRendered || (backEnd.refdef.rdflags & RDF_SKYBOXPORTAL))
 	{
@@ -1667,6 +1697,17 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	// clear the z buffer, set the modelview, etc
 	RB_BeginDrawingView();
 	RB_UpdatePersonalShadows(drawSurfs, numDrawSurfs);
+    RB_P03BFinish();
+    s_p03bCandidate=ri.Cvar_Get("dw_p03Animated","0",0)->integer==1 && !glConfig.smpActive;
+    s_p03bLate=s_p03bFailures=0;
+    for(auto& count:s_p03bFormats) count=0;
+    const bool mainGeometryView=!(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)) && !backEnd.viewParms.isPortal;
+    if(mainGeometryView && r_dxr && r_dxr->integer){
+        QD3D12_P01Sample("p03b_mode",s_p03bCandidate?1.0:0.0);
+        QD3D12_P01Sample("p03a_mode",R_P03BrushOwnershipActive()?1.0:0.0);
+        QD3D12_P01Sample("p03b_debug",r_dxrDebugEffect?double(r_dxrDebugEffect->integer):0.0);
+        if(s_p03bCandidate){glRaytracingP03BeginAnimated();s_p03bOpen=true;}
+    }
     if(R_P03BrushOwnershipActive() && r_dxr && r_dxr->integer && !glConfig.smpActive && !backEnd.viewParms.isPortal && !(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)))
         R_P03SyncBrushInstances(backEnd.refdef);
 
@@ -1868,6 +1909,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	// add light flares on lights that aren't obscured
 	RB_RenderFlares();
 
+	if(mainGeometryView && s_p03bCandidate) QD3D12_P01Sample("p03b_late_animated",double(s_p03bLate));
 	// Some RTCW views have no transparent batch.  In that case the shader-sort
 	// hook above never fires, so execute DXR before 2D UI commands.
 	RB_RunRaytracedLightingPass();
