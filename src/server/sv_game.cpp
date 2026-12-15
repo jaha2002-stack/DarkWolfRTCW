@@ -29,6 +29,8 @@ If you have questions concerning this license or the applicable additional terms
 // sv_game.c -- interface to the game dll
 
 #include "server.h"
+#include "../game/dw_p02_static_light.h"
+#include <cmath>
 
 #define MAX_STRINGFIELD             80
 #include "../game/botlib.h"
@@ -68,6 +70,43 @@ sharedEntity_t *SV_GentityNum( int num ) {
 	ent = ( sharedEntity_t * )( (byte *)sv.gentities + sv.gentitySize * ( num ) );
 
 	return ent;
+}
+
+// Read-only authoritative stationary light state for the local SP renderer.
+// Never expand gameplay snapshots or infer an unseen entity's state.
+int SV_DWCollectStationaryLights(DW_StaticLight::Record* out,int capacity,int clientNum)
+{
+    if(!out || capacity<=0 || !sv_gametype || sv_gametype->integer!=GT_SINGLE_PLAYER ||
+       sv.state!=SS_GAME || !sv.gentities || sv.num_entities<0 || sv.num_entities>MAX_GENTITIES)
+        return 0;
+    int count=0;
+    for(int i=0;i<sv.num_entities;++i){
+        const sharedEntity_t* ent=SV_GentityNum(i);
+        const auto& state=ent->s;
+        if(!ent->r.linked || state.number!=i || state.eType!=ET_LIGHT ||
+           state.pos.trType!=TR_STATIONARY || (state.eFlags&EF_NODRAW) ||
+           (ent->r.svFlags&SVF_NOCLIENT))continue;
+        if((ent->r.svFlags&SVF_SINGLECLIENT) && ent->r.singleClient!=clientNum)continue;
+        if((ent->r.svFlags&SVF_NOTSINGLECLIENT) && ent->r.singleClient==clientNum)continue;
+        // Attached/moving emitters stay on the original CGame route.
+        const int ground=state.groundEntityNum;
+        if(ground>=0 && ground<sv.num_entities &&
+           SV_GentityNum(ground)->s.eType==ET_MOVER)continue;
+        const float radius=state.light.lightRadius;
+        if(!std::isfinite(radius)||radius<=0.0f)continue;
+        bool finite=true;
+        for(int k=0;k<3;++k)
+            finite=finite && std::isfinite(state.pos.trBase[k]) && std::isfinite(state.light.lightColor[k]);
+        if(!finite)continue;
+        if(count==capacity)return -1; // no partial source replacement
+        auto& record=out[count++];
+        record.entity=i;record.radius=radius;
+        for(int k=0;k<3;++k){
+            record.origin[k]=state.pos.trBase[k];
+            record.color[k]=state.light.lightColor[k];
+        }
+    }
+    return count;
 }
 
 playerState_t *SV_GameClientNum( int num ) {
