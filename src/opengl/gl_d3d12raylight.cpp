@@ -2769,7 +2769,8 @@ float4 ResolveLabPixel(uint2 pixel)
         currentResidual = lerp(currentResidual, filteredResidual, saturate(gDenoiserStrength));
     }
 
-    if (gTemporalEnabled != 0 && gHistoryValid != 0)
+)DXRHLSL",
+R"DXRHLSL(    if (gTemporalEnabled != 0 && gHistoryValid != 0)
     {
         float3 historyResidual = gHistoryTex.Load(int3(pixel, 0)).rgb - stableBase;
         float3 minResidual = currentResidual;
@@ -2781,8 +2782,7 @@ float4 ResolveLabPixel(uint2 pixel)
             for (int xx = -1; xx <= 1; ++xx)
             {
                 int2 sp = clamp(int2(pixel) + int2(xx, yy), int2(0, 0), int2((int)gScreenSize.x - 1, (int)gScreenSize.y - 1));
-)DXRHLSL",
-R"DXRHLSL(                float3 c = gRawLightingTex.Load(int3(sp, 0)).rgb;
+                float3 c = gRawLightingTex.Load(int3(sp, 0)).rgb;
                 float3 a = gAlbedoTex.Load(int3(sp, 0)).rgb;
                 float3 residual = c - a * saturate(gLegacyBlend) * max(gExposure, 0.001);
                 minResidual = min(minResidual, residual);
