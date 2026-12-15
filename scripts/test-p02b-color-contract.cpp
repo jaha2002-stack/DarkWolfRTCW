@@ -11,6 +11,25 @@
 static void ck(bool x,const char* msg){if(!x){std::fprintf(stderr,"FAIL %s\n",msg);std::exit(1);}}
 int main(){
  {
+ using namespace DW_BLAS;
+ for(unsigned mode=0;mode<=5;++mode){
+   ck(combatReuse(mode)==(mode==1||mode==3),"dynamic reuse mode isolation");
+   ck(combatPool(mode,true)==(mode==2||mode==3)&&!combatPool(mode,false),"pooled dynamic mode isolation");
+ }
+ ck(canRefit(true,false,true,true,4096,4096),"same topology fits source");
+ ck(!canRefit(true,true,true,true,4096,4096),"topology mutation always full rebuild");
+ ck(!canRefit(true,false,true,true,4096,4097)&&!canRefit(false,false,true,true,4096,4096),"insufficient or unbuilt cannot refit");
+ ck(!canRefit(true,false,true,false,4096,4096)&&!canRefit(true,false,false,true,4096,4096),"no source or update flag cannot refit");
+ ck(destinationSlot(0,true,true)==1&&destinationSlot(1,true,true)==0,"published source never overwritten");
+ ck(destinationSlot(0,false,true)==0&&destinationSlot(1,true,false)==1,"initial and static build slots");
+ ck(cacheMatches(20,30,1,2,20,30,1,2)&&!cacheMatches(20,30,1,2,20,31,1,2)&&!cacheMatches(20,30,1,2,20,30,0,2)&&!cacheMatches(20,30,1,2,20,30,1,0),"prebuild key exact");
+ ck(retainDynamicUpload(true,0,16ull*1024*1024)&&!retainDynamicUpload(true,1,4096)&&!retainDynamicUpload(true,0,16ull*1024*1024+1)&&!retainDynamicUpload(false,0,4096),"bounded dynamic staging retention");
+ std::vector<Size> pages;
+ size_t p0,p1;Size o0,o1;
+ ck(resultSlice(pages,4097,p0,o0)&&resultSlice(pages,4097,p1,o1)&&p0==p1&&o1>=o0+4097&&o1%Alignment==0,"dynamic double slots never overlap");
+ std::puts("P02B9A DYNAMIC AS REUSE / POOL CONTRACT PASS");
+ }
+ {
  using namespace DW_StaticLight;
  for(int i=0;i<4096;++i)ck(tagged(encode(i))&&id(encode(i))==i,"stationary identity roundtrip");
  ck(!tagged(0)&&!tagged(10)&&!tagged(11)&&!tagged(-1)&&!tagged(0x800000),"ordinary overdraw untouched");
