@@ -1,8 +1,8 @@
-name: DarkWolf P02B.9A Combat AS Performance
+name: DarkWolf P02B.9B GPU Synchronization and Frame Pacing
 
 on:
   push:
-    branches: [research/p02b-9a-combat-as-performance]
+    branches: [research/p02b-9b-sync-frame-pacing]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -94,7 +94,7 @@ jobs:
           }
           if ($profile -match 'g_dwPlayerCapsule|g_dwCollisionAudit') { throw 'Collision diagnostic mode remains' }
           if ('set r_dxrTextureLODMode 9' -notin $profile) { throw 'Accepted F3 sampling mode missing' }
-          $keys=@('bind F1 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 1; set dw_p02CombatPerf 0; echo P02B9A_REFERENCE"','bind F2 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 1; set dw_p02CombatPerf 1; echo P02B9A_REUSE"','bind F3 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 1; set dw_p02CombatPerf 2; echo P02B9A_POOL"','bind F4 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 1; set dw_p02CombatPerf 3; echo P02B9A_COMBINED"')
+          $keys=@('bind F1 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 1; set dw_p02CombatPerf 3; set dw_p02FramePacing 0; echo P02B9B_REFERENCE"','bind F2 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 1; set dw_p02CombatPerf 3; set dw_p02FramePacing 1; echo P02B9B_DEFER_UNUSED_AS"','bind F3 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 1; set dw_p02CombatPerf 3; set dw_p02FramePacing 2; echo P02B9B_QUEUE_RASTER"','bind F4 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 1; set dw_p02CombatPerf 3; set dw_p02FramePacing 3; echo P02B9B_COMBINED"')
           foreach ($line in $keys) { if ($line -notin $profile) { throw "Missing exact reference binding: $line" } }
           if ('set dw_p02LightSource 0' -notin $profile -or @($profile -match '^bind F[1-4] ').Count -ne 4 -or @($profile -match '^bind F5 ').Count) { throw 'Incorrect diagnostic defaults or save binding' }
           # DXR HLSL intentionally changes in 7G.2; candidate hash and both DXC targets are verified above.
@@ -275,7 +275,7 @@ jobs:
           $base='4101de0ae34d1b479cf3ceb2acd2496ce2c20ea6'
           $changed=@(git diff --name-only $base HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare protected runtime' }
-          $allowed=@('src/opengl/opengl.h','src/renderer/tr_backend.cpp','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','.github/workflows/darkwolf-p02.yml','src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md')
+          $allowed=@('src/opengl/gl_d3d12shim.cpp','src/opengl/opengl.h','src/renderer/tr_backend.cpp','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','.github/workflows/darkwolf-p02.yml','src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md')
           foreach ($file in $changed) {
             if ($file -notin $allowed) { throw "Unexpected protected runtime difference: $file" }
           }
@@ -294,7 +294,7 @@ jobs:
           $parent='9d6d86663124c813bc1bc9057430998ef2880c5f'
           $increment=@(git diff --name-only $parent HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare confirmed F2 reference' }
-          $scope=@('.github/workflows/darkwolf-p02.yml','src/opengl/opengl.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','src/renderer/tr_backend.cpp','scripts/test-p02b-color-contract.cpp','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md')
+          $scope=@('src/opengl/gl_d3d12shim.cpp','.github/workflows/darkwolf-p02.yml','src/opengl/opengl.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','src/renderer/tr_backend.cpp','scripts/test-p02b-color-contract.cpp','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md')
           foreach ($file in $increment) { if ($file -notin $scope) { throw "Unexpected incremental change: $file" } }
           $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           $backend=Get-Content src/renderer/tr_backend.cpp -Raw
@@ -302,16 +302,41 @@ jobs:
             if (!$ray.Contains($needle)) { throw "Missing dynamic AS contract: $needle" }
           }
           if (!$backend.Contains('glRaytracingSetCombatPerfMode(unsigned(ri.Cvar_Get("dw_p02CombatPerf", "0", 0)->integer));')) { throw 'Combat mode routing missing' }
-          Write-Host 'Protected native profile, HLSL, F2 light source, TLAS policy and scoped dynamic AS lifetime contract PASS'
+          $pacingParent='029a8843692442c63f7636afdc14e0a0cfffcdee'
+          $pacingDiff=@(git diff --name-only $pacingParent HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare previous F4' }
+          foreach ($file in $pacingDiff) { if ($file -notin $scope) { throw "Unexpected 9B scope: $file" } }
+          $shim=Get-Content src/opengl/gl_d3d12shim.cpp -Raw
+          foreach ($needle in @('DW_BLAS::deferUnusedAS','g_p02DeferredAS=true','g_p02DeferredAS=false','e.shadowsEnabled || e.dynamicLightShadows || e.contactShadows','e.aoEnabled || e.skyEnabled || e.reflectionsEnabled || e.giEnabled || e.sunEnabled','g_glRaytracingCmd.queue.Get()==QD3D12_GetQueue()','p02b9b_as_resume')) {
+            if (!$ray.Contains($needle)) { throw "Missing deferred AS guard: $needle" }
+          }
+          foreach ($needle in @('glRaytracingBuildSceneForLighting(nativeQueueView,captureFrame)','glRaytracingQueueRasterBeforeLighting(nativeQueueView,captureFrame)','p02b9b_raster_queued','g_gl.upscalerBackend==QD3D12_UPSCALER_NONE','!g_gl.sceneResolvedThisFrame','else QD3D12_ExecuteMainCommandListAndWait(*g_currentWindow);')) {
+            if (!$shim.Contains($needle)) { throw "Missing raster pacing gate: $needle" }
+          }
+          $queue=[regex]::Match($shim,'(?s)static void QD3D12_SubmitRasterBeforeLighting\(QD3D12Window& w\)\s*\{.*?(?=static void QD3D12_RunRayAIDenoiseIfEnabled)')
+          if (!$queue.Success -or $queue.Value.Contains('cmdAlloc->Reset') -or $queue.Value.Contains('ResetUploadRing') -or $queue.Value.Contains('WaitRendererFence') -or !$queue.Value.Contains('fr.fenceValue=QD3D12_SignalQueue()') -or !$queue.Value.Contains('g_gl.cmdList->Reset(fr.cmdAlloc.Get(),nullptr)')) { throw 'Invalid raster queue handoff' }
+          $oldRay=(git show ($pacingParent+':src/opengl/gl_d3d12raylight.cpp')) -join [char]10
+          $oldShim=(git show ($pacingParent+':src/opengl/gl_d3d12shim.cpp')) -join [char]10
+          foreach ($pattern in @('(?s)static int glRaytracingBuildDirtyMeshesInternal\(void\).*?(?=static int glRaytracingUploadMeshBuffers\(glRaytracingMeshRecord_t\* mesh\)\s*\{)','(?s)int glRaytracingUpdateMesh\(.*?(?=void glRaytracingDeleteMesh)','(?s)int glRaytracingBuildScene\(void\).*?(?=ID3D12Resource\* glRaytracingGetTopLevelAS)')) {
+            $a=[regex]::Match(($oldRay -replace '\r\n',[string][char]10),$pattern)
+            $b=[regex]::Match(($ray -replace '\r\n',[string][char]10),$pattern)
+            if (!$a.Success -or !$b.Success -or $a.Value -cne $b.Value) { throw 'Accepted 9A build/update behavior changed' }
+          }
+          foreach ($pattern in @('(?s)static void QD3D12_ExecuteMainCommandListAndWait\(QD3D12Window& w\)\s*\{.*?\n\}','(?s)void QD3D12_EndFrame\(\)\s*\{.*?(?=void QD3D12_Present\(\))','(?s)void QD3D12_Present\(\)\s*\{.*?(?=static void QD3D12_SubmitOpenFrameNoPresentAndWait\(\))')) {
+            $a=[regex]::Match(($oldShim -replace '\r\n',[string][char]10),$pattern)
+            $b=[regex]::Match(($shim -replace '\r\n',[string][char]10),$pattern)
+            if (!$a.Success -or !$b.Success -or $a.Value -cne $b.Value) { throw 'Existing final frame, present or synchronous drain changed' }
+          }
+          Write-Host 'Previous F4 build policy, HLSL, fence lifetime, native profile and 9B gates PASS'
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
       - name: Package and hash stability tools
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Upload P02B9A combat performance test package
+      - name: Upload P02B9B GPU synchronization test package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P02B-9A-Combat-AS-Performance-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P02B-9B-GPU-Sync-Frame-Pacing-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
