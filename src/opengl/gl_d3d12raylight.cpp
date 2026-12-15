@@ -1080,8 +1080,8 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 		return 0;
 	QD3D12_P01Sample("blas_dirty_meshes", double(dirtyMeshes.size()));
 	const bool pooled = glRaytracingUsePooledBlas();
-    const bool reuseDynamic=(g_p02CombatPerfMode&1u)!=0;
-    const bool poolDynamic=pooled && (g_p02CombatPerfMode&2u)!=0;
+    const bool reuseDynamic=DW_BLAS::combatReuse(g_p02CombatPerfMode);
+    const bool poolDynamic=DW_BLAS::combatPool(g_p02CombatPerfMode,pooled);
     QD3D12_P01Sample("p02b9_as_mode",double(g_p02CombatPerfMode));
 	QD3D12CpuTimer prepare("cpu_blas_prepare_ms");
 	struct glRaytracingMeshBuildInfo_t
@@ -1194,12 +1194,12 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 		const UINT vertexCount=info.geomDesc.Triangles.VertexCount,indexCount=info.geomDesc.Triangles.IndexCount;
         const UINT buildFlags=UINT(info.inputs.Flags),geometryFlags=UINT(info.geomDesc.Flags);
         if(reuseDynamic && mesh->descCpu.allowUpdate && mesh->cachedPrebuild.ResultDataMaxSizeInBytes &&
-           mesh->cachedVertexCount==vertexCount && mesh->cachedIndexCount==indexCount &&
-           mesh->cachedBuildFlags==buildFlags && mesh->cachedGeometryFlags==geometryFlags){
+           DW_BLAS::cacheMatches(mesh->cachedVertexCount,mesh->cachedIndexCount,mesh->cachedBuildFlags,mesh->cachedGeometryFlags,
+               vertexCount,indexCount,buildFlags,geometryFlags)){
             prebuild=mesh->cachedPrebuild;++cachedPrebuildCount;
         }else{
             g_glRaytracingCmd.device->GetRaytracingAccelerationStructurePrebuildInfo(&info.inputs, &prebuild);
-            if(mesh->descCpu.allowUpdate){
+            if(reuseDynamic && mesh->descCpu.allowUpdate){
                 mesh->cachedPrebuild=prebuild;mesh->cachedVertexCount=vertexCount;mesh->cachedIndexCount=indexCount;
                 mesh->cachedBuildFlags=buildFlags;mesh->cachedGeometryFlags=geometryFlags;
             }
@@ -1211,8 +1211,8 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 		}
 
 		const int oldIndex = mesh->currentBlasIndex & 1;
-		const bool canRefit = mesh->blasBuilt && !mesh->forceFullBuild && mesh->descCpu.allowUpdate &&
-			mesh->blasResult[oldIndex].resource && mesh->blasResultSize >= prebuild.ResultDataMaxSizeInBytes;
+		const bool canRefit=DW_BLAS::canRefit(mesh->blasBuilt!=0,mesh->forceFullBuild,mesh->descCpu.allowUpdate!=0,
+            mesh->blasResult[oldIndex].resource.Get()!=nullptr,mesh->blasResultSize,prebuild.ResultDataMaxSizeInBytes);
 		if (canRefit)
 		{
 			info.inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
@@ -1296,7 +1296,7 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
         }
 		if (!pooled && !glRaytracingEnsureMeshScratch(mesh, info.scratchBytes)) return 0;
 		if (!glRaytracingEnsureMeshResultBuffers(mesh, info.resultBytes)) return 0;
-		info.newBlasIndex = (mesh->descCpu.allowUpdate && mesh->blasBuilt) ? (oldIndex ^ 1) : oldIndex;
+		info.newBlasIndex=DW_BLAS::destinationSlot(oldIndex,mesh->blasBuilt!=0,mesh->descCpu.allowUpdate!=0);
 		info.buildDesc.Inputs = info.inputs;
 		info.buildDesc.ScratchAccelerationStructureData = pooled ? 0 : mesh->blasScratch.gpuVA;
 		info.buildDesc.DestAccelerationStructureData = mesh->blasResult[info.newBlasIndex].gpuVA;
@@ -1308,10 +1308,18 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 	QD3D12_P01Sample("def005_pooled", pooled ? 1.0 : 0.0);
 	QD3D12_P01Sample("def005_static_meshes", double(staticCount));
 	QD3D12_P01Sample("def005_dynamic_meshes", double(builds.size() - staticCount));
-	QD3D12_P01Sample("def005_static_upload_bytes", double(staticInputBytes));
+	QD3D12_P01Sample("def005_static_upload_bytes", double(staticCount?staticInputBytes-dynamicInputBytes:0));
 	QD3D12_P01Sample("def005_new_static_results", double(staticResultCount));
 	QD3D12_P01Sample("def005_static_result_bytes", double(staticResultBytes));
-	QD3D12_P01Sample("def005_static_result_allocations", double(pooled ? resultPages.size() : staticResultCount));
+	size_t staticPages=0;
+    if(pooled){
+        std::vector<bool> staticPageUsed(resultPages.size(),false);
+        for(const auto& info:builds)if(info.needsStaticSlice && !staticPageUsed[info.resultPage]){
+            staticPageUsed[info.resultPage]=true;++staticPages;
+        }
+    }
+    QD3D12_P01Sample("def005_static_result_allocations", double(pooled ? staticPages : staticResultCount));
+    QD3D12_P01Sample("p02b9_total_result_pages",double(resultPages.size()));
     QD3D12_P01Sample("p02b9_prebuild_cache_hits",double(cachedPrebuildCount));
     QD3D12_P01Sample("p02b9_full_build_reuse",double(fullReuseCount));
     QD3D12_P01Sample("p02b9_dynamic_result_slices",double(dynamicSliceCount));
@@ -1377,7 +1385,7 @@ static int glRaytracingBuildDirtyMeshesInternal(void)
 	// Only release staging after the successful fence; CPU geometry is retained.
 	// The previous BLAS fence has completed. Reuse only a small dynamic-only
     // staging buffer, never retain the large level-load arena.
-    if (!(poolDynamic && staticCount==0 && g_glRaytracingScene.staticBlasUpload.size<=16ull*1024*1024)){
+    if (!DW_BLAS::retainDynamicUpload(poolDynamic,staticCount,g_glRaytracingScene.staticBlasUpload.size)){
         if (pooled) g_glRaytracingScene.staticBlasUpload = glRaytracingBuffer_t{};
     }
 
@@ -1773,14 +1781,14 @@ int glRaytracingUpdateMesh(glRaytracingMeshHandle_t meshHandle, const glRaytraci
     // Always rebuild for changed topology. Keep the published slot until
     // the new BLAS and subsequent TLAS complete on the existing direct queue.
     // A full TLAS cache rebuild already invalidates every cached descriptor.
-    if ((g_p02CombatPerfMode&1u) && mesh->blasBuilt && desc->allowUpdate){
+    if (DW_BLAS::combatReuse(g_p02CombatPerfMode) && mesh->blasBuilt && desc->allowUpdate){
         mesh->forceFullBuild=true;
         g_glRaytracingScene.tlasNeedsRebuild=1;
         g_glRaytracingScene.tlasNeedsUpdate=0;
         return 1;
     }
-    // P02B9A_END topology reuse
     mesh->forceFullBuild=false;
+    // P02B9A_END topology reuse
 	glRaytracingRetainReplacedBlas(mesh->blasResult[0]);
 	glRaytracingRetainReplacedBlas(mesh->blasResult[1]);
 	mesh->blasBuilt = 0;
@@ -4583,7 +4591,11 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	}
 
 	static ULONGLONG nextProfileLog = 0;
-	if (!diagnostic && QD3D12_P01Enabled() && GetTickCount64() >= nextProfileLog)
+	if (!diagnostic && QD3D12_P01Enabled()){
+        QD3D12_P01Sample("p02b9_frame_mode",double(g_p02CombatPerfMode));
+        QD3D12_P01Sample("p02b9_scene_lights",double(g_glRaytracingLighting.selectedSceneLightCount));
+    }
+    if (!diagnostic && QD3D12_P01Enabled() && GetTickCount64() >= nextProfileLog)
 	{
 		nextProfileLog = GetTickCount64() + 1000;
 		const auto& lighting = g_glRaytracingLighting;
