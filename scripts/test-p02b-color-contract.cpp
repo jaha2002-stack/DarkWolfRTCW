@@ -16,6 +16,32 @@ int main(){
  ck(!tagged(0)&&!tagged(10)&&!tagged(11)&&!tagged(-1)&&!tagged(0x800000),"ordinary overdraw untouched");
  ck(!canUse(-1)&&!canUse(0)&&canUse(1)&&canUse(256)&&!canUse(257),"bounded complete reference or legacy fallback");
  std::puts("P02B7J3 STATIONARY LIGHT ROUTING CONTRACT PASS");
+ ck(fitsUpload(180,76)&&!fitsUpload(180,77)&&!fitsUpload(-1,0)&&!fitsUpload(0,257),"preflight combined upload capacity");
+ const float eye[3]={0,0,0}, axes[3][3]={{1,0,0},{0,1,0},{0,0,1}};
+ ReceiverFrustum f;
+ ck(f.init(eye,axes,90,90),"orthonormal receiver frustum");
+ Record l={};
+ l.origin[0]=100;l.radius=1;
+ ck(f.keep(l,1,0),"visible center");
+ l.origin[1]=300;
+ ck(!f.keep(l,1,0),"outside sphere");
+ l.radius=200;
+ ck(f.keep(l,1,0),"outside origin with intersecting sphere");
+ l.origin[0]=-100;l.origin[1]=0;l.radius=1;
+ ck(!f.keep(l,1,0)&&f.keep(l,1,128),"guard keeps near-camera receiver domain");
+ l.origin[0]=100000;l.radius=1;
+ ck(f.keep(l,1,0),"no far cutoff");
+ ck(!f.init(eye,axes,180,90)&&f.keep(l,1,0),"invalid FOV fail open");
+ ck(f.init(eye,axes,90,90),"restore frustum");
+ l.origin[0]=100;l.origin[1]=200;l.radius=10;
+ ck(!f.keep(l,1,0)&&f.keep(l,8,0),"honor shader radius scale");
+ // Sample receiver points inside the frustum and source spheres containing them.
+ // None may be rejected; independently construct points, not plane inequalities.
+ for(int x=1;x<=1000;x+=37)for(int y=-x;y<=x;y+=31)for(int z=-x;z<=x;z+=47){
+    Record t={};t.origin[0]=float(x-20);t.origin[1]=float(y+35);t.origin[2]=float(z-50);t.radius=65;
+    ck(f.keep(t,1,0),"conservative coverage: visible receiver in source radius");
+ }
+ std::puts("P02B7J4 CONSERVATIVE INFLUENCE CONTRACT PASS");
  }
 
  {
