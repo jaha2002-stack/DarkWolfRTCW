@@ -229,7 +229,7 @@ jobs:
         run: |
           $changed = @(git diff --name-only 5350d29f73aa0115624f2b9af7357ad63b00e437 HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted source' }
-          $allowed = @('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','.github/workflows/darkwolf-p02.yml','src/qcommon/dw_p02_native_profile.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','docs/p02/DEF005_BLAS.md')
+          $allowed = @('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','.github/workflows/darkwolf-p02.yml','scripts/validate-dxr-cleanvisual-rt-effects-lab-hlsl.ps1','src/qcommon/dw_p02_native_profile.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','docs/p02/DEF005_BLAS.md')
           foreach ($file in $changed) { if ($file -notin $allowed) { throw "Unexpected DEF005 change: $file" } }
           $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           $old = (git show '5350d29f73aa0115624f2b9af7357ad63b00e437:src/opengl/gl_d3d12raylight.cpp') -join [char]10
@@ -250,7 +250,7 @@ jobs:
           $changed = @(git diff --name-only $base HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare protected source' }
           foreach ($file in $changed) {
-            if ($file -notin @('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','.github/workflows/darkwolf-p02.yml','src/qcommon/dw_p02_native_profile.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','scripts/test-p02b-color-contract.cpp','test-cfgs/p02-stability.cfg','scripts/run-p02-windows.ps1','scripts/package-p01.ps1','docs/p02/STABILITY_RU.md')) { throw "Unexpected P02B7J change: $file" }
+            if ($file -notin @('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','.github/workflows/darkwolf-p02.yml','scripts/validate-dxr-cleanvisual-rt-effects-lab-hlsl.ps1','src/qcommon/dw_p02_native_profile.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','scripts/test-p02b-color-contract.cpp','test-cfgs/p02-stability.cfg','scripts/run-p02-windows.ps1','scripts/package-p01.ps1','docs/p02/STABILITY_RU.md')) { throw "Unexpected P02B7J change: $file" }
           }
           $shim=Get-Content src/opengl/gl_d3d12shim.cpp -Raw
           $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
@@ -278,7 +278,7 @@ jobs:
           $base='4101de0ae34d1b479cf3ceb2acd2496ce2c20ea6'
           $changed=@(git diff --name-only $base HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare protected runtime' }
-          $allowed=@('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','.github/workflows/darkwolf-p02.yml','src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md')
+          $allowed=@('src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','.github/workflows/darkwolf-p02.yml','scripts/validate-dxr-cleanvisual-rt-effects-lab-hlsl.ps1','src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md')
           foreach ($file in $changed) {
             if ($file -notin $allowed) { throw "Unexpected protected runtime difference: $file" }
           }
@@ -297,7 +297,7 @@ jobs:
           $parent='9d6d86663124c813bc1bc9057430998ef2880c5f'
           $changed=@(git diff --name-only $parent HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare confirmed F2 reference' }
-          $scope=@('.github/workflows/darkwolf-p02.yml','src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','scripts/test-p02b-color-contract.cpp','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md')
+          $scope=@('.github/workflows/darkwolf-p02.yml','scripts/validate-dxr-cleanvisual-rt-effects-lab-hlsl.ps1','src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','scripts/test-p02b-color-contract.cpp','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md')
           foreach ($file in $changed) { if ($file -notin $scope) { throw "Unexpected incremental change: $file" } }
           $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           $backend=Get-Content src/renderer/tr_backend.cpp -Raw
@@ -305,6 +305,10 @@ jobs:
             if (!$ray.Contains($needle)) { throw "Missing cutout probe contract: $needle" }
           }
           if (!$backend.Contains('requestedIndependent >= 1 && requestedIndependent <= 7')) { throw 'Cutout mode not routed' }
+          $validator=Get-Content scripts/validate-dxr-cleanvisual-rt-effects-lab-hlsl.ps1 -Raw
+          foreach ($binding in @('Texture2D<float> gDepthTex : register(t2);','Texture2D<float4> gPositionTex : register(t4);')) {
+            if (!$ray.Contains($binding) -or !$validator.Contains($binding)) { throw "Compute resolve binding missing: $binding" }
+          }
           Write-Host 'Protected native profile, confirmed stationary reference, geometry and scoped cutout shader contract PASS'
       - name: Build x64 runtime
         shell: pwsh
