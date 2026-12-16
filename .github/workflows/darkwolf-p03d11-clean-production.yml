@@ -1,0 +1,99 @@
+name: DarkWolf IceBridge P03D.1.1 Clean Production
+
+on:
+  push:
+    branches: [release/p03d11-clean-production-20261216]
+    paths:
+      - '.github/workflows/darkwolf-p03d11-clean-production.yml'
+      - 'release/p03d11/**'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  package:
+    if: github.repository == 'jaha2002-stack/DarkWolfRTCW'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ACCEPTED_RUN: '49721095015'
+      ACCEPTED_SHA: '56dcff4b7538d1ff6c7944b142b38f3035504f92'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check the accepted build and artifact provenance
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ACCEPTED_RUN" |
+            jq -e --arg sha "$ACCEPTED_SHA" '
+              .status=="completed" and .conclusion=="success" and .run_attempt==1 and .head_sha==$sha'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16962794544" |
+            jq -e --argjson run "$ACCEPTED_RUN" --arg sha "$ACCEPTED_SHA" '
+              .workflow_run.id==$run and .workflow_run.head_sha==$sha and (.expired|not) and
+              .digest=="sha256:a42b9dcdaffc31bc0e8eea859ca5bf525d5d11709dba0f0c71f6d6a8fe59705c"'
+          git diff --exit-code "$ACCEPTED_SHA" HEAD -- src scripts main
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: DarkWolf-P03D11-Brush-Budget-Optimization-Windows-x64-Release
+          path: accepted
+          run-id: ${{ env.ACCEPTED_RUN }}
+          github-token: ${{ github.token }}
+      - name: Package and verify the accepted Windows binary files and source
+        run: |
+          python3 -B release/p03d11/package.py accepted dist \
+            --promotion-run "$GITHUB_RUN_ID" --promotion-commit "$GITHUB_SHA"
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DarkWolf-IceBridge-P03D11-Clean-Production
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 90
+
+  publish:
+    needs: package
+    if: github.repository == 'jaha2002-stack/DarkWolfRTCW' && github.ref == 'refs/heads/release/p03d11-clean-production-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: darkwolf-p03d11-clean-production-20261216
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: DarkWolf-IceBridge-P03D11-Clean-Production
+          path: dist
+      - name: Publish the Win64 and Exact Source archives
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          jq -e --arg sha "$GITHUB_SHA" --argjson run "$GITHUB_RUN_ID" '
+            .promotion_commit==$sha and .promotion_run==$run and .accepted_build_run==49721095015 and
+            (.runtime_recompiled|not)' dist/PRODUCTION-MANIFEST.json
+          releases_api="repos/$GITHUB_REPOSITORY/releases"
+          id="$(gh api --paginate "$releases_api?per_page=100" | jq -r --arg tag "$TAG" '.[]|select(.tag_name==$tag)|.id')"
+          if [ -z "$id" ]; then
+            id="$(gh api --method POST "$releases_api" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" \
+              -F draft=true -F prerelease=false -f name='DarkWolf IceBridge — P03D.1.1 Clean Production Win64' \
+              -F body=@dist/RELEASE_NOTES_RU.md --jq .id)"
+          fi
+          test -n "$id"
+          api="$releases_api/$id"
+          gh api "$api" | jq -e --arg sha "$GITHUB_SHA" '.draft and .target_commitish==$sha'
+          for file in dist/*; do
+            name="$(basename "$file")"
+            sum="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            if ! gh api "$api" | jq -e --arg name "$name" 'any(.assets[]; .name==$name)' >/dev/null; then
+              gh api --method POST "https://uploads.github.com/$api/assets?name=$name" \
+                -H 'Content-Type: application/octet-stream' --input "$file" --jq .name
+            fi
+            gh api "$api" | jq -e --arg name "$name" --arg digest "$sum" '
+              any(.assets[]; .name==$name and .digest==$digest and .state=="uploaded")'
+          done
+          gh api --method PATCH "$api" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
+          gh api "$api" | jq -e '(.draft|not) and (.prerelease|not) and (.assets|length)==5'
