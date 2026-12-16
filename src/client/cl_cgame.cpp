@@ -59,7 +59,7 @@ static void CL_P03DStageBrushes(const refdef_t* fd)
        Cvar_VariableIntegerValue("r_dxr") && !Cvar_VariableIntegerValue("r_smp") &&
        Cvar_VariableIntegerValue("dw_p03BrushOwnership")==1 &&
        Cvar_VariableIntegerValue("dw_p03Identity")==2 &&
-       Cvar_VariableIntegerValue("dw_p03Offscreen")==1 &&
+       DW_P03D::enabledMode(Cvar_VariableIntegerValue("dw_p03Offscreen")) &&
        cl.snap.numEntities>=0 && cl.snap.numEntities<=MAX_PARSE_ENTITIES){
         bool present[MAX_GENTITIES]{};
         for(int i=0;i<cl.snap.numEntities;++i){

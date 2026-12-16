@@ -14,6 +14,14 @@ struct Batch {
 };
 inline bool validModel(int model,int count){return model>0 && model<count;}
 inline bool surfaceRoom(int used,int count){return used>=0 && used<=surfaceCapacity && count>0 && count<=surfaceCapacity-used;}
+inline bool enabledMode(int mode){return mode==1 || mode==2;}
+enum class SurfaceDecision { invalid, empty, limit, admit };
+inline SurfaceDecision classifySurfaces(int used,int eligible){
+    if(used<0 || used>surfaceCapacity || eligible<0)return SurfaceDecision::invalid;
+    if(eligible==0)return SurfaceDecision::empty;
+    return surfaceRoom(used,eligible)?SurfaceDecision::admit:SurfaceDecision::limit;
+}
+inline bool reuseComplete(bool active,bool complete,bool changed){return active && complete && !changed;}
 inline bool finite3(const float* v){return std::isfinite(v[0])&&std::isfinite(v[1])&&std::isfinite(v[2]);}
 inline float distanceSq(const float* p,const float* mins,const float* maxs){
     float result=0;

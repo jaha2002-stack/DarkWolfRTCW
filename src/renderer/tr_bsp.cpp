@@ -2347,8 +2347,10 @@ struct P03BrushSlot {
     uint64_t lastSeen=0;
     float previous[12]{};
     bool historyValid=false;
+    bool complete=false; // optimized supplemental slot only
 };
 struct P03BrushModel {
+    std::vector<glRaytracingMeshHandle_t> eligibleMeshes;
     std::vector<P03BrushSlot> slots;
     std::map<DW_P03C::Key,P03BrushSlot> stableSlots;
     unsigned submitted=0;
@@ -2368,8 +2370,12 @@ void R_P03SyncBrushInstances(const trRefdef_t& scene) {
     for(auto& model:s_p03BrushModels){model.submitted=0;for(auto& kv:model.stableSlots)kv.second.touched=false;}
     unsigned submitted=0, surfaces=0, failures=0, retired=0, updates=0;
     unsigned supplemental=0,supplementalSurfaces=0,duplicates=0,supplementalFailures=0,surfaceBudgetDropped=0;
+    unsigned emptyModels=0,invalidBudget=0,unchangedReused=0;
+    uint64_t admittedBspSurfaces=0;
     int surfaceBudgetUsed=0;
-    const bool offscreen=identity && ri.Cvar_Get("dw_p03Offscreen","0",0)->integer==1;
+    const int mode=identity?ri.Cvar_Get("dw_p03Offscreen","0",0)->integer:0;
+    const bool offscreen=DW_P03D::enabledMode(mode);
+    const bool optimized=mode==2;
     const int extra=offscreen && scene.p03dBrushes.count>=0 && scene.p03dBrushes.count<=DW_P03D::capacity?scene.p03dBrushes.count:0;
     // A conservative model-index gate also covers untagged raster submissions
     // and the older cgame snapshot during interpolation. Never duplicate a brush.
@@ -2407,12 +2413,23 @@ void R_P03SyncBrushInstances(const trRefdef_t& scene) {
             for(int r=0;r<3;++r){for(int c=0;c<3;++c)transform[r*4+c]=axis[c][r];transform[r*4+3]=record.origin[r];}
             // Separate namespace; never claim temporal continuity across the snapshot handoff.
             keyed=true;
-            key=DW_P03C::Key{record.number,160,modelIndex,0,0,0,1};
+            key=DW_P03C::Key{record.number,optimized?161:160,modelIndex,0,0,0,1};
         }
         if(!DW_P03::validTransform(transform)){if(supplement)++supplementalFailures;else ++failures;continue;}
         const auto* bm=&s_worldData.bmodels[modelIndex];
-        if(supplement && !DW_P03D::surfaceRoom(surfaceBudgetUsed,bm->numSurfaces)){++surfaceBudgetDropped;continue;}
         auto& state=s_p03BrushModels[modelIndex];
+        const bool compact=supplement && optimized;
+        const int eligibleCount=int(state.eligibleMeshes.size());
+        const int surfaceCount=compact?eligibleCount:bm->numSurfaces;
+        if(supplement){
+            if(!eligibleCount)++emptyModels;
+            if(compact){
+                const auto decision=DW_P03D::classifySurfaces(surfaceBudgetUsed,eligibleCount);
+                if(decision==DW_P03D::SurfaceDecision::empty)continue;
+                if(decision==DW_P03D::SurfaceDecision::invalid){++invalidBudget;++supplementalFailures;continue;}
+                if(decision==DW_P03D::SurfaceDecision::limit){++surfaceBudgetDropped;continue;}
+            }else if(!DW_P03D::surfaceRoom(surfaceBudgetUsed,bm->numSurfaces)){++surfaceBudgetDropped;continue;}
+        }
         P03BrushSlot* chosen=nullptr;
         if(keyed){
             auto it=state.stableSlots.find(key);
@@ -2431,33 +2448,45 @@ void R_P03SyncBrushInstances(const trRefdef_t& scene) {
             chosen=&state.slots[ordinal];
         }
         ++submitted;
-        if(supplement){++supplemental;surfaceBudgetUsed+=bm->numSurfaces;}
+        if(supplement){++supplemental;surfaceBudgetUsed+=surfaceCount;admittedBspSurfaces+=bm->numSurfaces;}
         auto& slot=*chosen;
         slot.historyValid=!supplement && DW_P03C::consecutive(slot.lastSeen,s_p03cBrushEpoch);
         std::memcpy(slot.previous,slot.historyValid?slot.transform:transform,sizeof(transform));
         slot.lastSeen=s_p03cBrushEpoch;
-        if(slot.instances.empty()) slot.instances.resize(bm->numSurfaces,0);
+        if(slot.instances.empty()) slot.instances.resize(surfaceCount,0);
         const bool changed=std::memcmp(slot.transform,transform,sizeof(transform))!=0;
+        if(compact && DW_P03D::reuseComplete(slot.active,slot.complete,changed)){
+            surfaces+=surfaceCount;supplementalSurfaces+=surfaceCount;++unchangedReused;
+            continue;
+        }
+        const bool retry=compact && !slot.complete;
+        unsigned completeCount=0;
         const int first=int(bm->firstSurface-s_worldData.surfaces);
-        for(int j=0;j<bm->numSurfaces;++j) {
-            const int surface=first+j;
-            if(surface<0 || surface>=int(s_p03SurfaceMeshes.size())) {++failures;continue;}
-            const auto mesh=s_p03SurfaceMeshes[surface];
-            if(!mesh) continue; // original BSP eligibility; alpha is P04.
+        for(int j=0;j<surfaceCount;++j) {
+            glRaytracingMeshHandle_t mesh=0;
+            if(compact)mesh=state.eligibleMeshes[j];
+            else{
+                const int surface=first+j;
+                if(surface<0 || surface>=int(s_p03SurfaceMeshes.size())) {++failures;if(supplement)++supplementalFailures;continue;}
+                mesh=s_p03SurfaceMeshes[surface];
+                if(!mesh) continue; // original BSP eligibility; alpha is P04.
+            }
             auto& handle=slot.instances[j];
             glRaytracingInstanceDesc_t desc{};
             desc.meshHandle=mesh;
-            desc.instanceID=GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH;
+            desc.instanceID=compact?GL_RAYTRACING_INSTANCE_OFFSCREEN_BRUSH:GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH;
             desc.mask=0xFF;
             std::memcpy(desc.transform,transform,sizeof(transform));
             if(!handle) {handle=glRaytracingCreateInstance(&desc);++updates;}
             else {
-                if(changed && !glRaytracingUpdateInstance(handle,&desc)) {++failures;continue;}
-                if(!slot.active && !glRaytracingSetP03InstanceActive(handle,true)){++failures;continue;}
-                if(changed) ++updates;
+                if((changed || retry) && !glRaytracingUpdateInstance(handle,&desc)) {++failures;if(supplement)++supplementalFailures;continue;}
+                if((!slot.active || retry) && !glRaytracingSetP03InstanceActive(handle,true)){++failures;if(supplement)++supplementalFailures;continue;}
+                if(changed || retry) ++updates;
             }
-            if(handle){++surfaces;if(supplement)++supplementalSurfaces;}else ++failures;
+            if(handle){++surfaces;++completeCount;if(supplement)++supplementalSurfaces;}
+            else {++failures;if(supplement)++supplementalFailures;}
         }
+        if(compact)slot.complete=completeCount==unsigned(surfaceCount);
         std::memcpy(slot.transform,transform,sizeof(transform));
         slot.active=true;
     }
@@ -2472,17 +2501,24 @@ void R_P03SyncBrushInstances(const trRefdef_t& scene) {
     for(auto& state:s_p03BrushModels) for(auto it=state.stableSlots.begin();it!=state.stableSlots.end();){
         auto& slot=it->second;
         if(!slot.touched && slot.active){
+            bool deactivated=true;
             for(auto handle:slot.instances) if(handle){
-                if(glRaytracingSetP03InstanceActive(handle,false)) ++retired;else ++failures;
+                if(glRaytracingSetP03InstanceActive(handle,false)) ++retired;
+                else {++failures;deactivated=false;if(it->first.role==161)++supplementalFailures;}
             }
-            slot.active=false;
+            if(it->first.role==161 && !deactivated)slot.complete=false;
+            else slot.active=false;
         }
         if(identity && !slot.active && DW_P03C::expired(slot.lastSeen,s_p03cBrushEpoch) && brushReclaimed<2){
             for(auto handle:slot.instances) if(handle)glRaytracingDeleteInstance(handle);
             it=state.stableSlots.erase(it);++brushReclaimed;
         }else ++it;
     }
-    QD3D12_P01Sample("p03d_mode",offscreen?1.0:0.0);
+    QD3D12_P01Sample("p03d_mode",offscreen?double(mode):0.0);
+    QD3D12_P01Sample("p03d_no_rt_geometry",double(emptyModels));
+    QD3D12_P01Sample("p03d_invalid_budget",double(invalidBudget));
+    QD3D12_P01Sample("p03d_admitted_bsp_surfaces",double(admittedBspSurfaces));
+    QD3D12_P01Sample("p03d_unchanged_reused",double(unchangedReused));
     QD3D12_P01Sample("p03d_eligible",double(scene.p03dBrushes.eligible));
     QD3D12_P01Sample("p03d_selected",double(extra));
     QD3D12_P01Sample("p03d_budget_dropped",double(scene.p03dBrushes.dropped));
@@ -2798,6 +2834,20 @@ static void R_CreateRaytracingWorldMeshes(void) {
 	}
 
 	s_numBspRtMeshes = count;
+
+    // Immutable, compact list: only successfully created RT meshes cost budget.
+    // Built after BSP eligibility and mesh creation, discarded with the map.
+    if(s_p03BrushMode){
+        for(int modelIndex=1;modelIndex<s_p03BmodelCount;++modelIndex){
+            const auto& bm=s_worldData.bmodels[modelIndex];
+            const int first=int(bm.firstSurface-s_worldData.surfaces);
+            if(first<0 || first>int(s_p03SurfaceMeshes.size()) || bm.numSurfaces<0 ||
+                bm.numSurfaces>int(s_p03SurfaceMeshes.size())-first)continue;
+            auto& eligible=s_p03BrushModels[modelIndex].eligibleMeshes;
+            for(int j=0;j<bm.numSurfaces;++j)
+                if(s_p03SurfaceMeshes[first+j])eligible.push_back(s_p03SurfaceMeshes[first+j]);
+        }
+    }
 
 	ri.Printf(PRINT_ALL, "...created %d ray tracing meshes from BSP world, skipped %d additive effects\n",
 		s_numBspRtMeshes, additiveEffects);

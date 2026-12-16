@@ -33,6 +33,18 @@ int main(){
  assert(!expired(0,901)&&!expired(1,900)&&expired(1,901)&&!expired(1000,10));
  assert(DW_P03D::validModel(1,2)&&!DW_P03D::validModel(0,2)&&!DW_P03D::validModel(2,2));
  assert(DW_P03D::surfaceRoom(0,2048)&&!DW_P03D::surfaceRoom(1,2048)&&!DW_P03D::surfaceRoom(0,0));
+ assert(DW_P03D::enabledMode(1)&&DW_P03D::enabledMode(2)&&!DW_P03D::enabledMode(0)&&!DW_P03D::enabledMode(3));
+ using SD=DW_P03D::SurfaceDecision;
+ assert(DW_P03D::classifySurfaces(2048,0)==SD::empty);
+ assert(DW_P03D::classifySurfaces(2048,1)==SD::limit);
+ assert(DW_P03D::classifySurfaces(2047,1)==SD::admit);
+ assert(DW_P03D::classifySurfaces(0,2049)==SD::limit);
+ assert(DW_P03D::classifySurfaces(-1,1)==SD::invalid&&DW_P03D::classifySurfaces(0,-1)==SD::invalid);
+ // A 200-surface BSP with 3 eligible RT meshes fits a remaining 10-slot budget.
+ assert(!DW_P03D::surfaceRoom(2038,200)&&DW_P03D::classifySurfaces(2038,3)==SD::admit);
+ assert(DW_P03D::reuseComplete(true,true,false)&&!DW_P03D::reuseComplete(false,true,false)&&!DW_P03D::reuseComplete(true,false,false)&&!DW_P03D::reuseComplete(true,true,true));
+ Key legacy{27,160,4,0,0,0,1},compact{27,161,4,0,0,0,1};
+ keys[legacy]=5;keys[compact]=6;assert(keys.size()==6);
  float eye[3]={0,0,0}, lo[3]={3,4,-1}, hi[3]={8,9,1};
  assert(DW_P03D::distanceSq(eye,lo,hi)==25.f);
  assert(DW_P03D::distanceSq(eye,hi,lo)<0.f);
@@ -42,5 +54,5 @@ int main(){
  assert(batch.count==64&&batch.eligible==81&&batch.dropped==17&&batch.records[0].number==0&&batch.records[63].number==63);
  DW_P03D::Record tie{};tie.number=-1;tie.distanceSq=0;DW_P03D::add(batch,tie);
  assert(batch.records[0].number==-1&&batch.records[1].number==0&&batch.dropped==18);
- std::puts("P03D1 bounded server brush selection and prior contracts PASS");
+ std::puts("P03D11 exact RT budget, lifecycle, bounded server selection and prior contracts PASS");
 }

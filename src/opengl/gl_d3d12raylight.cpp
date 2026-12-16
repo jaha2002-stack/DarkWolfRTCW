@@ -1937,7 +1937,7 @@ int glRaytracingUpdateInstance(glRaytracingInstanceHandle_t instanceHandle, cons
 int glRaytracingSetP03InstanceActive(glRaytracingInstanceHandle_t handle,bool active)
 {
     auto* inst=glRaytracingFindInstance(handle);
-    if(!inst || inst->descCpu.instanceID!=GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH) return 0;
+    if(!inst || (inst->descCpu.instanceID!=GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH && inst->descCpu.instanceID!=GL_RAYTRACING_INSTANCE_OFFSCREEN_BRUSH)) return 0;
     if(inst->p03Inactive==!active) return 1;
     inst->p03Inactive=!active;
     glRaytracingInvalidateInstanceCache(inst);
@@ -2400,7 +2400,7 @@ void ShadowClosestHit(inout ShadowPayload payload, in BuiltInTriangleIntersectio
     {
         // Match the Lab InstanceID tags in opengl.h. Untagged geometry is blue.
         uint instanceTag = InstanceID();
-        if (instanceTag == 2u || instanceTag == 4u)
+        if (instanceTag == 2u || instanceTag == 4u || instanceTag == 16u)
             payload.hit = instanceTag;
     }
 }
@@ -3325,7 +3325,7 @@ R"DXRHLSL(            finalColor = (ao * skyVisibility).xxx;
         else if (gDebugEffect == 5)
             finalColor = gi;
         else if (gDebugEffect == 6)
-            finalColor = float3((pointLightBlockers & 2u) != 0u,
+            finalColor = (pointLightBlockers & 16u) != 0u ? float3(1.0,0.5,0.0) : float3((pointLightBlockers & 2u) != 0u,
                                 (pointLightBlockers & 4u) != 0u,
                                 (pointLightBlockers & 1u) != 0u);
     }
