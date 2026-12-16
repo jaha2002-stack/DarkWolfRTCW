@@ -7,15 +7,29 @@ inline bool tagged(unsigned tag){return (tag&0xffffff00u)==magic && (tag&255u)>0
 struct Source {
     int number,client,flags,legs,torso,model,frame,weapon,character;
     float origin[3],angles[3],scale[3],distanceSq;
-    bool npc,scaled,interpolate;
+    bool npc,scaled,interpolate,hidden;
 };
 struct Batch {
-    int count,eligible,dropped,invalid;
+    int count,eligible,dropped,invalid,marked,unproven,blocked,hiddenEligible;
+    bool adaptive;
     Source entries[actors+objects];
 };
 struct Stats {
     int enabled,eligible,selected,dropped,invalid,duplicate,unresolved,npc,objectsSent,submitted,rejected,partLimit;
+    int marked,unproven,blocked,hiddenEligible,hiddenSubmitted,deferred;
 };
+struct Stamp {
+    int server,time,message,local;
+    bool matches(int s,int t,int m,int c) const {
+        return server==s && time==t && message==m && local==c;
+    }
+};
+inline bool allowHidden(bool proven,bool active,bool sameActor,bool suppressed,bool excluded){
+    return proven && active && sameActor && suppressed && !excluded;
+}
+inline bool roomForExtra(int used,int remainingNPC,int remainingObjects){
+    return used < parts - remainingNPC*3 - remainingObjects;
+}
 inline void insert(Batch& batch,const Source& r){
     ++batch.eligible;
     int start=0,stop=batch.count;
@@ -28,7 +42,13 @@ inline void insert(Batch& batch,const Source& r){
         if(r.distanceSq<a.distanceSq || (r.distanceSq==a.distanceSq && r.number<a.number))break;
         ++at;
     }
-    if(stop-start==(r.npc?actors:objects)){
+    // Loan vacant actor slots to ordinary models. A later actor evicts the farthest loan.
+    if(batch.adaptive && r.npc && stop<actors && batch.count==actors+objects){
+        --batch.count;
+        ++batch.dropped;
+    }
+    const int cap=r.npc?actors:(batch.adaptive?actors+objects-start:objects);
+    if(stop-start==cap){
         ++batch.dropped;
         if(at==stop)return;
         for(int i=stop-1;i>at;--i)batch.entries[i]=batch.entries[i-1];

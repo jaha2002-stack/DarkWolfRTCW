@@ -145,15 +145,20 @@ void SV_DWCollectOffscreenBrushes(DW_P03D::Batch* out,const bool* present,int cl
     }
 }
 
-// Copy only the fields needed for geometry. No snapshot mutation or gameplay callbacks.
-void SV_P03D2Read(DW_P03D2::Batch& out,const bool* present,int local,const float* eye){
+// Copy only the fields needed for geometry. Only a read-only activity query crosses the game VM boundary.
+void SV_P03D2Read(DW_P03D2::Batch& out,const bool* present,const bool* proof,int local,const float* eye){
     if(!sv_gametype || sv_gametype->integer!=GT_SINGLE_PLAYER || sv.state!=SS_GAME ||
        !sv.gentities || sv.num_entities<0 || sv.num_entities>MAX_GENTITIES || !DW_P03D::finite3(eye))return;
     for(int i=0;i<sv.num_entities && i<ENTITYNUM_MAX_NORMAL;++i){
-        if(i==local || present[i])continue;
+        const bool hidden=out.adaptive && present[i] && proof[i];
+        if(i==local || (present[i] && !hidden))continue;
         const auto* ent=SV_GentityNum(i);
         const auto& s=ent->s;
-        if(!ent->r.linked || s.number!=i || (s.eFlags&(EF_NODRAW|EF_TAGCONNECT)) ||
+        if(out.adaptive && (hidden || s.eType==ET_PLAYER) &&
+           (s.eType!=ET_PLAYER || s.clientNum!=i || (s.eFlags&EF_DEAD) || !gvm || !gvm->P03D21Active(i))){
+            ++out.blocked;continue;
+        }
+        if(!ent->r.linked || s.number!=i || (s.eFlags&EF_TAGCONNECT) || (!hidden && (s.eFlags&EF_NODRAW)) ||
            (ent->r.svFlags&(SVF_NOCLIENT|SVF_PORTAL|SVF_VISDUMMY|SVF_VISDUMMY_MULTIPLE)))continue;
         if((ent->r.svFlags&SVF_SINGLECLIENT) && ent->r.singleClient!=local)continue;
         if((ent->r.svFlags&SVF_NOTSINGLECLIENT) && ent->r.singleClient==local)continue;
@@ -171,7 +176,8 @@ void SV_P03D2Read(DW_P03D2::Batch& out,const bool* present,int local,const float
         if(!DW_P03D::inRange(d))continue;
         DW_P03D2::Source r{};
         r.number=i;r.client=s.clientNum;r.flags=s.eFlags;r.legs=s.legsAnim;r.torso=s.torsoAnim;
-        r.model=model;r.frame=mover && !s.modelindex2?0:s.frame;r.npc=npc;r.distanceSq=d;
+        r.model=model;r.frame=mover && !s.modelindex2?0:s.frame;r.npc=npc;r.distanceSq=d;r.hidden=hidden;
+        if(hidden){++out.hiddenEligible;r.flags&=~EF_NODRAW;}
         r.weapon=s.weapon;r.character=s.aiChar;
         r.scaled=s.eType==ET_GAMEMODEL || (mover && s.density==ET_MOVERSCALED);
         r.interpolate=!mover || (s.eFlags&EF_MOVER_ANIMATE);

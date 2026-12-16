@@ -55,6 +55,24 @@ int main(){
  assert(batch.count==64&&batch.eligible==81&&batch.dropped==17&&batch.records[0].number==0&&batch.records[63].number==63);
  DW_P03D::Record tie{};tie.number=-1;tie.distanceSq=0;DW_P03D::add(batch,tie);
  assert(batch.records[0].number==-1&&batch.records[1].number==0&&batch.dropped==18);
+ DW_P03D2::Stamp stamp{11,200,35,0};
+ assert(stamp.matches(11,200,35,0) && !stamp.matches(10,200,35,0) && !stamp.matches(11,201,35,0));
+ assert(!stamp.matches(11,200,3,0) && !stamp.matches(11,200,35,1));
+ for(int flags=0;flags<32;++flags)
+    assert(DW_P03D2::allowHidden(flags&1,flags&2,flags&4,flags&8,flags&16)==(flags==15));
+ assert(DW_P03D2::roomForExtra(42,15,24) && !DW_P03D2::roomForExtra(43,15,24));
+ for(int n=0;n<=25;++n)for(int m=0;m<=60;++m)for(int order=0;order<3;++order){
+    DW_P03D2::Batch b{};b.adaptive=true;
+    for(int i=0;i<n+m;++i){
+        int k=order==0?i:order==1?n+m-1-i:(i*97)%(n+m);
+        DW_P03D2::Source r{};r.npc=k<n;r.number=k;r.distanceSq=float(k/3);
+        DW_P03D2::insert(b,r);
+        assert(b.count<=40 && b.eligible==b.count+b.dropped);
+    }
+    int a=n<16?n:16,o=m<40-a?m:40-a;
+    assert(b.count==a+o);
+    for(int j=0;j<a+o;++j)assert(b.entries[j].npc==(j<a) && b.entries[j].number==(j<a?j:n+j-a));
+ }
  DW_P03D2::Batch candidates{};
  for(int i=99;i>=0;--i){
     DW_P03D2::Source r{};r.number=i;r.npc=(i%2)==0;r.distanceSq=float(i/4);

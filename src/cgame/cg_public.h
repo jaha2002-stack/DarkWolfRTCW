@@ -78,7 +78,7 @@ functions imported from the main executable
 #include "../game/bg_public.h"
 
 #include "../game/dw_p03d2.h"
-#define CGAME_IMPORT_API_VERSION    4
+#define CGAME_IMPORT_API_VERSION    5
 class idCGSystemCalls
 {
 public:

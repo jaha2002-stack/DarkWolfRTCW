@@ -5616,7 +5616,10 @@ void CG_P03D2Geometry(){
     DW_P03D2::Batch batch{};
     if(!sys->P03D2Read(&cg.refdef,&batch))return;
     DW_P03D2::Stats stats{};
-    stats.enabled=1;stats.eligible=batch.eligible;stats.selected=batch.count;
+    stats.marked=batch.marked;stats.unproven=batch.unproven;stats.blocked=batch.blocked;stats.hiddenEligible=batch.hiddenEligible;
+    int npcCount=0;
+    while(npcCount<batch.count && batch.entries[npcCount].npc)++npcCount;
+    stats.enabled=batch.adaptive?2:1;stats.eligible=batch.eligible;stats.selected=batch.count;
     stats.dropped=batch.dropped;stats.invalid=batch.invalid;
     ++d2Epoch;
     bool present[MAX_GENTITIES]{};
@@ -5627,7 +5630,17 @@ void CG_P03D2Geometry(){
     for(int i=0;i<batch.count;++i){
         const auto& r=batch.entries[i];
         if(r.number<0 || r.number>=MAX_GENTITIES){++stats.invalid;continue;}
-        if(present[r.number] || r.number==cg.snap->ps.clientNum || cg_entities[r.number].currentValid){++stats.duplicate;continue;}
+        if(r.number==cg.snap->ps.clientNum){++stats.duplicate;continue;}
+        if(r.hidden){
+            // CGame may still be interpolating an earlier visible snapshot.
+            const auto& state=cg_entities[r.number].currentState;
+            if(!DW_P03D2::allowHidden(batch.adaptive && present[r.number],cg_entities[r.number].currentValid,
+               r.npc && state.eType==ET_PLAYER && state.clientNum==r.number && r.client==r.number &&
+               state.aiChar==r.character && !((state.eFlags^r.flags)&EF_TELEPORT_BIT),
+               (state.eFlags&EF_NODRAW)!=0,(state.eFlags&(EF_DEAD|EF_TAGCONNECT)) || (state.powerups&(1<<PW_INVIS)))){
+                ++stats.duplicate;continue;
+            }
+        }else if(present[r.number] || cg_entities[r.number].currentValid){++stats.duplicate;continue;}
         present[r.number]=true;
         if(r.npc && (r.client<0 || r.client>=MAX_CLIENTS)){++stats.invalid;continue;}
         if(!r.npc && (r.model<=0 || r.model>=MAX_MODELS)){++stats.invalid;continue;}
@@ -5639,6 +5652,10 @@ void CG_P03D2Geometry(){
         if(reset && ++h.generation==0)++h.generation;
         h.time=cg.time;h.seen=d2Epoch;h.flags=r.flags;h.client=r.client;h.model=model;h.npc=r.npc;h.character=r.character;
         auto submit=[&](refEntity_t& part,int role){
+            if(batch.adaptive && r.npc && role>DW_P03_ROLE_HEAD &&
+               !DW_P03D2::roomForExtra(stats.submitted,npcCount-i-1,batch.count-npcCount)){
+                ++stats.deferred;return false;
+            }
             if(stats.submitted>=DW_P03D2::parts){++stats.partLimit;return false;}
             part.reType=RT_MODEL;part.p03EntityNumber=r.number;part.p03Generation=h.generation;
             part.p03IdentityTag=DW_P03D2::magic|unsigned(role);
@@ -5690,6 +5707,7 @@ void CG_P03D2Geometry(){
         }
         if(!submit(body,DW_P03_ROLE_LEGS))continue;
         ++stats.npc;
+        if(r.hidden)++stats.hiddenSubmitted;
         if(ci.isSkeletal)upper=body;
         else{
             upper.hModel=ci.torsoModel;upper.customSkin=ci.torsoSkin;

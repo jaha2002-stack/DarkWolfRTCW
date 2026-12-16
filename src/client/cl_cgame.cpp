@@ -48,7 +48,8 @@ extern qboolean SV_GetModelInfo( int clientNum, char *modelName, animModelInfo_t
 extern int SV_DWCollectStationaryLights(DW_StaticLight::Record* out,int capacity,int clientNum);
 extern void SV_DWCollectOffscreenBrushes(DW_P03D::Batch* out,const bool* present,int clientNum,const float* eye);
 extern void R_P03DStageBrushes(const DW_P03D::Batch& batch);
-extern void SV_P03D2Read(DW_P03D2::Batch&,const bool*,int,const float*);
+extern bool SV_P03D21Hidden(int,int,int,int);
+extern void SV_P03D2Read(DW_P03D2::Batch&,const bool*,const bool*,int,const float*);
 extern bool R_P03D2Submit(const refEntity_t*);
 extern void R_P03D2Stats(const DW_P03D2::Stats&);
 static void CL_P03DStageBrushes(const refdef_t* fd)
@@ -875,12 +876,19 @@ public:
            Cvar_VariableIntegerValue("dw_p03Animated")!=3 || Cvar_VariableIntegerValue("dw_p03Identity")!=2 ||
            Cvar_VariableIntegerValue("dw_p03Offscreen")!=2 || Cvar_VariableIntegerValue("dw_p03BrushOwnership")!=1 ||
            cl.snap.numEntities<0 || cl.snap.numEntities>MAX_PARSE_ENTITIES)return false;
-        bool present[MAX_GENTITIES]{};
+        bool present[MAX_GENTITIES]{},hidden[MAX_GENTITIES]{};
+        out->adaptive=Cvar_VariableIntegerValue("dw_p03Actors")==2;
         for(int i=0;i<cl.snap.numEntities;++i){
-            const int n=cl.parseEntities[(cl.snap.parseEntitiesNum+i)&(MAX_PARSE_ENTITIES-1)].number;
-            if(n>=0 && n<MAX_GENTITIES)present[n]=true;
+            const auto& state=cl.parseEntities[(cl.snap.parseEntitiesNum+i)&(MAX_PARSE_ENTITIES-1)];
+            const int n=state.number;
+            if(n<0 || n>=MAX_GENTITIES)continue;
+            present[n]=true;
+            if(!out->adaptive || state.eType!=ET_PLAYER || !(state.eFlags&EF_NODRAW))continue;
+            hidden[n]=DW_P03D2::allowHidden(SV_P03D21Hidden(cl.snap.messageNum,cl.snap.serverTime,cl.snap.ps.clientNum,n),
+                true,state.clientNum==n,true,(state.eFlags&(EF_DEAD|EF_TAGCONNECT)) || (state.powerups&(1<<PW_INVIS)));
+            if(hidden[n])++out->marked;else ++out->unproven;
         }
-        SV_P03D2Read(*out,present,cl.snap.ps.clientNum,fd->vieworg);
+        SV_P03D2Read(*out,present,hidden,cl.snap.ps.clientNum,fd->vieworg);
         return true;
     }
     bool P03D2Submit(const refEntity_t* part) override {return R_P03D2Submit(part);}

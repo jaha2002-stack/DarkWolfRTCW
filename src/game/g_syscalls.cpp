@@ -103,7 +103,17 @@ public:
 		::G_RetrieveMoveSpeedsFromClient(entnum, text);
 	}
 
-	virtual int GetModelInfo(int clientNum, char* modelName, animModelInfo_t** modelInfo) override {
+	bool P03D21Active(int number) override {
+        if(number<0 || number>=MAX_CLIENTS || number>=level.maxclients)return false;
+        const auto& ent=g_entities[number];
+        if(!ent.inuse || !ent.client || ent.aiInactive || !ent.r.linked || ent.health<=0 ||
+           (ent.flags&FL_NODRAW) || !(ent.r.svFlags&SVF_CASTAI) || (ent.r.svFlags&SVF_NOCLIENT))return false;
+        const auto& ps=ent.client->ps;
+        return ps.clientNum==number && ps.stats[STAT_HEALTH]>0 && !(ps.eFlags&(EF_DEAD|EF_NODRAW|EF_TAGCONNECT)) &&
+               !ps.powerups[PW_INVIS] && ps.pm_type!=PM_INTERMISSION && ps.pm_type!=PM_SPECTATOR && !(ps.pm_flags&PMF_LIMBO);
+    }
+
+    virtual int GetModelInfo(int clientNum, char* modelName, animModelInfo_t** modelInfo) override {
 		return ::G_GetModelInfo(clientNum, modelName, modelInfo);
 	}
 };

@@ -1228,7 +1228,10 @@ static void RB_UpdateDrawSurfDXR(const drawSurf_t& draw, const orientationr_t& e
 	const bool captured=RB_UpdateDXRMesh(mesh, backEnd.currentEntity->e.frame, draw.dxrSurfaceId,
 		startVertex, tess.numVertexes, startIndex, tess.numIndexes, animated,animated && s_p03bCandidate);
     if(animated && s_p03bCandidate && !captured){++s_p03bFailures;return;}
-	RB_UpdateDXRInstance(mesh, draw.dxrSurfaceId, 0, entityMatrix.modelMatrix);
+	const unsigned tag=backEnd.currentEntity->e.p03IdentityTag;
+    const bool actor=animated && backEnd.refdef.p03d2Stats.enabled==2 && DW_P03D2::tagged(tag) &&
+        (tag&255u)>=DW_P03_ROLE_LEGS;
+    RB_UpdateDXRInstance(mesh, draw.dxrSurfaceId, actor?GL_RAYTRACING_INSTANCE_HIDDEN_NPC:0, entityMatrix.modelMatrix);
     if(animated && s_p03bOpen){
         auto* surface=mesh->Surface(draw.dxrSurfaceId);
         if(surface && glRaytracingP03TouchAnimated(surface->dxrInstanceHandle)){
@@ -1259,7 +1262,8 @@ static DW_P03B3::Exclusion RB_P03B3Classify(const shader_t* sh)
     }
     return hasStage?E::blendOrNoDepth:E::noStage;
 }
-static unsigned s_d2Captured,s_d2Failed,s_d2Excluded,s_d2Bodies,s_d2Objects;
+static unsigned s_d2Captured,s_d2Failed,s_d2Excluded,s_d2Bodies,s_d2Objects,s_d21Owners;
+static bool s_d21Captured[MAX_CLIENTS]{};
 static void RB_P03B2CollectLate(const drawSurf_t* draws,int count,bool offscreen=false)
 {
     if(!s_p03bOpen || !s_p03b2Coverage) return;
@@ -1312,6 +1316,10 @@ static void RB_P03B2CollectLate(const drawSurf_t* draws,int count,bool offscreen
                 unsigned role=ent->e.p03IdentityTag&255u;
                 if(role==DW_P03_ROLE_LEGS || role==DW_P03_ROLE_TORSO)++s_d2Bodies;
                 if(role==DW_P03_ROLE_GENERAL)++s_d2Objects;
+                const int owner=ent->e.p03EntityNumber;
+                if(role==DW_P03_ROLE_LEGS && owner>=0 && owner<MAX_CLIENTS && !s_d21Captured[owner]){
+                    s_d21Captured[owner]=true;++s_d21Owners;
+                }
             }else ++s_d2Failed;
         }
         tess.numVertexes=tess.numIndexes=0;
@@ -1936,7 +1944,8 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
         QD3D12_P01Sample("p03c_mode",s_p03cMode?1.0:0.0);
         if(s_p03cMode){++s_p03cEpoch;s_p03cStats=P03CStats{};}
         if(s_p03bCandidate){glRaytracingP03BeginAnimated();s_p03bOpen=true;}
-        s_d2Captured=s_d2Failed=s_d2Excluded=s_d2Bodies=s_d2Objects=0;
+        s_d2Captured=s_d2Failed=s_d2Excluded=s_d2Bodies=s_d2Objects=s_d21Owners=0;
+        memset(s_d21Captured,0,sizeof(s_d21Captured));
         if(s_p03b2Coverage) RB_P03B2CollectLate(drawSurfs,numDrawSurfs);
         if(s_p03b3Coverage){
             QD3D12_P01Sample("p03b3_offscreen_queued",double(backEnd.viewParms.p03b3Count));
@@ -1945,6 +1954,13 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
                 RB_P03B2CollectLate(backEnd.viewParms.p03b3Offscreen,backEnd.viewParms.p03b3Count,true);
             const auto& stats=backEnd.refdef.p03d2Stats;
             QD3D12_P01Sample("p03d2_enabled",double(stats.enabled));
+            QD3D12_P01Sample("p03d21_body_owners",double(s_d21Owners));
+            QD3D12_P01Sample("p03d21_marked",double(stats.marked));
+            QD3D12_P01Sample("p03d21_unproven",double(stats.unproven));
+            QD3D12_P01Sample("p03d21_blocked",double(stats.blocked));
+            QD3D12_P01Sample("p03d21_hiddeneligible",double(stats.hiddenEligible));
+            QD3D12_P01Sample("p03d21_hiddensubmitted",double(stats.hiddenSubmitted));
+            QD3D12_P01Sample("p03d21_deferred",double(stats.deferred));
             QD3D12_P01Sample("p03d2_eligible",double(stats.eligible));
             QD3D12_P01Sample("p03d2_selected",double(stats.selected));
             QD3D12_P01Sample("p03d2_dropped",double(stats.dropped));

@@ -31,7 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 // g_public.h -- game module information visible to server
 
-#define GAME_API_VERSION    8
+#define GAME_API_VERSION    9
 
 // entity->svFlags
 // the server does not know how to interpret most of the values
@@ -367,6 +367,7 @@ public:
     virtual int AICastCheckAttackAtPos(int entnum, int enemy, float* pos, qboolean ducking, qboolean allowHitWorld) = 0;
     virtual void RetrieveMoveSpeedsFromClient(int entnum, char* text) = 0;
     virtual int GetModelInfo(int clientNum, char* modelName, animModelInfo_t** modelInfo) = 0;
+    virtual bool P03D21Active(int number) = 0;
 };
 
 extern idGameVM* gvm;

@@ -1909,7 +1909,7 @@ int glRaytracingUpdateInstance(glRaytracingInstanceHandle_t instanceHandle, cons
 		return 0;
 
 	const uint32_t oldMeshHandle = inst->descCpu.meshHandle;
-	const bool maskChanged = inst->descCpu.mask != desc->mask;
+	const bool maskChanged = inst->descCpu.mask != desc->mask || inst->descCpu.instanceID != desc->instanceID;
 	if (desc->instanceID == GL_RAYTRACING_INSTANCE_PERSONAL_SHADOW)
 	{
 		inst->personalShadowFrame = g_glRaytracingScene.personalShadowFrame;
@@ -1955,7 +1955,7 @@ void glRaytracingP03BeginAnimated()
 bool glRaytracingP03TouchAnimated(glRaytracingInstanceHandle_t handle)
 {
     auto* inst=glRaytracingFindInstance(handle);
-    if(!inst || inst->descCpu.instanceID!=0) return false;
+    if(!inst || (inst->descCpu.instanceID!=0 && inst->descCpu.instanceID!=GL_RAYTRACING_INSTANCE_HIDDEN_NPC)) return false;
     const auto* mesh=glRaytracingFindMeshConst(inst->descCpu.meshHandle);
     if(!mesh || !mesh->descCpu.allowUpdate) return false;
     if(!inst->p03bTracked){inst->p03bTracked=true;g_p03bTracked.push_back(handle);}
@@ -2400,7 +2400,7 @@ void ShadowClosestHit(inout ShadowPayload payload, in BuiltInTriangleIntersectio
     {
         // Match the Lab InstanceID tags in opengl.h. Untagged geometry is blue.
         uint instanceTag = InstanceID();
-        if (instanceTag == 2u || instanceTag == 4u || instanceTag == 16u)
+        if (instanceTag == 2u || instanceTag == 4u || instanceTag == 16u || instanceTag == 32u)
             payload.hit = instanceTag;
     }
 }
@@ -3325,7 +3325,7 @@ R"DXRHLSL(            finalColor = (ao * skyVisibility).xxx;
         else if (gDebugEffect == 5)
             finalColor = gi;
         else if (gDebugEffect == 6)
-            finalColor = (pointLightBlockers & 16u) != 0u ? float3(1.0,0.5,0.0) : float3((pointLightBlockers & 2u) != 0u,
+            finalColor = (pointLightBlockers & 32u) != 0u ? float3(1.0,0.1,0.65) : (pointLightBlockers & 16u) != 0u ? float3(1.0,0.5,0.0) : float3((pointLightBlockers & 2u) != 0u,
                                 (pointLightBlockers & 4u) != 0u,
                                 (pointLightBlockers & 1u) != 0u);
     }

@@ -28,6 +28,19 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "server.h"
+#include "../game/dw_p03d2.h"
+
+// Loopback-only provenance. No protocol changes and no edits to gameplay state.
+struct P03Visibility {
+    DW_P03D2::Stamp stamp;
+    bool hidden[MAX_CLIENTS];
+};
+static P03Visibility p03Visibility[PACKET_BACKUP]{};
+static P03Visibility* p03Recording=nullptr;
+bool SV_P03D21Hidden(int message,int time,int local,int n){
+    const auto& frame=p03Visibility[message&PACKET_MASK];
+    return n>=0 && n<MAX_CLIENTS && frame.stamp.matches(sv.serverId,time,message,local) && frame.hidden[n];
+}
 
 
 /*
@@ -502,7 +515,12 @@ notVisible:
 		// Ridah, if this entity has changed events, then send it regardless of whether we can see it or not
 		// DHM - Nerve :: not in multiplayer please
 		if ( sv_gametype->integer == GT_SINGLE_PLAYER && localClient ) {
-			if ( ent->r.eventTime == svs.time ) {
+			const int slot=ent->s.number;
+            if(p03Recording && slot>=0 && slot<MAX_CLIENTS && ent->s.clientNum==slot &&
+               ent->s.eType==ET_PLAYER && (ent->r.svFlags&SVF_CASTAI) &&
+               !(ent->s.eFlags&(EF_NODRAW|EF_DEAD|EF_TAGCONNECT)) && !(ent->s.powerups&(1<<PW_INVIS)))
+                p03Recording->hidden[slot]=true;
+            if ( ent->r.eventTime == svs.time ) {
 				ent->s.eFlags |= EF_NODRAW;     // don't draw, just process event
 				SV_AddEntToSnapshot( svEnt, ent, eNums );
 			} else if ( ent->s.eType == ET_PLAYER ) {
@@ -609,7 +627,15 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 
 	// add all the entities directly visible to the eye, which
 	// may include portal entities that merge other viewpoints
+    if(client->netchan.remoteAddress.type==NA_LOOPBACK && sv_gametype->integer==GT_SINGLE_PLAYER &&
+       Cvar_VariableIntegerValue("dw_p03Actors")==2){
+        const int message=client->netchan.outgoingSequence;
+        p03Recording=&p03Visibility[message&PACKET_MASK];
+        *p03Recording=P03Visibility{};
+        p03Recording->stamp={sv.serverId,svs.time,message,clientNum};
+    }
 	SV_AddEntitiesVisibleFromPoint( org, frame, &entityNumbers, qfalse, client->netchan.remoteAddress.type == NA_LOOPBACK );
+    p03Recording=nullptr;
 //	SV_AddEntitiesVisibleFromPoint( org, frame, &entityNumbers, qfalse, oldframe, client->netchan.remoteAddress.type == NA_LOOPBACK );
 
 	// if there were portals visible, there may be out of order entities
