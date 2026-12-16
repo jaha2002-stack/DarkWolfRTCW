@@ -3626,6 +3626,8 @@ void CG_DrawActive( stereoFrame_t stereoView ) {
 		cg.refdef.rdflags &= ~RDF_DRAWSKYBOX;
 	}
 
+    extern void CG_P03D2Geometry();
+    CG_P03D2Geometry();
 	sys->R_RenderScene( &cg.refdef );
 
 	sys->RenderRaytracing();

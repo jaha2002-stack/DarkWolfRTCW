@@ -1114,10 +1114,12 @@ void R_P03CReset()
 static P03CEntry* RB_P03CSelect(const float* matrix)
 {
     const auto& ent=backEnd.currentEntity->e;
-    if(!DW_P03C::valid(ent.p03IdentityTag,ent.p03Generation,ent.p03EntityNumber,MAX_GENTITIES) || (!s_p03c2Mode && (ent.p03IdentityTag&255u)>5u)){
+    const bool supplemental=DW_P03D2::tagged(ent.p03IdentityTag);
+    const unsigned canonical=supplemental?(DW_P03C::magic|(ent.p03IdentityTag&255u)):ent.p03IdentityTag;
+    if(!DW_P03C::valid(canonical,ent.p03Generation,ent.p03EntityNumber,MAX_GENTITIES) || (!s_p03c2Mode && (ent.p03IdentityTag&255u)>5u)){
         ++s_p03cStats.untagged;return nullptr;
     }
-    const DW_P03C::Key key{ent.p03EntityNumber,int(ent.p03IdentityTag&255u),
+    const DW_P03C::Key key{ent.p03EntityNumber,int(ent.p03IdentityTag&255u)+(supplemental?256:0),
         ent.hModel,ent.customSkin,ent.customShader,ent.skinNum,ent.p03Generation};
     const int slot=int(backEnd.currentEntity-backEnd.refdef.entities);
     auto it=s_p03cEntries.find(key);
@@ -1257,6 +1259,7 @@ static DW_P03B3::Exclusion RB_P03B3Classify(const shader_t* sh)
     }
     return hasStage?E::blendOrNoDepth:E::noStage;
 }
+static unsigned s_d2Captured,s_d2Failed,s_d2Excluded,s_d2Bodies,s_d2Objects;
 static void RB_P03B2CollectLate(const drawSurf_t* draws,int count,bool offscreen=false)
 {
     if(!s_p03bOpen || !s_p03b2Coverage) return;
@@ -1283,7 +1286,9 @@ static void RB_P03B2CollectLate(const drawSurf_t* draws,int count,bool offscreen
         E why=RB_P03B3Classify(shader);
         if(entityNum<0 || entityNum>=backEnd.refdef.num_entities) why=E::invalidEntity;
         else if(shader==tr.shadowShader || shader->sort==SS_STENCIL_SHADOW) why=E::legacyShadow;
-        if(why!=E::eligible){++excluded;++reason[int(why)];continue;}
+        const bool d2=offscreen && entityNum>=0 && entityNum<backEnd.refdef.num_entities &&
+            DW_P03D2::tagged(backEnd.refdef.entities[entityNum].e.p03IdentityTag);
+        if(why!=E::eligible){if(d2)++s_d2Excluded;++excluded;++reason[int(why)];continue;}
         auto* ent=&backEnd.refdef.entities[entityNum];
         if(ent->e.reType!=RT_MODEL || (ent->e.renderfx&(RF_FIRST_PERSON|RF_DEPTHHACK|RF_THIRD_PERSON))){
             ++excluded;++reason[int(E::invalidEntity)];continue;
@@ -1301,6 +1306,14 @@ static void RB_P03B2CollectLate(const drawSurf_t* draws,int count,bool offscreen
         RB_UpdateDrawSurfDXR(draw,transform,0,0,batch);
         const unsigned after=s_p03bFormats[0]+s_p03bFormats[1]+s_p03bFormats[2]+s_p03bFormats[3];
         if(after>before){++captured;++formats[type==SF_MD3?0:type==SF_MDC?1:type==SF_MDS?2:3];}else ++failed;
+        if(d2){
+            if(after>before){
+                ++s_d2Captured;
+                unsigned role=ent->e.p03IdentityTag&255u;
+                if(role==DW_P03_ROLE_LEGS || role==DW_P03_ROLE_TORSO)++s_d2Bodies;
+                if(role==DW_P03_ROLE_GENERAL)++s_d2Objects;
+            }else ++s_d2Failed;
+        }
         tess.numVertexes=tess.numIndexes=0;
     }
     backEnd.currentEntity=previous;
@@ -1923,12 +1936,31 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
         QD3D12_P01Sample("p03c_mode",s_p03cMode?1.0:0.0);
         if(s_p03cMode){++s_p03cEpoch;s_p03cStats=P03CStats{};}
         if(s_p03bCandidate){glRaytracingP03BeginAnimated();s_p03bOpen=true;}
+        s_d2Captured=s_d2Failed=s_d2Excluded=s_d2Bodies=s_d2Objects=0;
         if(s_p03b2Coverage) RB_P03B2CollectLate(drawSurfs,numDrawSurfs);
         if(s_p03b3Coverage){
             QD3D12_P01Sample("p03b3_offscreen_queued",double(backEnd.viewParms.p03b3Count));
             QD3D12_P01Sample("p03b3_offscreen_dropped",double(backEnd.viewParms.p03b3Dropped));
             if(backEnd.viewParms.p03b3Count>0 && backEnd.viewParms.p03b3Offscreen)
                 RB_P03B2CollectLate(backEnd.viewParms.p03b3Offscreen,backEnd.viewParms.p03b3Count,true);
+            const auto& stats=backEnd.refdef.p03d2Stats;
+            QD3D12_P01Sample("p03d2_enabled",double(stats.enabled));
+            QD3D12_P01Sample("p03d2_eligible",double(stats.eligible));
+            QD3D12_P01Sample("p03d2_selected",double(stats.selected));
+            QD3D12_P01Sample("p03d2_dropped",double(stats.dropped));
+            QD3D12_P01Sample("p03d2_invalid",double(stats.invalid));
+            QD3D12_P01Sample("p03d2_duplicate",double(stats.duplicate));
+            QD3D12_P01Sample("p03d2_unresolved",double(stats.unresolved));
+            QD3D12_P01Sample("p03d2_npc",double(stats.npc));
+            QD3D12_P01Sample("p03d2_objectssent",double(stats.objectsSent));
+            QD3D12_P01Sample("p03d2_submitted",double(stats.submitted));
+            QD3D12_P01Sample("p03d2_rejected",double(stats.rejected));
+            QD3D12_P01Sample("p03d2_partlimit",double(stats.partLimit));
+            QD3D12_P01Sample("p03d2_captured_surfaces",double(s_d2Captured));
+            QD3D12_P01Sample("p03d2_failed_surfaces",double(s_d2Failed));
+            QD3D12_P01Sample("p03d2_excluded_surfaces",double(s_d2Excluded));
+            QD3D12_P01Sample("p03d2_bodies_surfaces",double(s_d2Bodies));
+            QD3D12_P01Sample("p03d2_objects_surfaces",double(s_d2Objects));
         }
     }
     if(R_P03BrushOwnershipActive() && r_dxr && r_dxr->integer && !glConfig.smpActive && !backEnd.viewParms.isPortal && !(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)))

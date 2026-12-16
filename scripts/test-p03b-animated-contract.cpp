@@ -1,3 +1,4 @@
+#include "../src/game/dw_p03d2.h"
 #include "../src/renderer/dw_p03b_animated_contract.h"
 #include "../src/renderer/dw_p03b2_coverage_contract.h"
 #include "../src/renderer/dw_p03b3_offscreen_contract.h"
@@ -54,5 +55,22 @@ int main(){
  assert(batch.count==64&&batch.eligible==81&&batch.dropped==17&&batch.records[0].number==0&&batch.records[63].number==63);
  DW_P03D::Record tie{};tie.number=-1;tie.distanceSq=0;DW_P03D::add(batch,tie);
  assert(batch.records[0].number==-1&&batch.records[1].number==0&&batch.dropped==18);
- std::puts("P03D11 exact RT budget, lifecycle, bounded server selection and prior contracts PASS");
+ DW_P03D2::Batch candidates{};
+ for(int i=99;i>=0;--i){
+    DW_P03D2::Source r{};r.number=i;r.npc=(i%2)==0;r.distanceSq=float(i/4);
+    DW_P03D2::insert(candidates,r);
+ }
+ assert(candidates.count==40 && candidates.eligible==100 && candidates.dropped==60);
+ for(int i=0;i<16;++i)assert(candidates.entries[i].npc && candidates.entries[i].number==2*i);
+ for(int i=0;i<24;++i)assert(!candidates.entries[16+i].npc && candidates.entries[16+i].number==2*i+1);
+ assert(DW_P03D2::frameOK(2,0,3)&&!DW_P03D2::frameOK(3,0,3)&&!DW_P03D2::frameOK(0,-1,3));
+ assert(DW_P03D2::continuous(8,9,100,120,0,0,4)&&!DW_P03D2::continuous(8,10,100,120,0,0,4));
+ assert(!DW_P03D2::continuous(8,9,100,120,0,4,4)&&!DW_P03D2::continuous(8,9,120,100,0,0,4));
+ assert(DW_P03D2::tagged(DW_P03D2::magic|3u)&&!DW_P03D2::tagged(DW_P03C::magic|3u));
+ auto pose=DW_P03D2::sample(10,5,2,100,450,false);
+ assert(pose.old==14 && pose.frame==13 && pose.back==0.5f);
+ assert(DW_P03D2::sample(10,5,0,100,900,false).frame==14);
+ assert(DW_P03D2::sample(10,5,2,100,0,true).frame==14);
+ assert(DW_P03D2::sample(10,5,2,0,100,false).frame<0);
+ std::puts("P03D2 actor selection, poses, reentry and P03D11 exact RT budget, lifecycle, bounded server selection and prior contracts PASS");
 }

@@ -48,6 +48,9 @@ extern qboolean SV_GetModelInfo( int clientNum, char *modelName, animModelInfo_t
 extern int SV_DWCollectStationaryLights(DW_StaticLight::Record* out,int capacity,int clientNum);
 extern void SV_DWCollectOffscreenBrushes(DW_P03D::Batch* out,const bool* present,int clientNum,const float* eye);
 extern void R_P03DStageBrushes(const DW_P03D::Batch& batch);
+extern void SV_P03D2Read(DW_P03D2::Batch&,const bool*,int,const float*);
+extern bool R_P03D2Submit(const refEntity_t*);
+extern void R_P03D2Stats(const DW_P03D2::Stats&);
 static void CL_P03DStageBrushes(const refdef_t* fd)
 {
     DW_P03D::Batch batch{};
@@ -862,7 +865,28 @@ public:
 		re.SetFog(fogvar, var1, var2, r, g, b, density);
 	}
 
-	virtual void R_RenderScene(const refdef_t* fd) override
+	bool P03D2Read(const refdef_t* fd,DW_P03D2::Batch* out) override {
+        if(!out || !fd || !Cvar_VariableIntegerValue("dw_p03Actors") ||
+           (fd->rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)) ||
+           !com_sv_running || !com_sv_running->integer || cls.state!=CA_ACTIVE ||
+           clc.demoplaying || clc.serverAddress.type!=NA_LOOPBACK || !cl.snap.valid ||
+           (cl.snap.ps.eFlags&EF_VIEWING_CAMERA) || Cvar_VariableIntegerValue("g_gametype")!=GT_SINGLE_PLAYER ||
+           !Cvar_VariableIntegerValue("r_dxr") || Cvar_VariableIntegerValue("r_smp") ||
+           Cvar_VariableIntegerValue("dw_p03Animated")!=3 || Cvar_VariableIntegerValue("dw_p03Identity")!=2 ||
+           Cvar_VariableIntegerValue("dw_p03Offscreen")!=2 || Cvar_VariableIntegerValue("dw_p03BrushOwnership")!=1 ||
+           cl.snap.numEntities<0 || cl.snap.numEntities>MAX_PARSE_ENTITIES)return false;
+        bool present[MAX_GENTITIES]{};
+        for(int i=0;i<cl.snap.numEntities;++i){
+            const int n=cl.parseEntities[(cl.snap.parseEntitiesNum+i)&(MAX_PARSE_ENTITIES-1)].number;
+            if(n>=0 && n<MAX_GENTITIES)present[n]=true;
+        }
+        SV_P03D2Read(*out,present,cl.snap.ps.clientNum,fd->vieworg);
+        return true;
+    }
+    bool P03D2Submit(const refEntity_t* part) override {return R_P03D2Submit(part);}
+    void P03D2Stats(const DW_P03D2::Stats& stats) override {R_P03D2Stats(stats);}
+
+    virtual void R_RenderScene(const refdef_t* fd) override
 	{
 		if(dwLightProbeReady && fd && !(fd->rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL))){
 			// Authoritative stationary reference; moving/transient sources use

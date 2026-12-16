@@ -1765,6 +1765,8 @@ void R_AddEntitySurfaces( void ) {
 		  tr.currentEntityNum < tr.refdef.num_entities;
 		  tr.currentEntityNum++ ) {
 		ent = tr.currentEntity = &tr.refdef.entities[tr.currentEntityNum];
+        // Supplemental entries may only reach the late RT queue, even inside the frustum.
+        if(DW_P03D2::tagged(ent->e.p03IdentityTag) && !R_P03B3WantOffscreen(ent))continue;
 
 		ent->needDlights = qfalse;
 

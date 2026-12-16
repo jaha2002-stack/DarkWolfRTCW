@@ -5572,3 +5572,164 @@ qboolean CG_GetWeaponTag( int clientNum, char *tagname, orientation_t *or ) {
 
 	return qtrue;
 }
+
+
+// Independent geometry-only poses. No CG_Player, events, sounds, lights, random
+// numbers, registrations, traces, or writes to cg_entities / animation scripts.
+extern qboolean CG_DrawRealWeapons(centity_t* cent);
+namespace {
+struct D2Clock {int sequence,start;};
+struct D2History {
+    unsigned seen,generation;
+    int time,flags,model,client,character;
+    bool npc;
+    D2Clock legs,torso;
+};
+D2History d2History[MAX_GENTITIES]{};
+unsigned d2Epoch;
+bool D2Attach(refEntity_t& child,refEntity_t& parent,const char* name){
+    orientation_t tag{};
+    if(sys->R_LerpTag(&tag,&parent,name,0)<0)return false;
+    VectorCopy(parent.origin,child.origin);
+    for(int i=0;i<3;++i){VectorMA(child.origin,tag.origin[i],parent.axis[i],child.origin);}
+    vec3_t temp[3];
+    MatrixMultiply(child.axis,tag.axis,temp);
+    MatrixMultiply(temp,parent.axis,child.axis);
+    child.nonNormalizedAxes=parent.nonNormalizedAxes;
+    return true;
+}
+bool D2Pose(clientInfo_t& ci,int seq,int flags,D2Clock& clock,bool reset,refEntity_t& ent){
+    const int id=seq&~ANIM_TOGGLEBIT;
+    if(!ci.modelInfo || id<0 || id>=ci.modelInfo->numAnimations)return false;
+    const auto& a=ci.modelInfo->animations[id];
+    if(reset || seq!=clock.sequence || cg.time<clock.start){clock.sequence=seq;clock.start=cg.time;}
+    const auto pose=DW_P03D2::sample(a.firstFrame,a.numFrames,a.loopFrames,int(a.frameLerp),
+        unsigned(cg.time)-unsigned(clock.start),(flags&(EF_FORCE_END_FRAME|EF_DEATH_FRAME))!=0);
+    if(pose.frame<0)return false;
+    ent.frame=pose.frame;ent.oldframe=pose.old;ent.backlerp=pose.back;
+    return true;
+}
+}
+void CG_P03D2Geometry(){
+    if(!cg.snap || cg.cameraMode || cg.demoPlayback || cg.snap->numEntities<0 ||
+       cg.snap->numEntities>MAX_ENTITIES_IN_SNAPSHOT)return;
+    DW_P03D2::Batch batch{};
+    if(!sys->P03D2Read(&cg.refdef,&batch))return;
+    DW_P03D2::Stats stats{};
+    stats.enabled=1;stats.eligible=batch.eligible;stats.selected=batch.count;
+    stats.dropped=batch.dropped;stats.invalid=batch.invalid;
+    ++d2Epoch;
+    bool present[MAX_GENTITIES]{};
+    for(int i=0;i<cg.snap->numEntities;++i){
+        const int n=cg.snap->entities[i].number;
+        if(n>=0 && n<MAX_GENTITIES)present[n]=true;
+    }
+    for(int i=0;i<batch.count;++i){
+        const auto& r=batch.entries[i];
+        if(r.number<0 || r.number>=MAX_GENTITIES){++stats.invalid;continue;}
+        if(present[r.number] || r.number==cg.snap->ps.clientNum || cg_entities[r.number].currentValid){++stats.duplicate;continue;}
+        present[r.number]=true;
+        if(r.npc && (r.client<0 || r.client>=MAX_CLIENTS)){++stats.invalid;continue;}
+        if(!r.npc && (r.model<=0 || r.model>=MAX_MODELS)){++stats.invalid;continue;}
+        auto& h=d2History[r.number];
+        const int model=r.npc?cgs.clientinfo[r.client].legsModel:cgs.gameModels[r.model];
+        if(!model){++stats.unresolved;continue;}
+        const bool reset=h.model!=model || h.npc!=r.npc || h.client!=r.client || h.character!=r.character ||
+            !DW_P03D2::continuous(h.seen,d2Epoch,h.time,cg.time,h.flags,r.flags,EF_TELEPORT_BIT);
+        if(reset && ++h.generation==0)++h.generation;
+        h.time=cg.time;h.seen=d2Epoch;h.flags=r.flags;h.client=r.client;h.model=model;h.npc=r.npc;h.character=r.character;
+        auto submit=[&](refEntity_t& part,int role){
+            if(stats.submitted>=DW_P03D2::parts){++stats.partLimit;return false;}
+            part.reType=RT_MODEL;part.p03EntityNumber=r.number;part.p03Generation=h.generation;
+            part.p03IdentityTag=DW_P03D2::magic|unsigned(role);
+            VectorCopy(part.origin,part.oldorigin);
+            if(!sys->P03D2Submit(&part)){++stats.rejected;return false;}
+            ++stats.submitted;return true;
+        };
+        refEntity_t body{};
+        body.hModel=model;
+        VectorCopy(r.origin,body.origin);
+        AxisClear(body.torsoAxis);
+        if(!r.npc){
+            if(r.frame<0 || (r.scaled && !cg_drawGamemodels.integer)){++stats.unresolved;continue;}
+            AnglesToAxis(r.angles,body.axis);
+            if(r.scaled){
+                if(!r.scale[0] || !r.scale[1] || !r.scale[2]){++stats.unresolved;continue;}
+                for(int j=0;j<3;++j){VectorScale(body.axis[j],r.scale[j],body.axis[j]);}
+                body.nonNormalizedAxes=qtrue;
+            }
+            body.frame=body.oldframe=r.frame;
+            if(r.interpolate && r.frame>0){
+                body.oldframe=r.frame-1;
+                body.backlerp=cg.frameInterpolation<0?1.f:(cg.frameInterpolation>1?0.f:1.f-cg.frameInterpolation);
+            }
+            if(submit(body,DW_P03_ROLE_GENERAL))++stats.objectsSent;
+            continue;
+        }
+        auto& ci=cgs.clientinfo[r.client];
+        refEntity_t upper{},head{};
+        if(!ci.infoValid || !ci.modelInfo || !D2Pose(ci,r.legs,r.flags,h.legs,reset,body) ||
+           !D2Pose(ci,r.torso,r.flags,h.torso,reset,upper)){++stats.unresolved;continue;}
+        body.customSkin=ci.legsSkin;
+        vec3_t base={0,r.angles[YAW],0},chest={0,0,0},face={0,0,0};
+        if(r.flags&EF_FORCED_ANGLES){VectorCopy(r.angles,base);}
+        else {
+            const float yaw=(r.flags&(EF_DEAD|EF_NOSWINGANGLES))?0.f:r.scale[YAW];
+            const float turn=(r.flags&(EF_FIRING|EF_RECENTLY_FIRING))?0.f:.35f*yaw;
+            base[YAW]+=yaw;chest[YAW]=turn-yaw;face[YAW]=-turn;
+            chest[PITCH]=.75f*AngleNormalize180(r.angles[PITCH]);face[PITCH]=chest[PITCH]/3.f;
+        }
+        AnglesToAxis(base,body.axis);AnglesToAxis(chest,upper.axis);AnglesToAxis(face,head.axis);
+        if(ci.playermodelScale[0]){
+            for(int j=0;j<3;++j){VectorScale(body.axis[j],ci.playermodelScale[j],body.axis[j]);}
+            body.origin[2]-=24.f*(1.f-ci.playermodelScale[2]);body.nonNormalizedAxes=qtrue;
+        }
+        if(ci.isSkeletal){
+            body.torsoFrame=upper.frame;body.oldTorsoFrame=upper.oldframe;body.torsoBacklerp=upper.backlerp;
+            AxisCopy(upper.axis,body.torsoAxis);
+        }
+        if(!submit(body,DW_P03_ROLE_LEGS))continue;
+        ++stats.npc;
+        if(ci.isSkeletal)upper=body;
+        else{
+            upper.hModel=ci.torsoModel;upper.customSkin=ci.torsoSkin;
+            if(!upper.hModel || !D2Attach(upper,body,"tag_torso") || !submit(upper,DW_P03_ROLE_TORSO)){++stats.unresolved;continue;}
+        }
+        head.hModel=ci.headModel;head.customSkin=ci.headSkin;
+        const bool headOK=head.hModel && D2Attach(head,upper,"tag_head") && submit(head,DW_P03_ROLE_HEAD);
+        for(int j=ACC_BELT_LEFT;j<ACC_MAX;++j){
+            if(!ci.accModels[j] || (j<8 && (cg.snap->ps.accHideBits&(1<<j))))continue;
+            refEntity_t acc{};AxisClear(acc.axis);acc.hModel=ci.accModels[j];acc.customSkin=ci.accSkins[j];
+            refEntity_t* parent=&upper;
+            const char* tag=nullptr;
+            switch(j){
+                case ACC_BELT_LEFT:parent=&body;tag="tag_bright";break;
+                case ACC_BELT_RIGHT:parent=&body;tag="tag_bleft";break;
+                case ACC_BELT:tag="tag_ubelt";break;
+                case ACC_BACK:tag="tag_back";break;
+                case ACC_HAT:case ACC_MOUTH2:case ACC_MOUTH3:
+                    if(!headOK || (j==ACC_HAT && (r.flags&EF_HEADSHOT)))continue;
+                    parent=&head;tag="tag_mouth";break;
+                case ACC_WEAPON:tag="tag_weapon";break;
+                case ACC_WEAPON2:tag="tag_weapon2";break;
+                default:continue;
+            }
+            if(D2Attach(acc,*parent,tag))submit(acc,DW_P03_ROLE_ACCESSORY_BASE+j);
+        }
+        if(r.weapon>0 && r.weapon<MAX_WEAPONS && r.weapon!=WP_GAUNTLET && !(r.flags&EF_DEAD)){
+            const auto& info=cg_weapons[r.weapon];
+            centity_t actor{};actor.currentState.aiChar=r.character;
+            if(info.registered && CG_DrawRealWeapons(&actor)){
+                refEntity_t item{};AxisClear(item.axis);
+                item.hModel=ci.isSkeletal && info.weaponModel[W_SKTP_MODEL]?info.weaponModel[W_SKTP_MODEL]:info.weaponModel[W_TP_MODEL];
+                if(item.hModel && D2Attach(item,upper,"tag_weapon")){
+                    if(ci.playermodelScale[0] && ci.playermodelScale[1] && ci.playermodelScale[2]){
+                        for(int j=0;j<3;++j){VectorScale(item.axis[j],1.f/ci.playermodelScale[j],item.axis[j]);}
+                    }
+                    submit(item,DW_P03_ROLE_WEAPON);
+                }
+            }
+        }
+    }
+    sys->P03D2Stats(stats);
+}

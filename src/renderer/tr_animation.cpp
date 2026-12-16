@@ -338,7 +338,8 @@ void R_AddAnimSurfaces( trRefEntity_t *ent ) {
 	// is outside the view frustum.
 	//
 	cull = R_CullModel( header, ent );
-	const bool p03b3Offscreen=cull==CULL_OUT && !dxrShadowOnly && R_P03B3WantOffscreen(ent);
+	const bool p03b3Offscreen=DW_P03D2::tagged(ent->e.p03IdentityTag) ||
+        (cull==CULL_OUT && !dxrShadowOnly && R_P03B3WantOffscreen(ent));
 	if (cull == CULL_OUT && !dxrShadowOnly && !p03b3Offscreen) {
 		return;
 	}

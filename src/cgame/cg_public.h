@@ -77,7 +77,8 @@ functions imported from the main executable
 
 #include "../game/bg_public.h"
 
-#define CGAME_IMPORT_API_VERSION    3
+#include "../game/dw_p03d2.h"
+#define CGAME_IMPORT_API_VERSION    4
 class idCGSystemCalls
 {
 public:
@@ -277,6 +278,9 @@ public:
 	virtual void UI_ClosePopup(const char* arg0) = 0;
 
 	virtual qboolean GetModelInfo(int clientNum, char* modelName, animModelInfo_t** modelInfo) = 0;
+    virtual bool P03D2Read(const refdef_t* fd,DW_P03D2::Batch* out)=0;
+    virtual bool P03D2Submit(const refEntity_t* part)=0;
+    virtual void P03D2Stats(const DW_P03D2::Stats& stats)=0;
 };
 
 

@@ -583,11 +583,36 @@ Rendering a scene may require multiple views to be rendered
 to handle mirrors,
 @@@@@@@@@@@@@@@@@@@@@
 */
+static DW_P03D2::Stats s_p03d2Stats{};
+void R_P03D2Stats(const DW_P03D2::Stats& stats){s_p03d2Stats=stats;}
+bool R_P03D2Submit(const refEntity_t* part){
+    if(!tr.registered || !part || !DW_P03D2::tagged(part->p03IdentityTag) || !part->p03Generation ||
+       part->p03EntityNumber<0 || part->p03EntityNumber>=MAX_GENTITIES || part->reType!=RT_MODEL ||
+       !DW_P03D::finite3(part->origin) || !std::isfinite(part->backlerp) || !std::isfinite(part->torsoBacklerp) ||
+       r_numentities>=ENTITYNUM_WORLD-16 || glConfig.smpActive || !r_dxr || !r_dxr->integer)return false;
+    for(int i=0;i<3;++i)if(!DW_P03D::finite3(part->axis[i]) || !DW_P03D::finite3(part->torsoAxis[i]))return false;
+    const auto* m=R_GetModelByHandle(part->hModel);
+    if(!m)return false;
+    int frames=0;
+    switch(m->type){
+        case MOD_MESH:if(m->md3[0])frames=m->md3[0]->numFrames;break;
+        case MOD_MDC:if(m->mdc[0])frames=m->mdc[0]->numFrames;break;
+        case MOD_MDS:if(m->mds)frames=m->mds->numFrames;break;
+        case MOD_MDR:if(m->modelData)frames=((const mdrHeader_t*)m->modelData)->numFrames;break;
+        default:return false;
+    }
+    if(!DW_P03D2::frameOK(part->frame,part->oldframe,frames) ||
+       (m->type==MOD_MDS && !DW_P03D2::frameOK(part->torsoFrame,part->oldTorsoFrame,frames)))return false;
+    RE_AddRefEntityToScene(part);
+    return true;
+}
 static DW_P03D::Batch s_p03dStagedBrushes{};
 void R_P03DStageBrushes(const DW_P03D::Batch& batch){s_p03dStagedBrushes=batch;}
 
 void RE_RenderScene( const refdef_t *fd ) {
     // Copy by value into the render command's refdef, no borrowed server pointers.
+    tr.refdef.p03d2Stats=s_p03d2Stats;
+    s_p03d2Stats=DW_P03D2::Stats{};
     tr.refdef.p03dBrushes=s_p03dStagedBrushes;
     s_p03dStagedBrushes=DW_P03D::Batch{};
 	viewParms_t parms;
