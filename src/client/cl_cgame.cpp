@@ -878,7 +878,8 @@ public:
            cl.snap.numEntities<0 || cl.snap.numEntities>MAX_PARSE_ENTITIES)return false;
         bool present[MAX_GENTITIES]{},hidden[MAX_GENTITIES]{};
         const int mode=Cvar_VariableIntegerValue("dw_p03Actors");
-        out->persistent=mode==3;
+        out->complete=mode==4;
+        out->persistent=mode==3 || out->complete;
         out->adaptive=mode==2 || out->persistent;
         for(int i=0;i<cl.snap.numEntities;++i){
             const auto& state=cl.parseEntities[(cl.snap.parseEntitiesNum+i)&(MAX_PARSE_ENTITIES-1)];
@@ -887,11 +888,13 @@ public:
             present[n]=true;
             if(!out->adaptive || state.eType!=ET_PLAYER || !(state.eFlags&EF_NODRAW))continue;
             const int proof=SV_P03D21Hidden(cl.snap.messageNum,cl.snap.serverTime,cl.snap.ps.clientNum,n);
-            hidden[n]=DW_P03D2::allowHidden(proof==DW_P03D2::fresh || (out->persistent && proof==DW_P03D2::carried),
+            hidden[n]=DW_P03D2::allowHidden(proof==DW_P03D2::fresh || (out->persistent && proof==DW_P03D2::carried) ||
+                (out->complete && proof==DW_P03D2::returning),
                 true,state.clientNum==n,true,(state.eFlags&(EF_DEAD|EF_TAGCONNECT)) || (state.powerups&(1<<PW_INVIS)));
             if(hidden[n]){
                 ++out->marked;
                 if(proof==DW_P03D2::carried)++out->carried;
+                if(proof==DW_P03D2::returning)++out->returning;
             }else ++out->unproven;
         }
         SV_P03D2Read(*out,present,hidden,cl.snap.ps.clientNum,fd->vieworg);

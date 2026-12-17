@@ -591,6 +591,7 @@ typedef struct {
 	glfog_t glFog;                  // fog parameters	//----(SA)	added
     struct drawSurf_s* p03b3Offscreen;
     int p03b3Count, p03b3Dropped;
+    int p03Filtered,p03Replaced,p03BodyLost;
 
 } viewParms_t;
 
@@ -1404,6 +1405,7 @@ void R_DecomposeSort( unsigned sort, int *entityNum, shader_t **shader,
 
 // GR - add tessellation flag
 bool R_DXRPersonalShadow(const trRefEntity_t* ent);
+bool RB_P03D23Eligible(const shader_t* shader);
 bool R_P03B3WantOffscreen(const trRefEntity_t* ent);
 void R_P03CReset();
 void R_P03B3QueueOffscreen(surfaceBase_t* surface, shader_t* shader,int fogNum,int atiTess,int surfaceId,trDXRMesh_t* mesh,GeometryFlag_t flag=GEOMETRY_FLAG_NONE);

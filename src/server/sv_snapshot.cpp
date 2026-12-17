@@ -33,7 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 // Loopback-only provenance. No protocol changes and no edits to gameplay state.
 struct P03Visibility {
     DW_P03D2::Stamp stamp;
-    bool persistent;
+    bool persistent,complete;
     DW_P03D2::Witness hidden[MAX_CLIENTS];
 };
 static P03Visibility p03Visibility[PACKET_BACKUP]{};
@@ -500,6 +500,18 @@ static void SV_AddEntitiesVisibleFromPoint( vec3_t origin, clientSnapshot_t *fra
 			}
 		}
 
+        // A door or area boundary can reopen during the same simulation tick.
+        // Only the previous message can certify the remaining visibility bit.
+        if(p03Recording && p03Recording->complete && ent->s.eType==ET_PLAYER &&
+           (ent->s.eFlags&EF_NODRAW) && !(ent->s.eFlags&(EF_DEAD|EF_TAGCONNECT)) &&
+           (ent->r.svFlags&SVF_CASTAI) && !(ent->s.powerups&(1<<PW_INVIS))){
+            const int n=ent->s.number;
+            const auto& now=p03Recording->stamp;
+            const auto& prev=p03Visibility[(unsigned(now.message)-1u)&PACKET_MASK];
+            if(prev.complete && n>=0 && n<MAX_CLIENTS && ent->s.clientNum==n)
+                p03Recording->hidden[n]=DW_P03D2::handoff(now,prev.stamp,prev.hidden[n],
+                    ent->s.aiChar,ent->s.eFlags&EF_TELEPORT_BIT,true,gvm && gvm->P03D21Active(n));
+        }
 		// add it
 		SV_AddEntToSnapshot( svEnt, ent, eNums );
 
@@ -638,11 +650,12 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 	// may include portal entities that merge other viewpoints
     const int actorMode=client->netchan.remoteAddress.type==NA_LOOPBACK && sv_gametype->integer==GT_SINGLE_PLAYER
         ? Cvar_VariableIntegerValue("dw_p03Actors") : 0;
-    if(actorMode==2 || actorMode==3){
+    if(actorMode==2 || actorMode==3 || actorMode==4){
         const int message=client->netchan.outgoingSequence;
         p03Recording=&p03Visibility[message&PACKET_MASK];
         *p03Recording=P03Visibility{};
-        p03Recording->persistent=actorMode==3;
+        p03Recording->persistent=actorMode>=3;
+        p03Recording->complete=actorMode==4;
         p03Recording->stamp={sv.serverId,svs.time,message,clientNum};
     }
 	SV_AddEntitiesVisibleFromPoint( org, frame, &entityNumbers, qfalse, client->netchan.remoteAddress.type == NA_LOOPBACK );

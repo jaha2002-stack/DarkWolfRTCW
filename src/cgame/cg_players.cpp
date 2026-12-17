@@ -5616,10 +5616,12 @@ void CG_P03D2Geometry(){
     DW_P03D2::Batch batch{};
     if(!sys->P03D2Read(&cg.refdef,&batch))return;
     DW_P03D2::Stats stats{};
+    stats.complete=batch.complete;stats.returning=batch.returning;
     stats.persistent=batch.persistent;stats.carried=batch.carried;
     stats.marked=batch.marked;stats.unproven=batch.unproven;stats.blocked=batch.blocked;stats.hiddenEligible=batch.hiddenEligible;
     int npcCount=0;
     while(npcCount<batch.count && batch.entries[npcCount].npc)++npcCount;
+    const int budget=DW_P03D2::partBudget(batch.complete,npcCount);
     stats.enabled=batch.adaptive?2:1;stats.eligible=batch.eligible;stats.selected=batch.count;
     stats.dropped=batch.dropped;stats.invalid=batch.invalid;
     ++d2Epoch;
@@ -5654,14 +5656,20 @@ void CG_P03D2Geometry(){
         h.time=cg.time;h.seen=d2Epoch;h.flags=r.flags;h.client=r.client;h.model=model;h.npc=r.npc;h.character=r.character;
         auto submit=[&](refEntity_t& part,int role){
             if(batch.adaptive && r.npc && role>DW_P03_ROLE_HEAD &&
-               !DW_P03D2::roomForExtra(stats.submitted,npcCount-i-1,batch.count-npcCount)){
+               !DW_P03D2::roomForExtra(stats.submitted,npcCount-i-1,batch.count-npcCount,budget)){
                 ++stats.deferred;return false;
             }
-            if(stats.submitted>=DW_P03D2::parts){++stats.partLimit;return false;}
+            if(stats.submitted>=budget){++stats.partLimit;return false;}
             part.reType=RT_MODEL;part.p03EntityNumber=r.number;part.p03Generation=h.generation;
             part.p03IdentityTag=DW_P03D2::magic|unsigned(role);
             VectorCopy(part.origin,part.oldorigin);
-            if(!sys->P03D2Submit(&part)){++stats.rejected;return false;}
+            if(!sys->P03D2Submit(&part)){
+                ++stats.rejected;
+                if(!r.npc)++stats.rejectedObject;
+                else if(role<=DW_P03_ROLE_HEAD)++stats.rejectedBody;
+                else ++stats.rejectedExtra;
+                return false;
+            }
             ++stats.submitted;return true;
         };
         refEntity_t body{};

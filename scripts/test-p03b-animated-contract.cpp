@@ -42,7 +42,56 @@ static void persistentNPC(){
  assert(observe(now,prev,{},4,0,false,true,true).proof==fresh);
  std::puts("P03D22 simulation 7500 snapshots, 5500 repeated, restart and invalidation PASS");
 }
+static void adaptiveCoverage(){
+ namespace Q=DW_P03B3;
+ namespace D=DW_P03D2;
+ for(int n=0;n<=55;++n)for(int m=0;m<=60;++m)for(int order=0;order<3;++order){
+    D::Batch b{};b.complete=b.adaptive=b.persistent=true;
+    for(int i=0;i<n+m;++i){
+        const int k=order==0?i:order==1?n+m-1-i:(i*127)%(n+m);
+        D::Source r{};r.npc=k<n;r.number=k;r.distanceSq=float(k/3);
+        D::insert(b,r);
+        assert(b.count<=40 && b.eligible==b.count+b.dropped);
+    }
+    int a=n<40?n:40,o=m<40-a?m:40-a;
+    assert(b.count==a+o && D::partBudget(true,a)>=a*3+o);
+    for(int j=0;j<a+o;++j)assert(b.entries[j].npc==(j<a) && b.entries[j].number==(j<a?j:n+j-a));
+ }
+ assert(D::partBudget(false,21)==112 && D::partBudget(true,21)==142);
+ assert(!D::roomForExtra(100,10,12,142) && D::roomForExtra(99,10,12,142));
+ int oldLoss=0,newLoss=0;
+ for(int i=0;i<548;++i){
+    if(!Q::canAppend(i,i,false))++oldLoss;
+    if(!Q::canAppend(i,i,true))++newLoss;
+ }
+ assert(oldLoss==36 && newLoss==0);
+ assert(Q::canAppend(511,2047,true) && !Q::canAppend(512,2048,true));
+ assert(!Q::canAppend(1,0,true) && !Q::canAppend(-1,0,true));
+ int ranks[]={Q::body,Q::object,Q::body,Q::attachment};
+ auto rank=[&](int i){return ranks[i];};
+ assert(Q::victim(4,Q::body,rank)==1);
+ ranks[1]=Q::body;
+ assert(Q::victim(4,Q::body,rank)==3 && Q::victim(4,Q::attachment,rank)<0);
+ assert(Q::victim(3,Q::body,rank)<0 && Q::victim(0,Q::object,rank)<0);
+ for(int span : {2,3}){
+    D::Stamp last{1,100,30,0};
+    D::Witness w{D::fresh,5,0};
+    for(int j=1;j<=span;++j){
+        D::Stamp next{1,100,30+j,0};
+        assert(!D::handoff(next,last,w,5,0,false,true).proof);
+        assert(!D::handoff(next,last,w,5,0,true,false).proof);
+        assert(!D::handoff(next,last,w,6,0,true,true).proof);
+        assert(!D::handoff(next,last,w,5,4,true,true).proof);
+        assert(!D::handoff(next,last,{},5,0,true,true).proof);
+        w=D::handoff(next,last,w,5,0,true,true);
+        assert(w.proof==D::returning);last=next;
+    }
+    assert(!D::handoff({1,150,last.message+1,0},last,w,5,0,true,true).proof);
+ }
+ std::puts("P03D23 borrowing, priority, capacity, visibility handoff and invalidation PASS");
+}
 int main(){
+ adaptiveCoverage();
  persistentNPC();
  using namespace DW_P03B;
  assert(!touched(0,0)&&touched(8,8)&&!touched(7,8));

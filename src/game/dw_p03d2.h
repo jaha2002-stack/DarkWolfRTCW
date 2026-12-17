@@ -11,14 +11,15 @@ struct Source {
 };
 struct Batch {
     int count,eligible,dropped,invalid,marked,unproven,blocked,hiddenEligible;
-    bool adaptive,persistent;
-    int carried;
+    bool adaptive,persistent,complete;
+    int carried,returning;
     Source entries[actors+objects];
 };
 struct Stats {
     int enabled,eligible,selected,dropped,invalid,duplicate,unresolved,npc,objectsSent,submitted,rejected,partLimit;
     int marked,unproven,blocked,hiddenEligible,hiddenSubmitted,deferred;
     int persistent,carried,continued,restarted;
+    int complete,returning,rejectedBody,rejectedObject,rejectedExtra;
 };
 struct Stamp {
     int server,time,message,local;
@@ -27,7 +28,7 @@ struct Stamp {
     }
 };
 // A proof is a property of a single simulation tick, never a cached pose.
-enum Proof { missing=0, fresh=1, carried=2 };
+enum Proof { missing=0, fresh=1, carried=2, returning=3 };
 struct Witness {
     Proof proof;
     int character,teleport;
@@ -40,11 +41,25 @@ inline Witness observe(const Stamp& now,const Stamp& prev,const Witness& last,
        now.message<=0 || !prev.matches(now.server,now.time,now.message-1,now.local))return {};
     return {carried,character,teleport};
 }
+// Ordinary visibility can return before RunFrame clears the sound-only flag.
+// Never originate a proof on this path, or retain one for a drawable actor.
+inline Witness handoff(const Stamp& now,const Stamp& prev,const Witness& last,
+                       int character,int teleport,bool nodraw,bool active){
+    if(!nodraw || !active)return {};
+    auto result=observe(now,prev,last,character,teleport,true,true,true);
+    if(result.proof==carried)result.proof=returning;
+    return result;
+}
 inline bool allowHidden(bool proven,bool active,bool sameActor,bool suppressed,bool excluded){
     return proven && active && sameActor && suppressed && !excluded;
 }
-inline bool roomForExtra(int used,int remainingNPC,int remainingObjects){
-    return used < parts - remainingNPC*3 - remainingObjects;
+inline int partBudget(bool complete,int npcs){
+    // Allow six additional pieces per borrowed actor slot, bounded at 160.
+    if(!complete || npcs<=actors)return parts;
+    return npcs>=actors+8?160:parts+6*(npcs-actors);
+}
+inline bool roomForExtra(int used,int remainingNPC,int remainingObjects,int limit=parts){
+    return used < limit - remainingNPC*3 - remainingObjects;
 }
 inline void insert(Batch& batch,const Source& r){
     ++batch.eligible;
@@ -59,11 +74,12 @@ inline void insert(Batch& batch,const Source& r){
         ++at;
     }
     // Loan vacant actor slots to ordinary models. A later actor evicts the farthest loan.
-    if(batch.adaptive && r.npc && stop<actors && batch.count==actors+objects){
+    const int actorCap=batch.complete?actors+objects:actors;
+    if(batch.adaptive && r.npc && stop<actorCap && batch.count==actors+objects){
         --batch.count;
         ++batch.dropped;
     }
-    const int cap=r.npc?actors:(batch.adaptive?actors+objects-start:objects);
+    const int cap=r.npc?actorCap:(batch.adaptive?actors+objects-start:objects);
     if(stop-start==cap){
         ++batch.dropped;
         if(at==stop)return;

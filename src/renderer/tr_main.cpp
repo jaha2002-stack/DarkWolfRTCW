@@ -1590,20 +1590,46 @@ bool R_P03B3WantOffscreen(const trRefEntity_t* ent)
         !tr.viewParms.isPortal && !(tr.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)) &&
         ent->e.reType==RT_MODEL && !(ent->e.renderfx&(RF_FIRST_PERSON|RF_DEPTHHACK|RF_THIRD_PERSON));
 }
+static int R_P03D23Rank(int entity){
+    if(entity<0 || entity>=tr.refdef.num_entities)return DW_P03B3::object;
+    const auto& ent=tr.refdef.entities[entity].e;
+    const unsigned role=ent.p03IdentityTag&255u;
+    if(!ent.p03Generation || role<DW_P03_ROLE_LEGS)return DW_P03B3::object;
+    if(role<=DW_P03_ROLE_HEAD)return DW_P03B3::body;
+    return DW_P03D2::tagged(ent.p03IdentityTag)?DW_P03B3::attachment:DW_P03B3::object;
+}
 void R_P03B3QueueOffscreen(surfaceBase_t* surface,shader_t* shader,int fogNum,int atiTess,int surfaceId,trDXRMesh_t* mesh,GeometryFlag_t flag)
 {
     auto& view=tr.viewParms;
     auto& data=*backEndData[tr.smpFrame];
     static_assert(sizeof(data.p03b3Offscreen)/sizeof(data.p03b3Offscreen[0])==DW_P03B3::frameLimit,"P03B3 frame capacity");
-    if(!view.p03b3Offscreen || !DW_P03B3::queueRoom(view.p03b3Count,data.p03b3Used)){
-        ++view.p03b3Dropped;return;
+    const bool complete=tr.refdef.p03d2Stats.complete!=0;
+    if(complete && (!surface || !mesh || !RB_P03D23Eligible(shader))){
+        ++view.p03Filtered;return;
     }
-    auto& draw=data.p03b3Offscreen[data.p03b3Used++];
+    int index=view.p03b3Count;
+    if(view.p03b3Offscreen && DW_P03B3::canAppend(index,data.p03b3Used,complete)){
+        ++view.p03b3Count;
+        ++data.p03b3Used;
+    }else{
+        ++view.p03b3Dropped;
+        if(!complete)return;
+        const int incoming=R_P03D23Rank(tr.currentEntityNum);
+        index=view.p03b3Offscreen?DW_P03B3::victim(view.p03b3Count,incoming,[&](int i){
+            const unsigned sort=view.p03b3Offscreen[i].sort;
+            return R_P03D23Rank((sort>>QSORT_ENTITYNUM_SHIFT)&(MAX_GENTITIES-1));
+        }):-1;
+        if(index<0){
+            if(incoming==DW_P03B3::body)++view.p03BodyLost;
+            return;
+        }
+        ++view.p03Replaced;
+    }
+    auto& draw=view.p03b3Offscreen[index];
     draw.sort=(shader->sortedIndex<<QSORT_SHADERNUM_SHIFT) |
         (atiTess<<QSORT_ATI_TESS_SHIFT) | tr.shiftedEntityNum | (fogNum<<QSORT_FOGNUM_SHIFT);
     draw.surface=surface;draw.dxrMesh=mesh;draw.dxrSurfaceId=surfaceId;
     draw.geoFlag=flag;draw.dxrShadowOnly=false;
-    ++view.p03b3Count;
 }
 bool R_DXRPersonalShadow(const trRefEntity_t* ent)
 {
@@ -1962,6 +1988,7 @@ void R_RenderView( viewParms_t *parms ) {
 	tr.viewParms = *parms;
     tr.viewParms.p03b3Offscreen=nullptr;
     tr.viewParms.p03b3Count=tr.viewParms.p03b3Dropped=0;
+    tr.viewParms.p03Filtered=tr.viewParms.p03Replaced=tr.viewParms.p03BodyLost=0;
     if(!tr.viewParms.isPortal && !(tr.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL))){
         auto& data=*backEndData[tr.smpFrame];
         if(data.p03b3Used>=0 && data.p03b3Used<DW_P03B3::frameLimit)

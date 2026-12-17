@@ -1177,8 +1177,13 @@ static void RB_P03CPublish(P03CEntry* entry)
 }
 static void RB_P03C2Reclaim()
 {
-    if(!s_p03c2Mode || s_p03cEpoch%120!=0) return;
-    unsigned budget=2;
+    if(!s_p03c2Mode)return;
+    // Spread retirements as the identity table fills. Keep the full 900-frame
+    // grace period and never wait for a fence to make room.
+    const bool pressure=backEnd.refdef.p03d2Stats.complete &&
+        s_p03cEntries.size()>=DW_P03C::capacity*3u/8u;
+    if(s_p03cEpoch%(pressure?30u:120u)!=0)return;
+    unsigned budget=pressure?1u:2u;
     for(auto it=s_p03cEntries.begin();it!=s_p03cEntries.end() && budget;){
         if(!DW_P03C::expired(it->second.seen,s_p03cEpoch)){++it;continue;}
         if(!glRaytracingP03CanReclaim()){++s_p03cStats.reclaimDeferred;break;}
@@ -1276,6 +1281,10 @@ static DW_P03B3::Exclusion RB_P03B3Classify(const shader_t* sh)
             (b&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS))!=0,false)) return E::eligible;
     }
     return hasStage?E::blendOrNoDepth:E::noStage;
+}
+bool RB_P03D23Eligible(const shader_t* shader){
+    return shader && shader!=tr.shadowShader && shader->sort!=SS_STENCIL_SHADOW &&
+           RB_P03B3Classify(shader)==DW_P03B3::Exclusion::eligible;
 }
 static unsigned s_d2Captured,s_d2Failed,s_d2Excluded,s_d2Bodies,s_d2Objects,s_d21Owners;
 static bool s_d21Captured[MAX_CLIENTS]{};
@@ -1971,6 +1980,14 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
             QD3D12_P01Sample("p03d2_enabled",double(stats.enabled));
             QD3D12_P01Sample("p03d21_body_owners",double(s_d21Owners));
             QD3D12_P01Sample("p03d22_persistent",double(stats.persistent));
+            QD3D12_P01Sample("p03d23_complete",double(stats.complete));
+            QD3D12_P01Sample("p03d23_returning",double(stats.returning));
+            QD3D12_P01Sample("p03d23_filtered",double(backEnd.viewParms.p03Filtered));
+            QD3D12_P01Sample("p03d23_replaced",double(backEnd.viewParms.p03Replaced));
+            QD3D12_P01Sample("p03d23_body_lost",double(backEnd.viewParms.p03BodyLost));
+            QD3D12_P01Sample("p03d23_rejected_body",double(stats.rejectedBody));
+            QD3D12_P01Sample("p03d23_rejected_object",double(stats.rejectedObject));
+            QD3D12_P01Sample("p03d23_rejected_extra",double(stats.rejectedExtra));
             QD3D12_P01Sample("p03d22_carried",double(stats.carried));
             QD3D12_P01Sample("p03d22_continued",double(stats.continued));
             QD3D12_P01Sample("p03d22_restarted",double(stats.restarted));
