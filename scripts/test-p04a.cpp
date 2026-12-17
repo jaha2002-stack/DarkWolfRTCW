@@ -1,0 +1,105 @@
+#define NOMINMAX
+#include <windows.h>
+#include <wrl/client.h>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <d3dcompiler.h>
+#include <cstdio>
+#include <cassert>
+#include <limits>
+#include <string>
+#include <map>
+#include <memory>
+#include "../src/opengl/dw_p04a_metrics.h"
+using Microsoft::WRL::ComPtr;
+constexpr UINT QD3D12_FrameCount=2;
+constexpr auto QD3D12_PositionFormat=DXGI_FORMAT_R32G32B32A32_FLOAT;
+constexpr auto QD3D12_VelocityFormat=DXGI_FORMAT_R16G16B16A16_FLOAT;
+constexpr auto QD3D12_SceneColorFormat=DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr auto QD3D12_DepthResourceFormat=DXGI_FORMAT_R32G8X24_TYPELESS;
+constexpr auto QD3D12_DepthSrvFormat=DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+struct QD3D12ProfileStamp {UINT64 frame;bool replay;};
+#include "../src/opengl/dw_p04a_slots.h"
+struct QD3D12Window{
+    P04Audit audit;
+    UINT frameIndex=0,renderWidth=32,renderHeight=18;
+    UINT64 profileFrame=1;
+    ComPtr<ID3D12Resource> positionBuffers[2],normalBuffers[2],velocityBuffers[2],sceneColorBuffers[2],
+        p02BaseBuffers[2],p02BakedBuffers[2],p02AtmosBuffers[2],depthBuffer;
+    D3D12_RESOURCE_STATES velocityBufferState[2]{};
+} win;
+auto* g_currentWindow=&win;
+struct {ComPtr<ID3D12Device> device;ComPtr<ID3D12Fence> fence;ComPtr<ID3D12DescriptorHeap> srvHeap;}g_gl;
+std::map<std::string,double> values;
+bool QD3D12_EnvFlag(const char*){return true;}
+bool QD3D12_P01Enabled(){return true;}
+QD3D12ProfileStamp QD3D12_CurrentProfileStamp(){return {win.profileFrame,false};}
+UINT64 QD3D12_CurrentSubmissionFenceValue(){return 1;}
+void QD3D12_P01Sample(const char* key,double v){values[key]=v;}
+void QD3D12_P01SampleAt(const char* key,double v,QD3D12ProfileStamp stamp){assert(stamp.frame==1);values[key]=v;}
+void QD3D12_TransitionResource(ID3D12GraphicsCommandList* cl,ID3D12Resource* r,D3D12_RESOURCE_STATES& old,D3D12_RESOURCE_STATES next){
+    if(old==next)return;
+    D3D12_RESOURCE_BARRIER b{};b.Transition.pResource=r;b.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    b.Transition.StateBefore=old;b.Transition.StateAfter=next;cl->ResourceBarrier(1,&b);old=next;
+}
+#include "../src/opengl/dw_p04a_probe.inl"
+#define OK(x) do{HRESULT hres=(x);if(FAILED(hres)){printf("D3D12 failure at %d hr=%08lx\n",__LINE__,hres);return 1;}}while(0)
+int main(){
+    using namespace DW_P04A;
+    float matrix[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    Pixel px{};px.pos[0]=.5;px.pos[3]=256+20;px.normal[2]=1;px.screen[0]=24;px.screen[1]=9;px.screen[2]=.5;
+    Metrics m{};m.add(px,matrix,32,18);
+    assert(m.projected==1 && !m.xyBad && !m.zBad && m.fog && m.packed[5]);
+    px.screen[0]=8;px.velocity[2]=.4f;m.add(px,matrix,32,18);
+    assert(m.xyBad==1 && m.mirrorBetter==1 && m.quietZ==1);
+    px.pos[3]=64;m.add(px,matrix,32,18);assert(m.weapon==1 && m.projected==2);
+    px.pos[3]=.5;m.add(px,matrix,32,18);assert(m.flagError==1);
+    px.normal[0]=std::numeric_limits<float>::quiet_NaN();m.add(px,matrix,32,18);assert(m.invalid==1);
+    ComPtr<IDXGIFactory4> factory;ComPtr<IDXGIAdapter> warp;
+    OK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));OK(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)));
+    OK(D3D12CreateDevice(warp.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&g_gl.device)));
+    auto* dev=g_gl.device.Get();
+    OK(dev->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&g_gl.fence)));
+    ComPtr<ID3D12CommandQueue> q;D3D12_COMMAND_QUEUE_DESC desc{};OK(dev->CreateCommandQueue(&desc,IID_PPV_ARGS(&q)));
+    ComPtr<ID3D12CommandAllocator> alloc;OK(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&alloc)));
+    ComPtr<ID3D12GraphicsCommandList> cl;OK(dev->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,alloc.Get(),nullptr,IID_PPV_ARGS(&cl)));
+    ComPtr<ID3D12DescriptorHeap> rt,ds;
+    D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;hd.NumDescriptors=7;
+    OK(dev->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&rt)));hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;hd.NumDescriptors=1;
+    OK(dev->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&ds)));hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    OK(dev->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&g_gl.srvHeap)));
+    auto& a=win.audit;a.requested=true;a.ready=setup(win);assert(a.ready);
+    ComPtr<ID3D12Resource>* textures[]={std::addressof(win.positionBuffers[0]),std::addressof(win.normalBuffers[0]),std::addressof(win.velocityBuffers[0]),std::addressof(win.sceneColorBuffers[0]),
+        std::addressof(win.p02BaseBuffers[0]),std::addressof(win.p02BakedBuffers[0]),std::addressof(win.p02AtmosBuffers[0]),std::addressof(win.depthBuffer)};
+    float colors[7][4]={{0,0,0,276},{0,0,1,.5f},{.125f,0,0,0},{1,0,0,1},{1,1,1,1},{2,1,0,1},{0,0,0,1}};
+    for(int i=0;i<8;++i){
+        D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;hp.CreationNodeMask=hp.VisibleNodeMask=1;
+        D3D12_RESOURCE_DESC rd{};rd.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;rd.Width=32;rd.Height=18;rd.MipLevels=rd.DepthOrArraySize=1;
+        rd.SampleDesc.Count=1;rd.Format=i==7?QD3D12_DepthResourceFormat:i==0?QD3D12_PositionFormat:(i==3||i==6)?QD3D12_SceneColorFormat:QD3D12_VelocityFormat;
+        rd.Flags=i==7?D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL:D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        auto state=i==7?D3D12_RESOURCE_STATE_DEPTH_WRITE:D3D12_RESOURCE_STATE_RENDER_TARGET;
+        auto& t=*textures[i];OK(dev->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&rd,state,nullptr,IID_PPV_ARGS(&t)));
+        if(i==7){
+            auto h=ds->GetCPUDescriptorHandleForHeapStart();D3D12_DEPTH_STENCIL_VIEW_DESC v{};
+            v.Format=DXGI_FORMAT_D32_FLOAT_S8X24_UINT;v.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2D;
+            dev->CreateDepthStencilView(t.Get(),&v,h);cl->ClearDepthStencilView(h,D3D12_CLEAR_FLAG_DEPTH,.5f,0,0,nullptr);
+        }else{
+            auto h=rt->GetCPUDescriptorHandleForHeapStart();h.ptr+=i*dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            dev->CreateRenderTargetView(t.Get(),nullptr,h);cl->ClearRenderTargetView(h,colors[i],0,nullptr);
+        }
+        if(i==2)win.velocityBufferState[0]=state;
+        else QD3D12_TransitionResource(cl.Get(),t.Get(),state,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+    QD3D12_P04View(matrix,false);record(win,cl.Get(),true);assert(!a.slots[0].pending);
+    QD3D12_P04View(matrix,true);record(win,cl.Get(),true);assert(a.slots[0].pending);
+    assert(win.velocityBufferState[0]==D3D12_RESOURCE_STATE_RENDER_TARGET);
+    collect(win);assert(a.slots[0].pending);
+    OK(cl->Close());ID3D12CommandList* list=cl.Get();q->ExecuteCommandLists(1,&list);OK(q->Signal(g_gl.fence.Get(),1));
+    HANDLE event=CreateEvent(nullptr,FALSE,FALSE,nullptr);OK(g_gl.fence->SetEventOnCompletion(1,event));
+    assert(WaitForSingleObject(event,30000)==WAIT_OBJECT_0);CloseHandle(event);
+    win.profileFrame=3;collect(win);
+    for(auto key:{"p04a_samples","p04a_foreground","p04a_moving","p04a_base_valid","p04a_hdr","p04a_class_05","p04a_fog","p04a_projected"})
+        assert(values.at(key)==576);
+    assert(!values.at("p04a_z_outliers") && !values.at("p04a_nonfinite") && !values.at("p04a_bad_flags"));
+    puts("P04A WARP eight G-buffer inputs, 576 samples, source frame, disabled path, fence and metrics PASS");
+}

@@ -1902,6 +1902,13 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 	glRaytracingLightingSetInvViewMatrix(invViewMatrix.m);
 	glRaytracingLightingSetInvViewProjMatrix(invViewProj.m);
+    if(QD3D12_P01Enabled()){
+        const bool audit=!backEnd.viewParms.isPortal &&
+            !(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)) &&
+            ri.Cvar_Get("dw_p04Audit","0",0)->integer==1;
+        QD3D12_P04View(viewProj.m,audit);
+        if(audit)QD3D12_P01Sample("p04a_debug",r_dxrDebugMode?double(r_dxrDebugMode->integer):0.0);
+    }
 
 	glRaytracingLightingSetCameraPosition(
 		backEnd.refdef.vieworg[0],

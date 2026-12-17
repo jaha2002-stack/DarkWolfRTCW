@@ -1,0 +1,54 @@
+#pragma once
+#include <cmath>
+namespace DW_P04A {
+constexpr unsigned count=32*18;
+struct Pixel {
+    float pos[4],normal[4],velocity[4],color[4],base[4],baked[4],atmos[4],screen[4];
+};
+static_assert(sizeof(Pixel)==128,"G-buffer probe ABI");
+struct Metrics {
+    unsigned foreground=0,invalid=0,range=0,flagError=0,weapon=0,zeroNormal=0,nonUnit=0;
+    unsigned packed[16]{},validBase=0,hdr=0,fog=0,moving=0,depthMotion=0;
+    unsigned projected=0,xyBad=0,mirrorBetter=0,zBad=0,quiet=0,quietZ=0;
+    double motionPixels=0,depthAbs=0;
+    static bool finite4(const float* a){
+        for(int i=0;i<4;++i)if(!std::isfinite(a[i]))return false;
+        return true;
+    }
+    void add(const Pixel& v,const float* m,unsigned width,unsigned height){
+        if(!finite4(v.screen)){++invalid;return;}
+        const double z=v.screen[2];
+        if(z<0 || z>1){++range;return;}
+        if(z==0 || z==1)return;
+        ++foreground;
+        if(!finite4(v.pos)||!finite4(v.normal)||!finite4(v.velocity)||!finite4(v.color)||
+           !finite4(v.base)||!finite4(v.baked)||!finite4(v.atmos)){++invalid;return;}
+        const float flags=v.pos[3];
+        if(flags<0 || flags>65535 || flags!=std::floor(flags)){++flagError;return;}
+        unsigned f=unsigned(flags);
+        ++packed[(f>>2)&15];fog+=(f>>8)!=0;validBase+=v.base[3]>.5f;
+        const auto* n=v.normal;
+        double n2=double(n[0])*n[0]+double(n[1])*n[1]+double(n[2])*n[2];
+        zeroNormal+=n2<1e-8;nonUnit+=n2<.81 || n2>1.21;
+        bool high=false;
+        for(int i=0;i<3;++i)high|=v.base[i]>1 || v.baked[i]>1;
+        hdr+=high;
+        if(f&64u){++weapon;return;} // independent weapon FOV/depth range
+        double dx=double(v.velocity[0])*width,dy=double(v.velocity[1])*height;
+        double speed=std::sqrt(dx*dx+dy*dy);
+        motionPixels+=speed;moving+=speed>.5;
+        depthMotion+=std::fabs(v.velocity[2])>.0001;
+        if(speed<.05){++quiet;quietZ+=std::fabs(v.velocity[2])>.0001;}
+        double c[4]{};
+        for(int r=0;r<4;++r)c[r]=double(m[r])*v.pos[0]+double(m[r+4])*v.pos[1]+double(m[r+8])*v.pos[2]+m[r+12];
+        if(!(c[3]>1e-6) || !std::isfinite(c[3]))return;
+        ++projected;
+        const double x=(.5+.5*c[0]/c[3])*width,y=(.5-.5*c[1]/c[3])*height;
+        const double ex=std::fabs(x-v.screen[0]),ey=std::fabs(y-v.screen[1]);
+        xyBad+=ex>1.5 || ey>1.5;
+        mirrorBetter+=ex>1.5 && std::fabs(width-x-v.screen[0])<1.5 && ey<=1.5;
+        const double dz=std::fabs(.5+.5*c[2]/c[3]-z);
+        zBad+=dz>.0002;depthAbs+=dz;
+    }
+};
+}

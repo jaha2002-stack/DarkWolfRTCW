@@ -51,6 +51,7 @@ using Microsoft::WRL::ComPtr;
 #include "dw_p02b_color_contract.h"
 #include "dw_p02_fog_contract.h"
 #include "dw_p02_gloss_mips.h"
+#include "dw_p04a_metrics.h"
 #include <cstddef>
 
 
@@ -858,8 +859,10 @@ struct QueuedBatch
 	size_t vertexCount;
 };
 
+#include "dw_p04a_slots.h"
 struct QD3D12Window
 {
+    P04Audit audit{};
 	HWND hwnd = nullptr;
 	HDC  hdc = nullptr;
 	bool ownsHdc = false;
@@ -5266,6 +5269,8 @@ static void QD3D12_UpdateViewportState()
 	w.scissor.bottom = rasterHeight - ry;
 }
 
+#include "dw_p04a_probe.inl"
+
 static void QD3D12_CreateSurfaceFrameResources(QD3D12Window& surf)
 {
 	for (UINT i = 0; i < QD3D12_FrameCount; ++i)
@@ -5310,6 +5315,12 @@ bool QD3D12_InitForQuakeWindow(struct QD3D12Window* window, HWND hwnd, int width
 
 	QD3D12_CreateSurfaceFrameResources(*window);
 	QD3D12_CreateSwapChainForWindow(*window);
+    window->audit=P04Audit{};
+    if(DW_P04A::enabled()){
+        window->audit.requested=true;
+        window->audit.ready=DW_P04A::setup(*window);
+        Com_Printf("P04A GPU probe ready=%d stride=31 samples=576\n",int(window->audit.ready));
+    }
 
 	// SRV heap must exist before any code that allocates SRV indices/handles.
 	if (!fastPath)
@@ -5409,6 +5420,7 @@ void QD3D12_BeginFrame()
 	if (!w.isPbuffer && QD3D12_P01Enabled())
 		w.profileFrame = ++g_p02ProfileFrame;
 	QD3D12_WaitForFrame(w.frameIndex);
+    if(w.audit.ready)DW_P04A::collect(w);
 	QD3D12_ResetUploadRing();
 
 	g_gl.framePhase = QD3D12_FRAME_LOW_RES;
@@ -11335,7 +11347,9 @@ void glLightScene(const glP02LightCapture_t* capture)
 			(unsigned)QD3D12_WantsDLSSRayReconstruction(),(unsigned)(independent!=nullptr),(unsigned)(bakedRadiance!=nullptr),(unsigned)(atmosphere!=nullptr),
 			width,height,(unsigned)g_currentWindow->width,(unsigned)g_currentWindow->height,(unsigned)g_currentWindow->frameIndex);
 	if(QD3D12_P01Enabled()) QD3D12_P01Sample("p02b6e_requested_hdr_mode",double(g_gl.p02IndependentAlbedo));
-	// The external DXR module records and executes its own command list. Because
+	if(g_currentWindow->audit.requested)
+        DW_P04A::record(*g_currentWindow,cl,nativeQueueView && !captureFrame && independent!=nullptr);
+    // The external DXR module records and executes its own command list. Because
 	// of that, the scene input transitions must be submitted on the main command
 	// list before we call into glRaytracingLightingExecute.
 	if (lightingTex.state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
