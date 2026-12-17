@@ -126,7 +126,7 @@ static constexpr Setting accepted[] = {
     {"dw_p03Animated", "3"},
     {"dw_p03Identity", "2"},
     {"dw_p03Offscreen", "2"},
-    {"dw_p03Actors", "3"},
+    {"dw_p03Actors", "4"},
     {"viewlog", "0"},
     {"cg_dwSmokeRange", "1"},
     {"cg_dwSmokeTrace", "0"},

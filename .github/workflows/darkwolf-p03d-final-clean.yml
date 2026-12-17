@@ -1,0 +1,511 @@
+name: DarkWolf P03D Final Clean Production
+
+on:
+  push:
+    branches: [research/p03d-final-clean-production]
+    paths-ignore: ['docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Release]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify historical P02 gates on exact accepted tree
+        shell: pwsh
+        run: git checkout --detach 0d00e205437337b6d2615445e65ae81c96afbd00
+      - uses: microsoft/setup-msbuild@v2
+      - name: Verify canonical Lab sources
+        shell: pwsh
+        run: ./scripts/verify-dxr-cleanvisual-rt-effects-lab.ps1
+      - name: Fetch and verify DXC 1.8.2505.1
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'dxc.zip'
+          Invoke-WebRequest https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/dxc_2025_07_14.zip -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne '9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4') {
+            throw 'Unexpected SHA-256 for the Windows DXC archive.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'p01-dxc')
+      - name: Compile shader and verify the P02 lighting shader
+        shell: pwsh
+        run: |
+          $manifest = Join-Path $env:RUNNER_TEMP 'p01-shader.json'
+          pwsh -NoProfile -File ./scripts/validate-dxr-cleanvisual-rt-effects-lab-hlsl.ps1 -CompilerPath (Join-Path $env:RUNNER_TEMP 'p01-dxc/bin/x64/dxc.exe') -ManifestPath $manifest
+          if ($LASTEXITCODE -ne 0) { throw 'DXR HLSL validation failed.' }
+          $shader = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+          # Pin the shader to the exact checked-out candidate, rather than the old P02 allowlist.
+          $source = [IO.File]::ReadAllText((Join-Path $PWD 'src/opengl/gl_d3d12raylight.cpp'))
+          $parts = [regex]::Matches($source, '(?s)R"DXRHLSL\((.*?)\)DXRHLSL"')
+          $hlsl = ($parts | ForEach-Object { $_.Groups[1].Value }) -join ''
+          $expected = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($hlsl))).ToLowerInvariant()
+          if ($parts.Count -ne 9 -or $shader.hlslSha256 -ne $expected) { throw 'Candidate shader hash mismatch' }
+      - name: Compile fixed-function sampling shader (FXC)
+        shell: pwsh
+        run: |
+          $src = [IO.File]::ReadAllText((Join-Path $PWD 'src/opengl/gl_d3d12shim.cpp'))
+          $m = [regex]::Match($src, '(?s)kQuakeWrapperHLSLParts\[\]\s*=\s*\{(.*?)\};\s*static const std::string& QD3D12_QuakeWrapperHLSL')
+          if (!$m.Success) { throw 'Fixed-function HLSL extraction failed' }
+          $parts = [regex]::Matches($m.Groups[1].Value, '(?s)R"HLSL\((.*?)\)HLSL"')
+          if ($parts.Count -ne 3) { throw 'Fixed-function HLSL chunk count mismatch' }
+          foreach ($part in $parts) {
+            if ([Text.Encoding]::UTF8.GetByteCount($part.Groups[1].Value) -gt 8000) { throw 'Fixed-function HLSL chunk exceeds 8000-byte limit' }
+          }
+          $hlsl = Join-Path $env:RUNNER_TEMP 'p02b-b3-sampling.hlsl'
+          [IO.File]::WriteAllText($hlsl, (($parts | ForEach-Object { $_.Groups[1].Value }) -join ''))
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter fxc.exe -Recurse | Where-Object { $_.Directory.Name -eq 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'Windows SDK FXC not found' }
+          foreach ($entry in @('PSMain','PSMainAlphaTest','PSMainUntextured','PSMainColorOnly','PSMainAlphaTestColorOnly','PSMainUntexturedColorOnly','VSMain')) {
+            $target = if ($entry -eq 'VSMain') { 'vs_5_0' } else { 'ps_5_0' }
+            & $fxc.FullName /nologo /T $target /E $entry /Fo (Join-Path $env:RUNNER_TEMP "$entry.cso") $hlsl
+            if ($LASTEXITCODE -ne 0) { throw "Fixed-function compile failed: $entry" }
+          }
+          $post = [regex]::Match($src, '(?s)kQD3D12PostHLSL\s*=\s*R"HLSL\((.*?)\)HLSL"')
+          if (!$post.Success) { throw 'Post HLSL extraction failed' }
+          $postFile = Join-Path $env:RUNNER_TEMP 'p02b-b3-post.hlsl'
+          [IO.File]::WriteAllText($postFile, $post.Groups[1].Value)
+          foreach ($entry in @('PSCopy','PSEdgeAAConservative','PSEdgeAABalanced','PSAdd','PSDepthCopy')) {
+            & $fxc.FullName /nologo /T ps_5_0 /E $entry /Fo (Join-Path $env:RUNNER_TEMP "$entry.cso") $postFile
+            if ($LASTEXITCODE -ne 0) { throw "Post shader compile failed: $entry" }
+          }
+      - name: Unit test color role and sRGB transfer contract
+        shell: cmd
+        run: scripts\test-p02b-color-contract.cmd
+      - name: Verify player collision parity contract
+        shell: pwsh
+        run: |
+          $server = Get-Content src/game/g_active.cpp -Raw
+          $client = Get-Content src/cgame/cg_predict.cpp -Raw
+          $dispatch = Get-Content src/server/sv_game.cpp -Raw
+          if ($server -notmatch 'if \(dwHumanSP\) \{[\s\S]*?sys->TraceCapsule\(results, start, mins, maxs, end, passEntityNum, contentMask\);') { throw 'Human SP capsule dispatch missing' }
+          if ($client -notmatch 'cg_pmove\.trace = CG_TraceCapsule;') { throw 'Client capsule prediction missing' }
+          if ($dispatch -notmatch '::SV_Trace\(results, start, mins, maxs, end, passEntityNum, contentmask, qtrue\);') { throw 'Server capsule implementation missing' }
+          $view = Get-Content src/cgame/cg_view.cpp -Raw
+          $profile = Get-Content test-cfgs/p02-stability.cfg
+          if ($server -match 'g_dwPlayerCapsule|g_dwCollisionAudit|P02B7F_SERVER' -or $view -match 'P02B7F_CLIENT|g_dwCollisionAudit') { throw 'Temporary collision diagnostics remain' }
+          foreach ($line in @('set r_dwP02CoplanarFix 1','set r_dwP02IndependentAlbedo 3','set r_dxrNativeEdgeAA 1','set com_maxfps 75','set r_swapInterval 1')) {
+            if ($line -notin $profile) { throw "Accepted setting missing: $line" }
+          }
+          if ($profile -match 'g_dwPlayerCapsule|g_dwCollisionAudit') { throw 'Collision diagnostic mode remains' }
+          if ('set r_dxrTextureLODMode 9' -notin $profile) { throw 'Accepted F3 sampling mode missing' }
+          $keys=@('bind F1 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 1; set dw_p02CombatPerf 3; set dw_p02FramePacing 0; echo P02B9B_REFERENCE"','bind F2 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 1; set dw_p02CombatPerf 3; set dw_p02FramePacing 1; echo P02B9B_DEFER_UNUSED_AS"','bind F3 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 1; set dw_p02CombatPerf 3; set dw_p02FramePacing 2; echo P02B9B_QUEUE_RASTER"','bind F4 "set r_dxrDynamicLights 1; set r_dxrMaxLights 256; set dw_p02LightSource 1; set dw_p02CombatPerf 3; set dw_p02FramePacing 3; echo P02B9B_COMBINED"')
+          foreach ($line in $keys) { if ($line -notin $profile) { throw "Missing exact reference binding: $line" } }
+          if ('set dw_p02LightSource 0' -notin $profile -or @($profile -match '^bind F[1-4] ').Count -ne 4 -or @($profile -match '^bind F5 ').Count) { throw 'Incorrect diagnostic defaults or save binding' }
+          # DXR HLSL intentionally changes in 7G.2; candidate hash and both DXC targets are verified above.
+          $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
+          foreach ($needle in @('packedFlags &= 255u;','fixedFog?2.0:1.0','centerSample.a==2.0','sdr=saturate(sdr*atmosphere.a+atmosphere.rgb);')) {
+            if (!$ray.Contains($needle)) { throw "Fog resolve contract missing: $needle" }
+          }
+          Write-Host 'P02B production source contract PASS (not runtime collision validation)'
+      - name: Verify fog submission and coordinate contract
+        shell: pwsh
+        run: |
+          $shim = Get-Content src/opengl/gl_d3d12shim.cpp -Raw
+          $backend = Get-Content src/renderer/tr_backend.cpp -Raw
+          foreach ($needle in @('DW_Fog::equal(a.fogState,b.fogState)','DW_Fog::captureEyeZ(key.fogState,g_gl.modelStack.back().m)','const auto& fog=batch.key.fogState;','o.fogCoord = dot(gFogEyeZ, float4(i.pos, 1.0));')) {
+            if (!$shim.Contains($needle)) { throw "Fog contract missing: $needle" }
+          }
+          if ($shim.Contains('dc->fogEnabled = g_gl.fog') -or $backend.Contains('glDisable( GL_FOG );')) { throw 'Stale fog state path' }
+      - name: Verify DEF-011 fog scope and retained DXR
+        shell: pwsh
+        run: |
+          $shim = Get-Content src/opengl/gl_d3d12shim.cpp -Raw
+          $renderer = Get-Content src/renderer/tr_main.cpp -Raw
+          foreach ($needle in @('fog.finalComposition?2.0f:1.0f','if(gFogEnabled<1.5) return i.attr.x;','if(gFogEnabled<1.5) return float4(0.0,0.0,0.0,1.0);','gFogEnabled>1.5 || ComputeFogFactor(i.fogCoord)>=0.999','if(gFogEnabled<1.5) o.fogCoord=abs(o.fogCoord);')) {
+            if (!$shim.Contains($needle)) { throw "DEF-011 fog scope missing: $needle" }
+          }
+          if (!$renderer.Contains('curfog==&glfogsettings[FOG_CURRENT] && glfogNum==FOG_SERVER') -or !$renderer.Contains('glP02WorldFogCompositionui(0);')) { throw 'World fog ownership contract missing' }
+          $diff = git diff --name-only f30749b59e32e2c511fe3df39c90970bb1bd9631 HEAD -- src/game/g_active.cpp src/cgame/cg_view.cpp src/renderer/tr_world.cpp
+          if ($LASTEXITCODE -ne 0 -or $diff) { throw 'Unexpected change to accepted physics or world geometry' }
+          # The production BSP file may differ only in the opt-in diagnostic gates.
+          $oldBsp = (git show 'f30749b59e32e2c511fe3df39c90970bb1bd9631:src/renderer/tr_bsp.cpp') -join ([string][char]10)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot read accepted BSP source' }
+          $expectedBsp = $oldBsp.Replace('#include "tr_local.h"',('#include "tr_local.h"' + [char]10 + '#include "../opengl/gl_d3d12profile.h"'))
+          $expectedBsp = $expectedBsp.Replace('        ri.Printf(PRINT_ALL,"P02B7C_PAIR','        if (QD3D12_P01Enabled()) ri.Printf(PRINT_ALL,"P02B7C_PAIR').Replace('    ri.Printf(PRINT_ALL,"P02B7C_MAP','    if (QD3D12_P01Enabled()) ri.Printf(PRINT_ALL,"P02B7C_MAP')
+          $actualBsp = (Get-Content src/renderer/tr_bsp.cpp) -join ([string][char]10)
+          if ($actualBsp -cne $expectedBsp) { throw 'BSP differs beyond the three permitted diagnostic-only edits' }
+      - name: Verify native startup profile and shader invariance
+        shell: pwsh
+        run: |
+          $profile = [ordered]@{}
+          foreach ($line in @(Get-Content main/dxr_lab_common.cfg) + @(Get-Content test-cfgs/p02-stability.cfg)) {
+            if ($line -match '^\s*seta?\s+(r_[A-Za-z0-9_]+|com_maxfps)\s+([^\s"]+)\s*$') { $profile[$Matches[1]]=$Matches[2] }
+          }
+          $profile.Remove('r_dxrTextureAudit')
+          # Overlay the exact accepted candidate binding, leaving diagnostics unchanged.
+          $f4 = @(Get-Content test-cfgs/p02-stability.cfg | Where-Object { $_ -match '^bind F4 ' })
+          if ($f4.Count -ne 1) { throw 'Missing F4 reference' }
+          $overlay = [regex]::Matches($f4[0], 'set ([A-Za-z0-9_]+) ([0-9]+);')
+          if ($overlay.Count -ne 5) { throw 'Unexpected F4 overlay' }
+          foreach ($entry in $overlay) { $profile[$entry.Groups[1].Value] = $entry.Groups[2].Value }
+          $native = Get-Content src/qcommon/dw_p02_native_profile.h -Raw
+          $entries = [regex]::Matches($native,'\{"([^"]+)", "([^"]+)"\}')
+          if ($entries.Count -ne $profile.Count) { throw 'Native profile count mismatch' }
+          foreach ($entry in $entries) {
+            $key=$entry.Groups[1].Value
+            if (!$profile.Contains($key) -or $profile[$key] -cne $entry.Groups[2].Value) { throw "Native profile mismatch: $key" }
+            if ($key -match '^(r_mode|r_customwidth|r_customheight|r_fullscreen|r_gamma|r_brightness|r_uiFullScreen)$') { throw "User display setting modified: $key" }
+          }
+          $common=Get-Content src/qcommon/common.cpp -Raw
+          if (!$common.Contains('DW_NativeProfile::accepted') -or !$common.Contains('Cvar_Set("logfile", "0");') -or !$common.Contains('Cvar_Set("r_dxrTextureAudit", "0");')) { throw 'Native startup contract missing' }
+          foreach ($file in @('src/opengl/gl_d3d12shim.cpp','src/opengl/gl_d3d12raylight.cpp')) {
+            $tag=if ($file.EndsWith('shim.cpp')) {'HLSL'} else {'DXRHLSL'}
+            $old = (git show ('733046921b5a1e20a7522bf3cabc0b24518964e6:' + $file)) -join [char]10
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot load accepted shader source' }
+            if ($tag -eq 'DXRHLSL') {
+              $before=('        else if (materialClass == 13u) c = float3(0.34, 0.18, 0.06); // bark')
+              if (!$old.Contains($before)) { throw 'Accepted shader fragment missing' }
+              $old=$old.Replace($before,('        else if (materialClass == 13u) c = float3(0.34, 0.18, 0.06); // bark' + [char]10 + '        else if (materialClass == 14u) c = float3(0.15, 0.65, 0.95); // cutout metal' + [char]10 + '        else if (materialClass == 15u) c = float3(0.85, 0.75, 0.55); // polished dielectric'))
+              $before=('    bool classifiedMetal = metalSurface || materialClass == 5u || materialClass == 8u;')
+              if (!$old.Contains($before)) { throw 'Accepted shader fragment missing' }
+              $old=$old.Replace($before,('    bool cutoutMetal = materialClass == 14u;' + [char]10 + '    bool classifiedMetal = metalSurface || materialClass == 5u || materialClass == 8u || cutoutMetal;'))
+              $before=('            case 7u: mapSpecScale = 0.45; mapSpecPower = 32.0; break;')
+              if (!$old.Contains($before)) { throw 'Accepted shader fragment missing' }
+              $old=$old.Replace($before,('            case 7u: mapSpecScale = 0.45; mapSpecPower = 32.0; break;' + [char]10 + '            case 15u: mapSpecScale = 0.35; mapSpecPower = 32.0; break; // polished dielectric; actual scene lights only'))
+              $before=('                // The camera fill is an ambient surrogate, not a physical flashlight.' + [char]10 + '                // Preserve only the existing first-person metallic weapon response.' + [char]10 + '                if (!classifiedMetal || !firstPersonViewModel)' + [char]10 + '                    continue;')
+              if (!$old.Contains($before)) { throw 'Accepted shader fragment missing' }
+              $old=$old.Replace($before,('                // Restore the exact accepted point response for opaque metal.' + [char]10 + '                // Cutout world geometry has a flat proxy normal: a point at the' + [char]10 + '                // viewer would paint a disk over the whole decorative grille.' + [char]10 + '                if (!classifiedMetal)' + [char]10 + '                    continue;' + [char]10 + '                if (cutoutMetal && !firstPersonViewModel)' + [char]10 + '                {' + [char]10 + '                    if (gEnableSpecular != 0 && gSpecularEnabled != 0 && gSpecularStrength > 0.0 && gCameraSpecular.x > 0.0)' + [char]10 + '                    {' + [char]10 + '                        float NoV = saturate(dot(N,V));' + [char]10 + '                        float3 R = reflect(-V,N);' + [char]10 + '                        float band = pow(saturate(abs(dot(R,float3(0.76249285,0.45749571,0.45749571)))),8.0);' + [char]10 + '                        float angular = (0.12+0.88*max(band,pow(1.0-NoV,3.0)))*(0.15+0.85*(1.0-NoV));' + [char]10 + '                        float3 tint = lerp(float3(0.16,0.16,0.16),saturate(calibratedBase),0.65);' + [char]10 + '                        float3 envSpec=tint*light.color*(intensity*0.40*gCameraSpecular.x*gSpecularStrength*angular);' + [char]10 + '                        float peak=max(envSpec.r,max(envSpec.g,envSpec.b));' + [char]10 + '                        specularAccum+=envSpec*min(1.0,0.22/max(peak,1e-5));' + [char]10 + '                    }' + [char]10 + '                    continue;' + [char]10 + '                }'))
+              $before=('case 5u: case 8u: strength = 1.0; power = 48.0; break; // metal / weapon')
+              if (!$old.Contains($before)) { throw 'Accepted shader fragment missing' }
+              $old=$old.Replace($before,('case 5u: case 8u: case 14u: strength = 1.0; power = 48.0; break; // metal / weapon / cutout metal'))
+            }
+            $now=Get-Content $file -Raw
+            $pattern='(?s)R"'+$tag+'\((.*?)\)'+$tag+'"'
+            $oldParts=[regex]::Matches(($old -replace '\r\n',[string][char]10),$pattern)
+            $newParts=[regex]::Matches(($now -replace '\r\n',[string][char]10),$pattern)
+            if (!$oldParts.Count -or $oldParts.Count -ne $newParts.Count) { throw 'Shader part count changed' }
+            for($i=0;$i -lt $oldParts.Count;$i++){if($oldParts[$i].Groups[1].Value -cne $newParts[$i].Groups[1].Value){throw "Accepted shader changed: $file"}}
+          }
+          Write-Host 'Native profile parity and exact scoped shader changes PASS'
+      - name: Verify scoped visual defect repairs
+        shell: pwsh
+        run: |
+          $cg = Get-Content src/cgame/cg_draw.cpp -Raw
+          $init = Get-Content src/renderer/tr_init.cpp -Raw
+          $be = Get-Content src/renderer/tr_backend.cpp -Raw
+          $shim = Get-Content src/opengl/gl_d3d12shim.cpp -Raw
+          $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
+          if ($cg -match 'friendInSights = qfalse;\s*return;\s*if \( cg.renderingThirdPerson') { throw 'Unconditional crosshair return remains' }
+          if (!$cg.Contains('CG_DrawWeapReticle();') -or !$cg.Contains('if ( !cg_drawCrosshair.integer )')) { throw 'Original reticle or user option lost' }
+          if (!$init.Contains('QD3D12_PreloadTexture(tr.images[i]->texnum);') -or $init.Contains('RB_ShowImages();')) { throw 'Registration still draws texture atlas' }
+          if (!$be.Contains('firstPersonViewModel != oldFirstPersonViewModel') -or !$be.Contains('DW_VisualDefects::pack(unsigned(geometryBits),unsigned(material),firstPersonViewModel)') -or !$ray.Contains('if (cutoutMetal && !firstPersonViewModel)')) { throw 'Camera specular provenance missing' }
+          if (!$shim.Contains('void QD3D12_PreloadTexture(GLuint texture)')) { throw 'Missing residency-only preload' }
+          $diff = git diff --name-only d86799bb562f94c62f3c1583202bd5848e2bf9d2 HEAD -- src/qcommon/common.cpp src/game/g_active.cpp src/cgame/cg_view.cpp src/renderer/tr_main.cpp src/renderer/tr_world.cpp src/renderer/tr_bsp.cpp src/opengl/dw_p02_fog_contract.h
+          if ($LASTEXITCODE -ne 0 -or $diff) { throw 'Accepted startup, fog, physics or world geometry modified' }
+      - name: Verify retained reticles and material/AS-only scope
+        shell: pwsh
+        run: |
+          $cg = Get-Content src/cgame/cg_draw.cpp -Raw
+          if (!$cg.Contains('CG_AimView().centered(x,y,w,h)') -or !$cg.Contains('CG_AimMask(80,560,color)') -or !$cg.Contains('CG_AimMask(0,640,color)')) { throw 'Unified reticle viewport missing' }
+          if ($cg.Contains('x + cg.refdef.x + 0.5 * ( cg.refdef.width - w )')) { throw 'Double widescreen bias remains' }
+          $changed = @(git diff --name-only 733046921b5a1e20a7522bf3cabc0b24518964e6 HEAD -- src)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted 8B source' }
+          foreach ($file in $changed) {
+            if ($file -notin @('src/opengl/opengl.h','src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','src/renderer/tr_backend.cpp','src/renderer/dw_p02_visual_defect_contract.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','src/qcommon/dw_p02_native_profile.h')) { throw "Unrelated engine change: $file" }
+          }
+      - name: Verify finalized material-stage classification
+        shell: pwsh
+        run: |
+          $be=Get-Content src/renderer/tr_backend.cpp -Raw
+          $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
+          foreach ($needle in @('st->stateBits & GLS_ATEST_BITS','TCGEN_ENVIRONMENT_MAPPED','DW_VisualDefects::refine(unsigned(material),alphaTest,environment,polishedFamily,opaqueCandidate)')) {
+            if (!$be.Contains($needle)) { throw "Material evidence contract missing: $needle" }
+          }
+          foreach ($needle in @('bool cutoutMetal = materialClass == 14u;','if (cutoutMetal && !firstPersonViewModel)','case 15u: mapSpecScale = 0.35; mapSpecPower = 32.0;','case 5u: case 8u: case 14u: strength = 1.0; power = 48.0;')) {
+            if (!$ray.Contains($needle)) { throw "Material response contract missing: $needle" }
+          }
+      - name: Verify DEF-005 scope and AS lifetime contract
+        shell: pwsh
+        run: |
+          $changed = @(git diff --name-only 5350d29f73aa0115624f2b9af7357ad63b00e437 HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare accepted source' }
+          $allowed = @('src/opengl/opengl.h','src/renderer/tr_backend.cpp','src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','.github/workflows/darkwolf-p02.yml','src/qcommon/dw_p02_native_profile.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','docs/p02/DEF005_BLAS.md')
+          foreach ($file in $changed) { if ($file -notin $allowed) { throw "Unexpected DEF005 change: $file" } }
+          $ray = Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
+          $old = (git show '5350d29f73aa0115624f2b9af7357ad63b00e437:src/opengl/gl_d3d12raylight.cpp') -join [char]10
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot load accepted AS source' }
+          foreach ($needle in @('glRaytracingWaitFenceValue(g_glRaytracingCmd.blasLastFenceValue, "BLAS input reuse")','glRaytracingWaitFenceValue(blasFenceValue, "BLAS submission", "cpu_blas_fence_wait_ms")','glRaytracingWaitFenceValue(g_glRaytracingCmd.nextFenceValue, "map unload")','DW_BLAS::resultSlice','DW_BLAS::scratchSlice','reuse.UAV.pResource = g_glRaytracingScene.blasScratchArena.resource.Get();','uav.UAV.pResource = nullptr;','DARKWOLF_DEF005_LEGACY','mesh->blasResult[0].gpuVA = page.gpuVA + info.resultOffset;','if (pooled) g_glRaytracingScene.staticBlasUpload = glRaytracingBuffer_t{};')) {
+            if (!$ray.Contains($needle)) { throw "Missing DEF005 contract: $needle" }
+          }
+          foreach ($pattern in @('(?s)static int glRaytracingBuildSceneInternal\(void\).*?(?=// Scene public API)','(?s)int glRaytracingUpdateMesh\(.*?(?=void glRaytracingDeleteMesh)','(?s)int glRaytracingBuildScene\(void\).*?(?=ID3D12Resource\* glRaytracingGetTopLevelAS)')) {
+            $a=[regex]::Match(($old -replace '\r\n',[string][char]10),$pattern)
+            $b=[regex]::Match(($ray -replace '\r\n',[string][char]10),$pattern)
+            if (!$a.Success -or !$b.Success) { throw 'Accepted TLAS or mesh function missing' }
+            $candidate=$b.Value
+            if ($pattern.Contains('glRaytracingUpdateMesh')) {
+              $marker='(?ms)^[ \t]*// P02B9A_BEGIN topology reuse[^\n]*\n.*?^[ \t]*// P02B9A_END topology reuse[^\n]*\n'
+              if ([regex]::Matches($candidate,$marker).Count -ne 1) { throw 'Topology reuse scope missing' }
+              $candidate=[regex]::Replace($candidate,$marker,'')
+            }
+            if ($a.Value -cne $candidate) { throw 'Accepted TLAS or dynamic geometry outside scoped reuse changed' }
+          }
+          Write-Host 'DEF005 scope, source fences, dynamic geometry and TLAS invariance PASS'
+      - name: Verify P02B7J1 scoped opaque sampling and exact protected renderer contracts
+        shell: pwsh
+        run: |
+          $base='575c11ccd593302101d85cd018afbbb8c622ead8'
+          $changed = @(git diff --name-only $base HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare protected source' }
+          foreach ($file in $changed) {
+            if ($file -notin @('src/opengl/opengl.h','src/renderer/tr_backend.cpp','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','.github/workflows/darkwolf-p02.yml','src/qcommon/dw_p02_native_profile.h','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p02_gloss_mips.h','src/renderer/tr_shade.cpp','scripts/test-p02b-color-contract.cpp','test-cfgs/p02-stability.cfg','scripts/run-p02-windows.ps1','scripts/package-p01.ps1','docs/p02/STABILITY_RU.md')) { throw "Unexpected P02B7J change: $file" }
+          }
+          $shim=Get-Content src/opengl/gl_d3d12shim.cpp -Raw
+          $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
+          $shade=Get-Content src/renderer/tr_shade.cpp -Raw
+          if (!$ray.Contains('if (!QD3D12_P01Enabled()) return true;')) { throw 'Native Pooled default missing' }
+          foreach ($needle in @('DW_GlossMip::enabled(g_gl.p02b7jMode,role)','QD3D12_GlossDrawEligible(tex0)','QD3D12_EnsureGlossMip(*tex0)','key.tex0SrvIndex=key.textureSrvIndex[0]=tex0->p02GlossMip.srv','tmp.sysmem=tex.sysmem;','DW_GlossMip::next(prev,w,h,next)','QD3D12_RetireTexture(gloss.texture,gloss.srv)','g_gl.p02BaseSemantic<13','semantic==13||semantic==14','p02b7j_base_prepared','p02b7j_env_prepared','p02b7j_fallback','mode <= 2u ? mode : 0u','QD3D12_OpaqueMipEligible(tex0)','DW_GlossMip::opaqueTag(tag)','DW_GlossMip::baseSemantic(tag)','QD3D12_EnsureGlossMip(*tex0,true)','key.p02LinearSrv=tex0->p02OpaqueLinearMip.srv','DW_P02LinearMip(prev,w,h,next)','QD3D12_RetireTexture(opaque.texture,opaque.srv)','(!wantLegacy||haveLegacy)&&(!wantLinear||haveLinear)','p02b7j1_opaque_legacy','p02b7j1_opaque_linear','p02b7j1_opaque_fallback')) {
+            if (!$shim.Contains($needle)) { throw "Missing P02B7J contract: $needle" }
+          }
+          foreach ($needle in @('RB_P02GlossSamplingRole','env->bundle[0].tcGen!=TCGEN_ENVIRONMENT_MAPPED','GLS_SRCBLEND_ONE_MINUS_DST_ALPHA|GLS_DSTBLEND_ONE','GLS_SRCBLEND_DST_COLOR|GLS_DSTBLEND_ONE_MINUS_DST_ALPHA','baseSemantic?RB_P02TagOpaqueMip(baseSemantic):glossRole','glP02BaseSemanticui(0);','RB_P02TagOpaqueMip','!tess.shader->noMipMaps','return semantic|16u;')) {
+            if (!$shade.Contains($needle)) { throw "Missing stage role contract: $needle" }
+          }
+          $old=(git show ($base+':src/opengl/gl_d3d12shim.cpp')) -join [char]10
+          if ($LASTEXITCODE -ne 0) { throw 'Protected shim unavailable' }
+          foreach ($pattern in @('(?s)static const char\* kQD3D12PostHLSL\s*=\s*R"HLSL\(.*?\)HLSL";','(?s)static void QD3D12_CreatePostRootSignature\(\)\s*\{.*?(?=static void QD3D12_CreateRootSignature)','(?s)static void QD3D12_ResolveSceneToOutputAndEnterNativePhase\(QD3D12Window& w\)\s*\{.*?(?=static bool QD3D12_SaveP02CaptureImage)')) {
+            $a=[regex]::Match(($old -replace '\r\n',[string][char]10),$pattern)
+            $b=[regex]::Match(($shim -replace '\r\n',[string][char]10),$pattern)
+            if (!$a.Success -or !$b.Success -or $a.Value.TrimEnd() -cne $b.Value.TrimEnd()) { throw 'Accepted shader, post ABI or late pass order changed' }
+          }
+          $runner=Get-Content scripts/run-p02-windows.ps1 -Raw
+          if (!$runner.Contains('Remove-Item Env:DARKWOLF_DEF005_LEGACY')) { throw 'Diagnostic launcher must retain Pooled BLAS' }
+          Write-Host 'P02B7J protected source, AA, original shaders, post ABI and Pooled allocation PASS'
+      - name: Verify protected runtime and read-only local stationary reference
+        shell: pwsh
+        run: |
+          $base='4101de0ae34d1b479cf3ceb2acd2496ce2c20ea6'
+          $changed=@(git diff --name-only $base HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare protected runtime' }
+          $allowed=@('src/opengl/gl_d3d12shim.cpp','src/opengl/opengl.h','src/renderer/tr_backend.cpp','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','.github/workflows/darkwolf-p02.yml','src/game/dw_p02_static_light.h','src/cgame/cg_light.cpp','src/client/cl_cgame.cpp','src/server/sv_game.cpp','scripts/test-p02b-color-contract.cpp','scripts/package-p01.ps1','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','src/qcommon/dw_p02_native_profile.h')
+          foreach ($file in $changed) {
+            if ($file -notin $allowed) { throw "Unexpected protected runtime difference: $file" }
+          }
+          $native=Get-Content src/qcommon/dw_p02_native_profile.h -Raw
+          foreach ($entry in @('{"r_dxrTextureLODMode", "9"}','{"r_dxrMaxLights", "256"}','{"dw_p02LightSource", "1"}','{"dw_p02CombatPerf", "3"}','{"dw_p02FramePacing", "3"}')) { if (!$native.Contains($entry)) { throw "Final F4 native setting missing: $entry" } }
+          $sv=Get-Content src/server/sv_game.cpp -Raw
+          $cl=Get-Content src/client/cl_cgame.cpp -Raw
+          $cg=Get-Content src/cgame/cg_light.cpp -Raw
+          foreach ($needle in @('sv.state!=SS_GAME','sv_gametype->integer!=GT_SINGLE_PLAYER','state.eType!=ET_LIGHT','state.pos.trType!=TR_STATIONARY','if(count==capacity)return -1;','record.origin[k]=state.pos.trBase[k]','SVF_NOCLIENT','SVF_SINGLECLIENT','SVF_NOTSINGLECLIENT')) {
+            if (!$sv.Contains($needle)) { throw "Missing server reference contract: $needle" }
+          }
+          foreach ($needle in @('clc.serverAddress.type!=NA_LOOPBACK','clc.demoplaying','!cl.snap.valid','Cvar_VariableIntegerValue("r_smp")','DW_StaticLight::canUse(dwStaticLightCount)','CL_DWHasStationaryLight(DW_StaticLight::id(overdraw))','overdraw=0;','if(dwLightProbeMode==3)return;','RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL','P02B7J3_STATIC')) {
+            if (!$cl.Contains($needle)) { throw "Missing local adapter contract: $needle" }
+          }
+          if (!$cg.Contains('DW_StaticLight::encode(s1->number)')) { throw 'Exact stationary ID route missing' }
+          $parent='9d6d86663124c813bc1bc9057430998ef2880c5f'
+          $increment=@(git diff --name-only $parent HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare confirmed F2 reference' }
+          $scope=@('src/opengl/gl_d3d12shim.cpp','.github/workflows/darkwolf-p02.yml','src/opengl/opengl.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/dw_def005_blas_arena.h','src/renderer/tr_backend.cpp','scripts/test-p02b-color-contract.cpp','scripts/run-p02-windows.ps1','test-cfgs/p02-stability.cfg','docs/p02/STABILITY_RU.md','src/qcommon/dw_p02_native_profile.h','src/client/cl_cgame.cpp')
+          foreach ($file in $increment) { if ($file -notin $scope) { throw "Unexpected incremental change: $file" } }
+          $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
+          $backend=Get-Content src/renderer/tr_backend.cpp -Raw
+          foreach ($needle in @('DW_BLAS::canRefit(mesh->blasBuilt!=0,mesh->forceFullBuild','DW_BLAS::destinationSlot','DW_BLAS::cacheMatches','DW_BLAS::retainDynamicUpload','mesh->forceFullBuild=true','mesh->forceFullBuild=false','glRaytracingRetainReplacedBlas(mesh->blasResult[slot])','DW_BLAS::resultSlice(resultPageSizes,info.resultBytes,info.dynamicPage[slot]','p02b9_frame_mode','p02b9_scene_lights','p02b9_dynamic_result_slices')) {
+            if (!$ray.Contains($needle)) { throw "Missing dynamic AS contract: $needle" }
+          }
+          if (!$backend.Contains('glRaytracingSetCombatPerfMode(unsigned(ri.Cvar_Get("dw_p02CombatPerf", "0", 0)->integer));')) { throw 'Combat mode routing missing' }
+          $pacingParent='029a8843692442c63f7636afdc14e0a0cfffcdee'
+          $pacingDiff=@(git diff --name-only $pacingParent HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare previous F4' }
+          foreach ($file in $pacingDiff) { if ($file -notin $scope) { throw "Unexpected 9B scope: $file" } }
+          $shim=Get-Content src/opengl/gl_d3d12shim.cpp -Raw
+          foreach ($needle in @('DW_BLAS::deferUnusedAS','g_p02DeferredAS=true','g_p02DeferredAS=false','e.shadowsEnabled || e.dynamicLightShadows || e.contactShadows','e.aoEnabled || e.skyEnabled || e.reflectionsEnabled || e.giEnabled || e.sunEnabled','g_glRaytracingCmd.queue.Get()==QD3D12_GetQueue()','p02b9b_as_resume')) {
+            if (!$ray.Contains($needle)) { throw "Missing deferred AS guard: $needle" }
+          }
+          foreach ($needle in @('glRaytracingBuildSceneForLighting(nativeQueueView,captureFrame)','glRaytracingQueueRasterBeforeLighting(nativeQueueView,captureFrame)','p02b9b_raster_queued','g_gl.upscalerBackend==QD3D12_UPSCALER_NONE','!g_gl.sceneResolvedThisFrame','else QD3D12_ExecuteMainCommandListAndWait(*g_currentWindow);')) {
+            if (!$shim.Contains($needle)) { throw "Missing raster pacing gate: $needle" }
+          }
+          $queue=[regex]::Match($shim,'(?s)static void QD3D12_SubmitRasterBeforeLighting\(QD3D12Window& w\)\s*\{.*?(?=static void QD3D12_RunRayAIDenoiseIfEnabled)')
+          if (!$queue.Success -or $queue.Value.Contains('cmdAlloc->Reset') -or $queue.Value.Contains('ResetUploadRing') -or $queue.Value.Contains('WaitRendererFence') -or !$queue.Value.Contains('fr.fenceValue=QD3D12_SignalQueue()') -or !$queue.Value.Contains('g_gl.cmdList->Reset(fr.cmdAlloc.Get(),nullptr)')) { throw 'Invalid raster queue handoff' }
+          $oldRay=(git show ($pacingParent+':src/opengl/gl_d3d12raylight.cpp')) -join [char]10
+          $oldShim=(git show ($pacingParent+':src/opengl/gl_d3d12shim.cpp')) -join [char]10
+          foreach ($pattern in @('(?s)static int glRaytracingBuildDirtyMeshesInternal\(void\).*?(?=static int glRaytracingUploadMeshBuffers\(glRaytracingMeshRecord_t\* mesh\)\s*\{)','(?s)int glRaytracingUpdateMesh\(.*?(?=void glRaytracingDeleteMesh)','(?s)int glRaytracingBuildScene\(void\).*?(?=ID3D12Resource\* glRaytracingGetTopLevelAS)')) {
+            $a=[regex]::Match(($oldRay -replace '\r\n',[string][char]10),$pattern)
+            $b=[regex]::Match(($ray -replace '\r\n',[string][char]10),$pattern)
+            if (!$a.Success -or !$b.Success -or $a.Value -cne $b.Value) { throw 'Accepted 9A build/update behavior changed' }
+          }
+          foreach ($pattern in @('(?s)static void QD3D12_ExecuteMainCommandListAndWait\(QD3D12Window& w\)\s*\{.*?\n\}','(?s)void QD3D12_EndFrame\(\)\s*\{.*?(?=void QD3D12_Present\(\))','(?s)void QD3D12_Present\(\)\s*\{.*?(?=static void QD3D12_SubmitOpenFrameNoPresentAndWait\(\))')) {
+            $a=[regex]::Match(($oldShim -replace '\r\n',[string][char]10),$pattern)
+            $b=[regex]::Match(($shim -replace '\r\n',[string][char]10),$pattern)
+            if (!$a.Success -or !$b.Success -or $a.Value -cne $b.Value) { throw 'Existing final frame, present or synchronous drain changed' }
+          }
+          Write-Host 'Previous F4 build policy, HLSL, fence lifetime, native profile and 9B gates PASS'
+      - name: Verify final production delta against exact Run 49493026637
+        shell: pwsh
+        run: |
+          $base = 'eda1386e9ff0c8e260d12b2b3aa96fa3a11ab5e6'
+          $diff = @(git diff --name-only $base HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve candidate parent' }
+          $expected = @('.github/workflows/darkwolf-p02.yml','src/qcommon/dw_p02_native_profile.h','src/client/cl_cgame.cpp','docs/p02/STABILITY_RU.md')
+          if (@(Compare-Object ($expected | Sort-Object) ($diff | Sort-Object)).Count -ne 0) { throw 'Unexpected production scope' }
+          $old = (git show ($base+':src/client/cl_cgame.cpp')) -join [char]10
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot load original client' }
+          $new = (Get-Content src/client/cl_cgame.cpp) -join [char]10
+          if ($new -cne $old.Replace('if(now-lastLog>=1000){','if(Cvar_VariableIntegerValue("logfile") && now-lastLog>=1000){')) { throw 'Unexpected client behavior change' }
+          $old = (git show ($base+':src/qcommon/dw_p02_native_profile.h')) -join [char]10
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot load original profile' }
+          $old = $old.Replace('// Accepted P02B engine graphics contract, Run 48757459996.','// P02 final F4 acceptance candidate, source Run 49493026637. Promotion pending owner test.')
+          $old = $old.Replace('{"r_dxrMaxLights", "16"},',('{"r_dxrMaxLights", "256"},' + [char]10 + '    {"dw_p02LightSource", "1"},' + [char]10 + '    {"dw_p02CombatPerf", "3"},' + [char]10 + '    {"dw_p02FramePacing", "3"},'))
+          if (((Get-Content src/qcommon/dw_p02_native_profile.h) -join [char]10) -cne $old) { throw 'Unexpected production profile change' }
+          Write-Host 'Exact F4 candidate renderer, shaders, physics, fog, geometry and diagnostic-off defaults preserved'
+      - name: Restore candidate and verify exact protected scope
+        shell: pwsh
+        run: |
+          git checkout --detach $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot restore candidate' }
+          $protected='bbc6f2612ded2a0b64273b8407362e9b06159561'
+          $base='117727c34fc00a551e1089d38fbafce4d8897b6b'
+          git merge-base --is-ancestor $protected HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Protected P03C ancestry lost' }
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Preliminary clean ancestry lost' }
+          $changed=@(git diff --name-only $base HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot compare preliminary clean' }
+          $expected=@('src/qcommon/dw_p02_native_profile.h','.github/workflows/darkwolf-p03d-final-clean.yml')
+          if (@(Compare-Object ($expected | Sort-Object) ($changed | Sort-Object)).Count -ne 0) { throw 'Unexpected P03D23 scope' }
+          $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
+          $old=(git show ($base+':src/opengl/gl_d3d12raylight.cpp')) -join [char]10
+          if (($old -replace '\r\n',[string][char]10).TrimEnd() -cne ($ray -replace '\r\n',[string][char]10).TrimEnd()) { throw 'Unapproved ray source change' }
+          $a=[regex]::Matches(($old -replace '\r\n',[string][char]10),'(?s)R"DXRHLSL\((.*?)\)DXRHLSL"')
+          $b=[regex]::Matches(($ray -replace '\r\n',[string][char]10),'(?s)R"DXRHLSL\((.*?)\)DXRHLSL"')
+          if ($a.Count -ne 9 -or $a.Count -ne $b.Count) { throw 'Shader count changed' }
+          for ($i=0;$i -lt $a.Count;$i++){if($a[$i].Groups[1].Value -cne $b[$i].Groups[1].Value){throw 'Unexpected HLSL beyond diagnostic tag'}}
+          if (!$ray.Contains('inst->p03Inactive') -or !$ray.Contains('g_glRaytracingScene.tlasNeedsRebuild=1;')) { throw 'Inactive instance gate missing' }
+          $bsp=Get-Content src/renderer/tr_bsp.cpp -Raw
+          foreach ($needle in @('DW_P03::worldOwns','DW_P03::identityInstance','R_P03SyncBrushInstances','glRaytracingSetP03InstanceActive(handle,false)','s_p03BrushModels.clear()','R_RotateForEntity(ent,nullptr,&orientation)')) { if (!$bsp.Contains($needle)) { throw "Missing ownership contract: $needle" } }
+          $backend=Get-Content src/renderer/tr_backend.cpp -Raw
+          if (!$backend.Contains('R_P03SyncBrushInstances(backEnd.refdef)') -or !$backend.Contains('R_P03BrushOwnershipActive() && R_GetModelByHandle')) { throw 'Brush route isolation missing' }
+          foreach ($needle in @('glRaytracingP03BeginAnimated','glRaytracingP03TouchAnimated','glRaytracingP03EndAnimated','g_p03bTracked.clear()','g_p03bEnabled && consumer','DW_P03B::retire')) { if (!$ray.Contains($needle)) { throw "Missing animated lifecycle: $needle" } }
+          if (!$backend.Contains('RB_P03BFinish(); // publish membership before any consuming ray dispatch') -or !$backend.Contains('DW_P03B::validIndex')) { throw 'Animated submission contract missing' }
+          $cfg=Get-Content test-cfgs/p03-geometry.cfg
+          foreach ($key in @('F1','F2','F6')) { if (@($cfg | Where-Object { $_ -match ('^bind '+$key+' .*vid_restart') }).Count -ne 1) { throw "Missing automatic reload $key" } }
+          if (@($cfg | Where-Object { $_ -match '^bind F5 ' }).Count) { throw 'Save binding modified' }
+          foreach ($needle in @('RB_P03B2CollectLate(drawSurfs,numDrawSurfs)','p03b2_late_captured','DW_P03B2::lateProxy')) { if (!$backend.Contains($needle)) { throw "Missing coverage gate: $needle" } }
+          $smoke=Get-Content src/cgame/cg_particles.cpp -Raw
+          foreach ($needle in @('DEF014_SMOKE','DW_BlackSmoke','DW_P03B2::smokeLimit','DW_P03B2::smokeFade','legacyFar','actualFar')) { if (!$smoke.Contains($needle)) { throw "Missing smoke gate: $needle" } }
+          foreach ($key in @('F10','F11')) { if (@($cfg | Where-Object { $_ -match ('^bind '+$key+' .*cg_dwSmokeRange') }).Count -ne 1) { throw "Missing smoke toggle $key" } }
+          foreach ($file in @('tr_mesh.cpp','tr_cmesh.cpp','tr_animation.cpp','tr_animation_mdr.cpp')) {
+            $source=Get-Content (Join-Path 'src/renderer' $file) -Raw
+            if (!$source.Contains('R_P03B3WantOffscreen(ent)') -or !$source.Contains('R_P03B3QueueOffscreen')) { throw "Offscreen route missing: $file" }
+          }
+          if (!$backend.Contains('RB_P03B2CollectLate(backEnd.viewParms.p03b3Offscreen,backEnd.viewParms.p03b3Count,true)')) { throw 'Offscreen submission missing' }
+          if (@($cfg | Where-Object { $_ -eq 'set cg_dwSmokeRange 1' }).Count -ne 1) { throw 'Accepted smoke default lost' }
+          foreach ($needle in @('RB_P03CSelect','RB_P03CPublish','DW_P03C::consecutive','s_p03cEntries.clear()','p03c_relocated','p03c_capacity_fallback','stable?&stable->mesh:draw.dxrMesh')) {
+            if (!$backend.Contains($needle)) { throw "Missing identity contract: $needle" }
+          }
+          if (!$bsp.Contains('R_P03CReset();')) { throw 'Missing map reset' }
+          $snap=Get-Content src/cgame/cg_snapshot.cpp -Raw
+          if (!$snap.Contains('CG_P03Tag') -or !$snap.Contains('++s_p03Generation[number]')) { throw 'Missing cgame continuity generation' }
+          $types=Get-Content src/cgame/tr_types.h -Raw
+          if (!$types.Contains('p03IdentityTag, p03Generation')) { throw 'Missing shared native identity ABI' }
+          if (@($cfg | Where-Object { $_ -eq 'set dw_p03Identity 2' }).Count -ne 1) { throw 'Missing candidate identity default' }
+          foreach ($needle in @('RB_P03C2Reclaim','DW_P03C::expired','glRaytracingP03CanReclaim','p03c2_reclaimed_meshes')) { if (!$backend.Contains($needle)) { throw "Missing reclamation gate: $needle" } }
+          foreach ($needle in @('glRaytracingP03ReclaimMesh','complete>=g_glRaytracingCmd.nextFenceValue','glRaytracingRetainReplacedBlas(mesh->blasResult[0])','glRaytracingRetainReplacedBlas(mesh->blasResult[1])')) { if (!$ray.Contains($needle)) { throw "Missing fenced resource retirement: $needle" } }
+          foreach ($needle in @('stableSlots','p03c2_brush_stable','p03c2_brush_reclaimed')) { if (!$bsp.Contains($needle)) { throw "Missing brush identity contract: $needle" } }
+          $oldProfile=(git show ($protected+':src/qcommon/dw_p02_native_profile.h')) -join [char]10
+          $oldProfile=$oldProfile.Replace('    {"cg_dwSmokeRange", "1"},',('    {"dw_p03Offscreen", "2"},' + [char]10 + '    {"dw_p03Actors", "4"},' + [char]10 + '    {"viewlog", "0"},' + [char]10 + '    {"cg_dwSmokeRange", "1"},'))
+          if ($LASTEXITCODE -ne 0 -or ((Get-Content src/qcommon/dw_p02_native_profile.h) -join [char]10) -cne $oldProfile) { throw 'Protected native profile changed' }
+          $server=Get-Content src/server/sv_game.cpp -Raw
+          $client=Get-Content src/client/cl_cgame.cpp -Raw
+          $scene=Get-Content src/renderer/tr_scene.cpp -Raw
+          foreach ($needle in @('SV_DWCollectOffscreenBrushes','present[i]','SVF_NOCLIENT','EF_NODRAW','s.modelindex2','DW_P03D::add')) { if (!$server.Contains($needle)) { throw "Missing authoritative eligibility gate: $needle" } }
+          foreach ($needle in @('NA_LOOPBACK','!clc.demoplaying','GT_SINGLE_PLAYER','CL_P03DStageBrushes(fd)','cl.snap.parseEntitiesNum','dw_p03Offscreen')) { if (!$client.Contains($needle)) { throw "Missing local-only snapshot gate: $needle" } }
+          if (!$scene.Contains('tr.refdef.p03dBrushes=s_p03dStagedBrushes') -or !$scene.Contains('s_p03dStagedBrushes=DW_P03D::Batch{}')) { throw 'Frame-local value copy missing' }
+          foreach ($needle in @('p03d_duplicate_skipped','p03d_supplemental_surfaces','DW_P03D::surfaceRoom','slot.historyValid=!supplement','record.number,optimized?161:160,modelIndex','eligibleMeshes','DW_P03D::classifySurfaces','DW_P03D::reuseComplete','p03d_no_rt_geometry','p03d_invalid_budget','p03d_unchanged_reused','p03d_admitted_bsp_surfaces')) { if (!$bsp.Contains($needle)) { throw "Missing P03D brush coverage gate: $needle" } }
+          if (@($cfg | Where-Object { $_ -eq 'set dw_p03Offscreen 2' }).Count -ne 1) { throw 'Missing P03D diagnostic default' }
+          if (!$client.Contains('DW_P03D::enabledMode(Cvar_VariableIntegerValue("dw_p03Offscreen"))')) { throw 'Client opt-in mode gate lost' }
+          $h=Get-Content src/opengl/opengl.h -Raw
+          if (!$h.Contains('GL_RAYTRACING_INSTANCE_OFFSCREEN_BRUSH = 16')) { throw 'Missing diagnostic instance tag' }
+          foreach ($mode in @('F1','F2','F6')) {
+            $value=@{'F1'=0;'F2'=2;'F6'=2}[$mode]
+            if (@($cfg | Where-Object { $_ -match ('^bind '+$mode+' .*set dw_p03Offscreen '+$value+';') }).Count -ne 1) { throw "Missing comparison mode $mode" }
+          }
+          foreach ($key in @('F1','F2','F6')) {
+            $actors=@{'F1'=0;'F2'=4;'F6'=3}[$key]
+            if (@($cfg | Where-Object { $_ -match ('^bind '+$key+' .*set dw_p03Actors '+$actors+';') }).Count -ne 1) { throw "Missing actor toggle $key" }
+          }
+          $players=Get-Content src/cgame/cg_players.cpp -Raw
+          foreach ($needle in @('CG_P03D2Geometry','cg_entities[r.number].currentValid','D2Pose','D2Attach','P03D2Submit','DW_P03D2::continuous')) { if (!$players.Contains($needle)) { throw "Missing pose gate $needle" } }
+          foreach ($file in @('tr_mesh.cpp','tr_cmesh.cpp','tr_animation.cpp','tr_animation_mdr.cpp')) {
+            if (!(Get-Content (Join-Path 'src/renderer' $file) -Raw).Contains('p03b3Offscreen=DW_P03D2::tagged')) { throw "RT-only route missing $file" }
+          }
+          if (!$server.Contains('SV_P03D2Read') -or !$scene.Contains('DW_P03D2::frameOK') -or !$backend.Contains('p03d2_bodies_surfaces')) { throw 'Missing actor bridge or counters' }
+          if (!$server.Contains('gvm->P03D21Active') -or !$client.Contains('SV_P03D21Hidden(cl.snap.messageNum') -or !$backend.Contains('p03d21_body_owners') -or !$cfg.Contains('set dw_p03Actors 4') -or !$backend.Contains('p03d22_history_surfaces') -or !(Get-Content src/server/sv_snapshot.cpp -Raw).Contains('DW_P03D2::observe')) { throw 'Missing hidden NPC pipeline' }
+          if ((git rev-parse 'HEAD^') -ne $base) { throw 'Expected direct child of Run 49987719520' }
+          if (!$backend.Contains('p03d23_body_lost') -or !(Get-Content src/renderer/tr_main.cpp -Raw).Contains('DW_P03B3::victim') -or !(Get-Content src/server/sv_snapshot.cpp -Raw).Contains('DW_P03D2::handoff')) { throw 'Budget gate missing' }
+          Write-Host 'P03D23 source scope, protected native defaults, ray source and RT-only actor route PASS'
+      - name: Verify canonical candidate Lab sources
+        shell: pwsh
+        run: ./scripts/verify-dxr-cleanvisual-rt-effects-lab.ps1
+      - name: Compile candidate diagnostic HLSL and verify packaged manifest
+        shell: pwsh
+        run: |
+          $manifest = Join-Path $env:RUNNER_TEMP 'p01-shader.json'
+          pwsh -NoProfile -File ./scripts/validate-dxr-cleanvisual-rt-effects-lab-hlsl.ps1 -CompilerPath (Join-Path $env:RUNNER_TEMP 'p01-dxc/bin/x64/dxc.exe') -ManifestPath $manifest
+          if ($LASTEXITCODE -ne 0) { throw 'DXR HLSL validation failed.' }
+          $shader = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+          # Pin the shader to the exact checked-out candidate, rather than the old P02 allowlist.
+          $source = [IO.File]::ReadAllText((Join-Path $PWD 'src/opengl/gl_d3d12raylight.cpp'))
+          $parts = [regex]::Matches($source, '(?s)R"DXRHLSL\((.*?)\)DXRHLSL"')
+          $hlsl = ($parts | ForEach-Object { $_.Groups[1].Value }) -join ''
+          $expected = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($hlsl))).ToLowerInvariant()
+          if ($parts.Count -ne 9 -or $shader.hlslSha256 -ne $expected) { throw 'Candidate shader hash mismatch' }
+      - name: P03A unit tests ownership transform and inactive slots
+        shell: cmd
+        run: scripts\test-p03a-brush-contract.cmd
+      - name: P03B1 unit tests animated membership and topology validation
+        shell: cmd
+        run: scripts\test-p03b-animated-contract.cmd
+      - name: Build x64 runtime
+        shell: pwsh
+        run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
+      - name: Package and hash stability tools
+        shell: pwsh
+        run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
+      - name: Prepare and hash single native production package
+        shell: pwsh
+        run: |
+          $dist = (Resolve-Path dist).Path
+          foreach ($file in @('RUN_P02_STABILITY.bat','run-p02-windows.ps1','main/p02-stability.cfg','STABILITY_RU.md','collect-test-windows.ps1','main/p01-common.cfg','main/dxr_lab_common.cfg')) {
+            Remove-Item -LiteralPath (Join-Path $dist $file) -ErrorAction Stop
+          }
+          $readme = @'
+          DarkWolf IceBridge P03D Final Clean Production - acceptance candidate
+          Based on Run 49987719520. Protected Run 49543693886 unchanged. No promotion.
+          Install the full set of matching binaries over a separate game copy. Start WolfSP.exe directly.
+          Persistent NPCs and offscreen brushes enabled. No test bindings, console or diagnostics by default.
+          Adaptive geometry budget enabled by default (dw_p03Actors 4).
+          '@
+          Set-Content -LiteralPath (Join-Path $dist 'README-P03D-Final-Clean.txt') -Value $readme -Encoding UTF8
+          $manifestPath = Join-Path $dist 'BUILD-MANIFEST.json'
+          $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
+          $manifest['base'] = '117727c34fc00a551e1089d38fbafce4d8897b6b'
+          $manifest['candidateSourceRun'] = '49987719520'
+          $manifest['candidateSourceCommit'] = '117727c34fc00a551e1089d38fbafce4d8897b6b'
+          $manifest['stage'] = 'P03D-Final'
+          $manifest['profile'] = 'P03D-Final native adaptive RT budget, persistent NPCs and brushes'
+          $manifest['intermediateSourceRun'] = '49543693886'
+          $manifest['intermediateSourceCommit'] = 'bbc6f2612ded2a0b64273b8407362e9b06159561'
+          $manifest['acceptance'] = 'pending-owner-acceptance-no-promotion'
+          foreach ($file in @('src/game/dw_p03d2.h','src/cgame/cg_public.h','src/game/dw_p03d_offscreen_brush.h','src/client/cl_cgame.cpp','src/renderer/tr_bsp.cpp','src/opengl/opengl.h','src/opengl/gl_d3d12raylight.cpp')) { $manifest['materializedSources'][$file]=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() }
+          $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+          $expected = @('WolfSP.exe','main/cgamex64.dll','main/qagamex64.dll','main/uix64.dll','OpenAL32.dll','dxcompiler.dll','dxil.dll','sl.common.dll','sl.interposer.dll','licenses/streamline/3rd-party-licenses.md','licenses/streamline/license.txt','BUILD-MANIFEST.json','SHA256SUMS.txt','README-P03D-Final-Clean.txt')
+          $actual = @(Get-ChildItem -LiteralPath $dist -File -Force -Recurse | ForEach-Object { $_.FullName.Substring($dist.Length+1).Replace('\','/') })
+          if (@(Compare-Object ($expected | Sort-Object) ($actual | Sort-Object)).Count -ne 0) { throw 'Unexpected native production package files' }
+          Get-ChildItem -LiteralPath $dist -File -Recurse |
+            Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object FullName | ForEach-Object {
+              '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant(), $_.FullName.Substring($dist.Length+1).Replace('\','/')
+            } | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ASCII
+      - name: Upload final clean candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: DarkWolf-P03D-Final-Clean-Production-Windows-x64-${{ matrix.configuration }}
+          path: dist/**
+          if-no-files-found: error
