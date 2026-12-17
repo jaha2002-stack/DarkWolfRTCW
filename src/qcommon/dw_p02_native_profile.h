@@ -125,6 +125,9 @@ static constexpr Setting accepted[] = {
     {"dw_p03BrushOwnership", "1"},
     {"dw_p03Animated", "3"},
     {"dw_p03Identity", "2"},
+    {"dw_p03Offscreen", "2"},
+    {"dw_p03Actors", "3"},
+    {"viewlog", "0"},
     {"cg_dwSmokeRange", "1"},
     {"cg_dwSmokeTrace", "0"},
 };
