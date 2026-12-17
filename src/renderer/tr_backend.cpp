@@ -990,7 +990,15 @@ RB_UpdateDXRMesh
 ==================
 */
 
-bool RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int startVertex, int endVertex, int startIndex, int endIndex, bool comparePose = false, bool validateGeometry = false)
+// Only the synchronous, RT-only NPC path borrows this storage. The mesh API
+// compares/copies the full vertex and index streams before returning.
+struct P03NPCScratch {
+    std::vector<glRaytracingVertex_t> vertices;
+    std::vector<uint32_t> indices;
+};
+static P03NPCScratch s_p03NPCScratch;
+static unsigned s_p03StableNPCSurfaces;
+bool RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int startVertex, int endVertex, int startIndex, int endIndex, bool comparePose = false, bool validateGeometry = false, bool npcScratch = false)
 {
 	trDXRSurface_t* surf = mesh ? mesh->Surface(surfaceId) : nullptr;
 	if (!surf)
@@ -1034,8 +1042,12 @@ bool RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 	}
 	surf->cachedFrame = currentFrame;
 
-	std::vector<glRaytracingVertex_t> vertices(vertexCount);
-	std::vector<uint32_t> indices(indexCount);
+	P03NPCScratch local;
+    auto& scratch=npcScratch?s_p03NPCScratch:local;
+    auto& vertices=scratch.vertices;
+    auto& indices=scratch.indices;
+    vertices.resize(vertexCount);
+    indices.resize(indexCount);
 
 	for (int i = 0; i < vertexCount; ++i)
 	{
@@ -1108,6 +1120,7 @@ struct P03CStats {
 static P03CStats s_p03cStats;
 void R_P03CReset()
 {
+    s_p03NPCScratch=P03NPCScratch{};
     s_p03cEntries.clear();s_p03cEpoch=0;s_p03cMode=false;s_p03c2Mode=false;
     s_p03cStats=P03CStats{};
 }
@@ -1225,17 +1238,19 @@ static void RB_UpdateDrawSurfDXR(const drawSurf_t& draw, const orientationr_t& e
 		startVertex = startIndex = 0;
     P03CEntry* stable=animated && s_p03bOpen && s_p03cMode?RB_P03CSelect(entityMatrix.modelMatrix):nullptr;
     trDXRMesh_t* mesh=stable?&stable->mesh:draw.dxrMesh;
-	const bool captured=RB_UpdateDXRMesh(mesh, backEnd.currentEntity->e.frame, draw.dxrSurfaceId,
-		startVertex, tess.numVertexes, startIndex, tess.numIndexes, animated,animated && s_p03bCandidate);
-    if(animated && s_p03bCandidate && !captured){++s_p03bFailures;return;}
 	const unsigned tag=backEnd.currentEntity->e.p03IdentityTag;
     const bool actor=animated && backEnd.refdef.p03d2Stats.enabled==2 && DW_P03D2::tagged(tag) &&
         (tag&255u)>=DW_P03_ROLE_LEGS;
+    const bool persistentNPC=actor && backEnd.refdef.p03d2Stats.persistent;
+	const bool captured=RB_UpdateDXRMesh(mesh, backEnd.currentEntity->e.frame, draw.dxrSurfaceId,
+		startVertex, tess.numVertexes, startIndex, tess.numIndexes, animated,animated && s_p03bCandidate,persistentNPC);
+    if(animated && s_p03bCandidate && !captured){++s_p03bFailures;return;}
     RB_UpdateDXRInstance(mesh, draw.dxrSurfaceId, actor?GL_RAYTRACING_INSTANCE_HIDDEN_NPC:0, entityMatrix.modelMatrix);
     if(animated && s_p03bOpen){
         auto* surface=mesh->Surface(draw.dxrSurfaceId);
         if(surface && glRaytracingP03TouchAnimated(surface->dxrInstanceHandle)){
             ++s_p03bFormats[type==SF_MD3?0:type==SF_MDC?1:type==SF_MDS?2:3];
+            if(persistentNPC && stable && stable->historyValid)++s_p03StableNPCSurfaces;
             RB_P03CPublish(stable);
         } else ++s_p03bFailures;
     }
@@ -1944,7 +1959,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
         QD3D12_P01Sample("p03c_mode",s_p03cMode?1.0:0.0);
         if(s_p03cMode){++s_p03cEpoch;s_p03cStats=P03CStats{};}
         if(s_p03bCandidate){glRaytracingP03BeginAnimated();s_p03bOpen=true;}
-        s_d2Captured=s_d2Failed=s_d2Excluded=s_d2Bodies=s_d2Objects=s_d21Owners=0;
+        s_d2Captured=s_d2Failed=s_d2Excluded=s_d2Bodies=s_d2Objects=s_d21Owners=s_p03StableNPCSurfaces=0;
         memset(s_d21Captured,0,sizeof(s_d21Captured));
         if(s_p03b2Coverage) RB_P03B2CollectLate(drawSurfs,numDrawSurfs);
         if(s_p03b3Coverage){
@@ -1955,6 +1970,11 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
             const auto& stats=backEnd.refdef.p03d2Stats;
             QD3D12_P01Sample("p03d2_enabled",double(stats.enabled));
             QD3D12_P01Sample("p03d21_body_owners",double(s_d21Owners));
+            QD3D12_P01Sample("p03d22_persistent",double(stats.persistent));
+            QD3D12_P01Sample("p03d22_carried",double(stats.carried));
+            QD3D12_P01Sample("p03d22_continued",double(stats.continued));
+            QD3D12_P01Sample("p03d22_restarted",double(stats.restarted));
+            QD3D12_P01Sample("p03d22_history_surfaces",double(s_p03StableNPCSurfaces));
             QD3D12_P01Sample("p03d21_marked",double(stats.marked));
             QD3D12_P01Sample("p03d21_unproven",double(stats.unproven));
             QD3D12_P01Sample("p03d21_blocked",double(stats.blocked));

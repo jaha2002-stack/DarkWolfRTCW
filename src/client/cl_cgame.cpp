@@ -48,7 +48,7 @@ extern qboolean SV_GetModelInfo( int clientNum, char *modelName, animModelInfo_t
 extern int SV_DWCollectStationaryLights(DW_StaticLight::Record* out,int capacity,int clientNum);
 extern void SV_DWCollectOffscreenBrushes(DW_P03D::Batch* out,const bool* present,int clientNum,const float* eye);
 extern void R_P03DStageBrushes(const DW_P03D::Batch& batch);
-extern bool SV_P03D21Hidden(int,int,int,int);
+extern int SV_P03D21Hidden(int,int,int,int);
 extern void SV_P03D2Read(DW_P03D2::Batch&,const bool*,const bool*,int,const float*);
 extern bool R_P03D2Submit(const refEntity_t*);
 extern void R_P03D2Stats(const DW_P03D2::Stats&);
@@ -877,16 +877,22 @@ public:
            Cvar_VariableIntegerValue("dw_p03Offscreen")!=2 || Cvar_VariableIntegerValue("dw_p03BrushOwnership")!=1 ||
            cl.snap.numEntities<0 || cl.snap.numEntities>MAX_PARSE_ENTITIES)return false;
         bool present[MAX_GENTITIES]{},hidden[MAX_GENTITIES]{};
-        out->adaptive=Cvar_VariableIntegerValue("dw_p03Actors")==2;
+        const int mode=Cvar_VariableIntegerValue("dw_p03Actors");
+        out->persistent=mode==3;
+        out->adaptive=mode==2 || out->persistent;
         for(int i=0;i<cl.snap.numEntities;++i){
             const auto& state=cl.parseEntities[(cl.snap.parseEntitiesNum+i)&(MAX_PARSE_ENTITIES-1)];
             const int n=state.number;
             if(n<0 || n>=MAX_GENTITIES)continue;
             present[n]=true;
             if(!out->adaptive || state.eType!=ET_PLAYER || !(state.eFlags&EF_NODRAW))continue;
-            hidden[n]=DW_P03D2::allowHidden(SV_P03D21Hidden(cl.snap.messageNum,cl.snap.serverTime,cl.snap.ps.clientNum,n),
+            const int proof=SV_P03D21Hidden(cl.snap.messageNum,cl.snap.serverTime,cl.snap.ps.clientNum,n);
+            hidden[n]=DW_P03D2::allowHidden(proof==DW_P03D2::fresh || (out->persistent && proof==DW_P03D2::carried),
                 true,state.clientNum==n,true,(state.eFlags&(EF_DEAD|EF_TAGCONNECT)) || (state.powerups&(1<<PW_INVIS)));
-            if(hidden[n])++out->marked;else ++out->unproven;
+            if(hidden[n]){
+                ++out->marked;
+                if(proof==DW_P03D2::carried)++out->carried;
+            }else ++out->unproven;
         }
         SV_P03D2Read(*out,present,hidden,cl.snap.ps.clientNum,fd->vieworg);
         return true;

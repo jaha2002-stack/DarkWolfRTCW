@@ -5616,6 +5616,7 @@ void CG_P03D2Geometry(){
     DW_P03D2::Batch batch{};
     if(!sys->P03D2Read(&cg.refdef,&batch))return;
     DW_P03D2::Stats stats{};
+    stats.persistent=batch.persistent;stats.carried=batch.carried;
     stats.marked=batch.marked;stats.unproven=batch.unproven;stats.blocked=batch.blocked;stats.hiddenEligible=batch.hiddenEligible;
     int npcCount=0;
     while(npcCount<batch.count && batch.entries[npcCount].npc)++npcCount;
@@ -5707,7 +5708,10 @@ void CG_P03D2Geometry(){
         }
         if(!submit(body,DW_P03_ROLE_LEGS))continue;
         ++stats.npc;
-        if(r.hidden)++stats.hiddenSubmitted;
+        if(r.hidden){
+            ++stats.hiddenSubmitted;
+            if(reset)++stats.restarted;else ++stats.continued;
+        }
         if(ci.isSkeletal)upper=body;
         else{
             upper.hModel=ci.torsoModel;upper.customSkin=ci.torsoSkin;

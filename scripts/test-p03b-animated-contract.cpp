@@ -7,7 +7,43 @@
 #include <map>
 #include <cassert>
 #include <cstdio>
+static void persistentNPC(){
+ using namespace DW_P03D2;
+ // Simulate 75 local snapshots/s vs 20 server updates/s over many ring wraps.
+ Stamp stamps[32]{};
+ Witness witnesses[32]{};
+ int restarted=0,retained=0,missedReference=0;
+ unsigned seen=0;
+ for(int m=1;m<=7500;++m){
+    int t=(m-1)*20/75;
+    Stamp now{17,t*50,m,0};
+    int k=m&31,j=(m-1)&31;
+    bool repeated=m>1 && now.time==stamps[j].time;
+    Witness w=observe(now,stamps[j],witnesses[j],4,0,repeated,true,true);
+    Witness ref=observe(now,stamps[j],witnesses[j],4,0,repeated,true,false);
+    assert(w.proof==(repeated?carried:fresh));
+    if(!ref.proof)++missedReference;
+    if(!continuous(seen,m,(m-1)*1000/75,m*1000/75,0,0,4))++restarted;
+    seen=m;
+    if(w.proof==carried)++retained;
+    stamps[k]=now;witnesses[k]=w;
+ }
+ assert(restarted==1 && retained==5500 && missedReference==5500);
+ const Stamp prev{17,100,31,0},now{17,100,32,0};
+ const Witness prior{fresh,4,0};
+ for(Stamp bad : {Stamp{18,100,32,0},Stamp{17,150,32,0},Stamp{17,100,33,0},Stamp{17,100,32,1}})
+    assert(!observe(bad,prev,prior,4,0,true,true,true).proof);
+ assert(!observe(now,prev,{},4,0,true,true,true).proof);
+ assert(!observe(now,prev,prior,5,0,true,true,true).proof);
+ assert(!observe(now,prev,prior,4,4,true,true,true).proof);
+ assert(!observe(now,prev,prior,4,0,true,false,true).proof);
+ assert(!observe(now,prev,prior,4,0,false,false,true).proof);
+ assert(!observe(now,prev,prior,4,0,true,true,false).proof);
+ assert(observe(now,prev,{},4,0,false,true,true).proof==fresh);
+ std::puts("P03D22 simulation 7500 snapshots, 5500 repeated, restart and invalidation PASS");
+}
 int main(){
+ persistentNPC();
  using namespace DW_P03B;
  assert(!touched(0,0)&&touched(8,8)&&!touched(7,8));
  assert(retire(true,7,8)&&!retire(false,7,8)&&!retire(true,8,8));

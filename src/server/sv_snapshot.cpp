@@ -33,13 +33,14 @@ If you have questions concerning this license or the applicable additional terms
 // Loopback-only provenance. No protocol changes and no edits to gameplay state.
 struct P03Visibility {
     DW_P03D2::Stamp stamp;
-    bool hidden[MAX_CLIENTS];
+    bool persistent;
+    DW_P03D2::Witness hidden[MAX_CLIENTS];
 };
 static P03Visibility p03Visibility[PACKET_BACKUP]{};
 static P03Visibility* p03Recording=nullptr;
-bool SV_P03D21Hidden(int message,int time,int local,int n){
+int SV_P03D21Hidden(int message,int time,int local,int n){
     const auto& frame=p03Visibility[message&PACKET_MASK];
-    return n>=0 && n<MAX_CLIENTS && frame.stamp.matches(sv.serverId,time,message,local) && frame.hidden[n];
+    return n>=0 && n<MAX_CLIENTS && frame.stamp.matches(sv.serverId,time,message,local) ? frame.hidden[n].proof : 0;
 }
 
 
@@ -518,8 +519,16 @@ notVisible:
 			const int slot=ent->s.number;
             if(p03Recording && slot>=0 && slot<MAX_CLIENTS && ent->s.clientNum==slot &&
                ent->s.eType==ET_PLAYER && (ent->r.svFlags&SVF_CASTAI) &&
-               !(ent->s.eFlags&(EF_NODRAW|EF_DEAD|EF_TAGCONNECT)) && !(ent->s.powerups&(1<<PW_INVIS)))
-                p03Recording->hidden[slot]=true;
+               !(ent->s.eFlags&(EF_DEAD|EF_TAGCONNECT)) && !(ent->s.powerups&(1<<PW_INVIS))){
+                // Loopback sends more than one snapshot per RunFrame. The first
+                // visibility pass already set EF_NODRAW on the shared entity.
+                const auto& now=p03Recording->stamp;
+                const auto& prev=p03Visibility[(unsigned(now.message)-1u)&PACKET_MASK];
+                const bool active=!p03Recording->persistent || (gvm && gvm->P03D21Active(slot));
+                p03Recording->hidden[slot]=DW_P03D2::observe(now,prev.stamp,prev.hidden[slot],
+                    ent->s.aiChar,ent->s.eFlags&EF_TELEPORT_BIT,(ent->s.eFlags&EF_NODRAW)!=0,
+                    active,p03Recording->persistent && prev.persistent);
+            }
             if ( ent->r.eventTime == svs.time ) {
 				ent->s.eFlags |= EF_NODRAW;     // don't draw, just process event
 				SV_AddEntToSnapshot( svEnt, ent, eNums );
@@ -627,11 +636,13 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 
 	// add all the entities directly visible to the eye, which
 	// may include portal entities that merge other viewpoints
-    if(client->netchan.remoteAddress.type==NA_LOOPBACK && sv_gametype->integer==GT_SINGLE_PLAYER &&
-       Cvar_VariableIntegerValue("dw_p03Actors")==2){
+    const int actorMode=client->netchan.remoteAddress.type==NA_LOOPBACK && sv_gametype->integer==GT_SINGLE_PLAYER
+        ? Cvar_VariableIntegerValue("dw_p03Actors") : 0;
+    if(actorMode==2 || actorMode==3){
         const int message=client->netchan.outgoingSequence;
         p03Recording=&p03Visibility[message&PACKET_MASK];
         *p03Recording=P03Visibility{};
+        p03Recording->persistent=actorMode==3;
         p03Recording->stamp={sv.serverId,svs.time,message,clientNum};
     }
 	SV_AddEntitiesVisibleFromPoint( org, frame, &entityNumbers, qfalse, client->netchan.remoteAddress.type == NA_LOOPBACK );
