@@ -1118,8 +1118,47 @@ struct P03CStats {
         conflicts=0,capacityFallback=0,untagged=0,stableSurfaces=0;
 };
 static P03CStats s_p03cStats;
+
+// Two adjacent main views only. P03 identity includes owner, role, model and
+// generation. A duplicate owner key cannot transfer motion to another instance.
+struct P04Transform { Mat4 mvp; int slot; };
+struct P04MotionHistory {
+    std::map<DW_P03C::Key,P04Transform> previous,current;
+    unsigned frame=0;
+    int time=0;
+    void begin(unsigned next,int now){
+        previous.swap(current);
+        current.clear();
+        if(next!=frame+1 || now<time || (unsigned(now)-unsigned(time))>250u)
+            previous.clear();
+        frame=next;time=now;
+    }
+    void select(int slot,const Mat4& projection){
+        const bool world=slot==ENTITYNUM_WORLD;
+        const auto& e=backEnd.currentEntity->e;
+        if(!world && ((e.renderfx & RF_DEPTHHACK) ||
+           !DW_P03C::valid(e.p03IdentityTag,e.p03Generation,e.p03EntityNumber,MAX_GENTITIES))){
+            QD3D12_P04Motion(nullptr,true);
+            return;
+        }
+        const DW_P03C::Key key=world?DW_P03C::Key{ENTITYNUM_WORLD,0,0,0,0,0,0}:
+            DW_P03C::Key{e.p03EntityNumber,int(e.p03IdentityTag&255u),e.hModel,
+                         e.customSkin,e.customShader,e.skinNum,e.p03Generation};
+        auto it=current.find(key);
+        if(it==current.end()){
+            Mat4 modelView;
+            memcpy(modelView.m,backEnd.or.modelMatrix,sizeof(modelView.m));
+            it=current.emplace(key,P04Transform{Mat4::Multiply(projection,modelView),slot}).first;
+        }else if(it->second.slot!=slot)it->second.slot=-1;
+        auto old=previous.find(key);
+        const bool valid=it->second.slot>=0 && old!=previous.end() && old->second.slot>=0;
+        QD3D12_P04Motion(valid?old->second.mvp.m:nullptr,true);
+    }
+};
+static P04MotionHistory s_p04Motion;
 void R_P03CReset()
 {
+    s_p04Motion=P04MotionHistory{};
     s_p03NPCScratch=P03NPCScratch{};
     s_p03cEntries.clear();s_p03cEpoch=0;s_p03cMode=false;s_p03c2Mode=false;
     s_p03cStats=P03CStats{};
@@ -1902,14 +1941,6 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 	glRaytracingLightingSetInvViewMatrix(invViewMatrix.m);
 	glRaytracingLightingSetInvViewProjMatrix(invViewProj.m);
-    if(QD3D12_P01Enabled()){
-        const bool audit=!backEnd.viewParms.isPortal &&
-            !(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)) &&
-            ri.Cvar_Get("dw_p04Audit","0",0)->integer==1;
-        QD3D12_P04View(viewProj.m,audit);
-        if(audit)QD3D12_P01Sample("p04a_debug",r_dxrDebugMode?double(r_dxrDebugMode->integer):0.0);
-    }
-
 	glRaytracingLightingSetCameraPosition(
 		backEnd.refdef.vieworg[0],
 		backEnd.refdef.vieworg[1],
@@ -1962,6 +1993,17 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
     s_p03bLate=s_p03bFailures=0;
     for(auto& count:s_p03bFormats) count=0;
     const bool mainGeometryView=!(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)) && !backEnd.viewParms.isPortal;
+    // glClear in RB_BeginDrawingView can open the frame. Bind the probe
+    // afterwards, using the same modelview as the raster world draw.
+    if(mainGeometryView) s_p04Motion.begin(backEnd.viewParms.frameCount,backEnd.refdef.time);
+    if(QD3D12_P01Enabled()){
+        const bool audit=mainGeometryView && ri.Cvar_Get("dw_p04Audit","0",0)->integer==1;
+        Mat4 rasterView;
+        memcpy(rasterView.m,backEnd.viewParms.world.modelMatrix,sizeof(rasterView.m));
+        const Mat4 rasterVP=Mat4::Multiply(proj,rasterView);
+        QD3D12_P04View(rasterVP.m,audit);
+        if(audit)QD3D12_P01Sample("p04a_debug",r_dxrDebugMode?double(r_dxrDebugMode->integer):0.0);
+    }
     if(mainGeometryView && r_dxr && r_dxr->integer){
         QD3D12_P01Sample("p03b_mode",s_p03bCandidate?1.0:0.0);
         QD3D12_P01Sample("p03b2_mode",s_p03b2Coverage?1.0:0.0);
@@ -2157,6 +2199,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 			glLoadMatrixf( backEnd.or.modelMatrix );
 			glLoadModelMatrixf(entityMatrix.modelMatrix);
+            if(mainGeometryView) s_p04Motion.select(entityNum,proj);
 
 			//
 			// change depthrange if needed
@@ -2203,7 +2246,8 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		glLoadModelMatrixf(NULL);
 	}
 
-	// go back to the world modelview matrix
+	QD3D12_P04Motion(nullptr,false);
+    // go back to the world modelview matrix
 	backEnd.currentEntity = &tr.worldEntity;
 	backEnd.refdef.floatTime = originalTime;
 	backEnd.or = backEnd.viewParms.world;
@@ -2228,6 +2272,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	// Some RTCW views have no transparent batch.  In that case the shader-sort
 	// hook above never fires, so execute DXR before 2D UI commands.
 	RB_RunRaytracedLightingPass();
+    if(mainGeometryView && QD3D12_P01Enabled()) QD3D12_P04Finish();
 
 #ifdef __MACOS__
 	Sys_PumpEvents();       // crutch up the mac's limited buffer queue size

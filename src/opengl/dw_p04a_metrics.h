@@ -7,6 +7,7 @@ struct Pixel {
 };
 static_assert(sizeof(Pixel)==128,"G-buffer probe ABI");
 struct Metrics {
+    unsigned fraction=0,outOfRange=0;
     unsigned foreground=0,invalid=0,range=0,flagError=0,weapon=0,zeroNormal=0,nonUnit=0;
     unsigned packed[16]{},validBase=0,hdr=0,fog=0,moving=0,depthMotion=0;
     unsigned projected=0,xyBad=0,mirrorBetter=0,zBad=0,quiet=0,quietZ=0;
@@ -24,7 +25,8 @@ struct Metrics {
         if(!finite4(v.pos)||!finite4(v.normal)||!finite4(v.velocity)||!finite4(v.color)||
            !finite4(v.base)||!finite4(v.baked)||!finite4(v.atmos)){++invalid;return;}
         const float flags=v.pos[3];
-        if(flags<0 || flags>65535 || flags!=std::floor(flags)){++flagError;return;}
+        if(flags<0 || flags>65535){++flagError;++outOfRange;return;}
+        if(flags!=std::floor(flags)){++flagError;++fraction;return;}
         unsigned f=unsigned(flags);
         ++packed[(f>>2)&15];fog+=(f>>8)!=0;validBase+=v.base[3]>.5f;
         const auto* n=v.normal;

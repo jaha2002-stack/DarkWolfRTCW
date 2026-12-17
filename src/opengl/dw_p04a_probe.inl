@@ -63,6 +63,7 @@ static void collect(QD3D12Window& w){
     D3D12_RANGE empty{0,0};slot.cpu->Unmap(0,&empty);
     log("p04a_samples",count);log("p04a_width",slot.width);log("p04a_height",slot.height);
     log("p04a_foreground",m.foreground);log("p04a_nonfinite",m.invalid);log("p04a_depth_range",m.range);
+    log("p04a_flag_fraction",m.fraction);log("p04a_flag_range",m.outOfRange);
     log("p04a_bad_flags",m.flagError);log("p04a_weapon",m.weapon);log("p04a_zero_normal",m.zeroNormal);
     log("p04a_nonunit",m.nonUnit);log("p04a_base_valid",m.validBase);log("p04a_hdr",m.hdr);log("p04a_fog",m.fog);
     log("p04a_moving",m.moving);log("p04a_motion_px_sum",m.motionPixels);log("p04a_motion_z",m.depthMotion);
@@ -73,7 +74,13 @@ static void collect(QD3D12Window& w){
 }
 static void record(QD3D12Window& w,ID3D12GraphicsCommandList* cl,bool valid){
     auto& a=w.audit;
-    if(!a.requested || !a.view || a.frame!=w.profileFrame || a.logged==w.profileFrame)return;
+    if(!a.requested || !a.view || a.logged==w.profileFrame)return;
+    // Scoped by P04Finish. A lazy BeginFrame can advance once after view setup.
+    if(a.frame!=w.profileFrame){
+        QD3D12_P01Sample("p04a_frame_rebind",1);
+        if(w.profileFrame!=a.frame+1)return;
+        a.frame=w.profileFrame;
+    }
     a.logged=w.profileFrame;
     QD3D12_P01Sample("p04a_ready",a.ready?1:0);
     QD3D12_P01Sample("p04a_eligible",valid?1:0);
@@ -100,8 +107,14 @@ static void record(QD3D12Window& w,ID3D12GraphicsCommandList* cl,bool valid){
         dev->CreateShaderResourceView(src[n],&srv,handle);
         handle.ptr+=dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
-    const auto saved=w.velocityBufferState[i];
-    QD3D12_TransitionResource(cl,src[2],w.velocityBufferState[i],D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    D3D12_RESOURCE_STATES* states[]={&w.positionBufferState[i],&w.normalBufferState[i],
+        &w.velocityBufferState[i],&w.sceneColorState[i],&w.p02BaseState[i],
+        &w.p02BakedState[i],&w.p02AtmosState[i],&w.depthState};
+    D3D12_RESOURCE_STATES saved[8];
+    for(unsigned n=0;n<8;n++){
+        saved[n]=*states[n];
+        QD3D12_TransitionResource(cl,src[n],*states[n],D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
     ID3D12DescriptorHeap* heap=slot.heap.Get();cl->SetDescriptorHeaps(1,&heap);
     cl->SetComputeRootSignature(a.root.Get());cl->SetPipelineState(a.pso.Get());
     cl->SetComputeRootDescriptorTable(0,heap->GetGPUDescriptorHandleForHeapStart());
@@ -112,7 +125,7 @@ static void record(QD3D12Window& w,ID3D12GraphicsCommandList* cl,bool valid){
     QD3D12_TransitionResource(cl,slot.gpu.Get(),state,D3D12_RESOURCE_STATE_COPY_SOURCE);
     cl->CopyBufferRegion(slot.cpu.Get(),0,slot.gpu.Get(),0,bytes);
     QD3D12_TransitionResource(cl,slot.gpu.Get(),state,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    QD3D12_TransitionResource(cl,src[2],w.velocityBufferState[i],saved);
+    for(unsigned n=0;n<8;n++)QD3D12_TransitionResource(cl,src[n],*states[n],saved[n]);
     heap=g_gl.srvHeap.Get();cl->SetDescriptorHeaps(1,&heap);
     slot.width=w.renderWidth;slot.height=w.renderHeight;slot.stamp=QD3D12_CurrentProfileStamp();
     memcpy(slot.matrix,a.matrix,sizeof(slot.matrix));

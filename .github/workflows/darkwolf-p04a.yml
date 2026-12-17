@@ -1,8 +1,8 @@
-name: DarkWolf P04A G-buffer Audit and Validation
+name: DarkWolf P04A.1 G-buffer Data Integrity and Motion Correction
 
 on:
   push:
-    branches: [research/p04a-gbuffer-audit]
+    branches: [research/p04a1-motion-integrity]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -447,9 +447,14 @@ jobs:
           $shim=Get-Content src/opengl/gl_d3d12shim.cpp -Raw
           if (!$shim.Contains('DW_P04A::record(') -or !$shim.Contains('DW_P04A::collect(')) { throw 'Missing audit hooks' }
           $oldShader=(git show ($base+':src/opengl/gl_d3d12shim.cpp')) -join [char]10
-          $extract='(?s)float4 BuildVelocity\(VSOut i\).*?float4 P02AtmosOutput.*?o.velocity = BuildVelocity\(i\);'
-          $original=[regex]::Match($oldShader,$extract).Value
-          if (!$original -or $original -cne [regex]::Match(($shim -replace '\r\n',[string][char]10),$extract).Value) { throw 'Raster contract drift' }
+          $parent='317124aac19c64f2a126f28cff50a8e9d06bb96b'
+          git merge-base --is-ancestor $parent HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'P04A parent missing' }
+          $oldShader=(git show ($parent+':src/opengl/gl_d3d12shim.cpp')) -join [char]10
+          $pattern='(?s)kQuakeWrapperHLSLParts\[\].*?static const std::string& QD3D12_QuakeWrapperHLSL'
+          $original=[regex]::Match($oldShader,$pattern).Value
+          $approved=$original.Replace('float4 attr : TEXCOORD5;', 'nointerpolation float4 attr : TEXCOORD5;').Replace('o.prevClip = prevClip;',('prevClip.z = 0.5 * (prevClip.z + prevClip.w);'+[char]10+'    o.prevClip = prevClip;'))
+          if (!$original -or $approved -ceq $original -or $approved -cne [regex]::Match(($shim -replace '\r\n',[string][char]10),$pattern).Value) { throw 'Unexpected raster HLSL change' }
           if (!$backend.Contains('p03d23_body_lost') -or !(Get-Content src/renderer/tr_main.cpp -Raw).Contains('DW_P03B3::victim') -or !(Get-Content src/server/sv_snapshot.cpp -Raw).Contains('DW_P03D2::handoff')) { throw 'Budget gate missing' }
           Write-Host 'P03D23 source scope, protected native defaults, ray source and RT-only actor route PASS'
       - name: Verify canonical candidate Lab sources
@@ -474,6 +479,26 @@ jobs:
       - name: P03B1 unit tests animated membership and topology validation
         shell: cmd
         run: scripts\test-p03b-animated-contract.cmd
+      - name: Compile P04A.1 candidate raster shader (FXC)
+        shell: pwsh
+        run: |
+          $src = [IO.File]::ReadAllText((Join-Path $PWD 'src/opengl/gl_d3d12shim.cpp'))
+          $m = [regex]::Match($src, '(?s)kQuakeWrapperHLSLParts\[\]\s*=\s*\{(.*?)\};\s*static const std::string& QD3D12_QuakeWrapperHLSL')
+          if (!$m.Success) { throw 'Fixed-function HLSL extraction failed' }
+          $parts = [regex]::Matches($m.Groups[1].Value, '(?s)R"HLSL\((.*?)\)HLSL"')
+          if ($parts.Count -ne 3) { throw 'Fixed-function HLSL chunk count mismatch' }
+          foreach ($part in $parts) {
+            if ([Text.Encoding]::UTF8.GetByteCount($part.Groups[1].Value) -gt 8000) { throw 'Fixed-function HLSL chunk exceeds 8000-byte limit' }
+          }
+          $hlsl = Join-Path $env:RUNNER_TEMP 'p02b-b3-sampling.hlsl'
+          [IO.File]::WriteAllText($hlsl, (($parts | ForEach-Object { $_.Groups[1].Value }) -join ''))
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter fxc.exe -Recurse | Where-Object { $_.Directory.Name -eq 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'Windows SDK FXC not found' }
+          foreach ($entry in @('PSMain','PSMainAlphaTest','PSMainUntextured','PSMainColorOnly','PSMainAlphaTestColorOnly','PSMainUntexturedColorOnly','VSMain')) {
+            $target = if ($entry -eq 'VSMain') { 'vs_5_0' } else { 'ps_5_0' }
+            & $fxc.FullName /nologo /T $target /E $entry /Fo (Join-Path $env:RUNNER_TEMP "$entry.cso") $hlsl
+            if ($LASTEXITCODE -ne 0) { throw "Fixed-function compile failed: $entry" }
+          }
       - name: P04A D3D12 WARP synthetic buffer and fence verification
         shell: cmd
         run: scripts\test-p04a.cmd
@@ -491,9 +516,9 @@ jobs:
             Remove-Item -LiteralPath (Join-Path $dist $file) -ErrorAction Stop
           }
           $readme = @'
-          DarkWolf IceBridge P04A G-buffer Audit and Validation
+          DarkWolf IceBridge P04A.1 G-buffer Data Integrity and Motion Correction
           Baseline Run 50011833843. Install all matching binaries together.
-          Start RUN_P04A.bat for telemetry. WolfSP.exe alone retains native Clean defaults.
+          Start RUN_P04A.bat for telemetry. WolfSP.exe alone runs the candidate without telemetry.
           F2 audit by default. F1 sampling off. F3 material classes. F4 normal and sampling on. F5 unchanged.
           F7 Escape1, F8 Factory, F9 Dig, F12 screenshot. Exit normally and send the ZIP from p04-results.
           '@
@@ -501,14 +526,14 @@ jobs:
           $manifestPath = Join-Path $dist 'BUILD-MANIFEST.json'
           $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
           $manifest['base'] = 'e5153ec8c97052bdd853b3a3167baad85383b56e'
-          $manifest['candidateSourceRun'] = '50011833843'
-          $manifest['candidateSourceCommit'] = 'e5153ec8c97052bdd853b3a3167baad85383b56e'
-          $manifest['stage'] = 'P04A'
-          $manifest['profile'] = 'Native P03D Clean settings and opt-in P04A G-buffer probe'
+          $manifest['candidateSourceRun'] = '50030924063'
+          $manifest['candidateSourceCommit'] = '317124aac19c64f2a126f28cff50a8e9d06bb96b'
+          $manifest['stage'] = 'P04A.1'
+          $manifest['profile'] = 'P04A.1 motion history and flat flags with opt-in G-buffer probe'
           $manifest['intermediateSourceRun'] = '49543693886'
           $manifest['intermediateSourceCommit'] = 'bbc6f2612ded2a0b64273b8407362e9b06159561'
           $manifest['acceptance'] = 'pending-owner-test'
-          foreach ($file in @('src/opengl/dw_p04a_probe.inl','src/opengl/dw_p04a_shader.h','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_slots.h','src/game/dw_p03d2.h','src/cgame/cg_public.h','src/game/dw_p03d_offscreen_brush.h','src/client/cl_cgame.cpp','src/renderer/tr_bsp.cpp','src/opengl/opengl.h','src/opengl/gl_d3d12raylight.cpp')) { $manifest['materializedSources'][$file]=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() }
+          foreach ($file in @('src/renderer/tr_backend.cpp','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p04a_probe.inl','src/opengl/dw_p04a_shader.h','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_slots.h','src/game/dw_p03d2.h','src/cgame/cg_public.h','src/game/dw_p03d_offscreen_brush.h','src/client/cl_cgame.cpp','src/renderer/tr_bsp.cpp','src/opengl/opengl.h','src/opengl/gl_d3d12raylight.cpp')) { $manifest['materializedSources'][$file]=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() }
           $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
           Copy-Item scripts/RUN_P04A.bat -Destination $dist
           Copy-Item test-cfgs/p04a.cfg -Destination (Join-Path $dist 'main')
@@ -523,6 +548,6 @@ jobs:
       - name: Upload P04A audit package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P04A-GBuffer-Audit-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P04A1-Motion-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error

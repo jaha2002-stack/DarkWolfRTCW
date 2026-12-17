@@ -1059,6 +1059,8 @@ struct GLState
 	UINT64 nextFenceValue = 1;
 
 	GLuint currentMotionObjectId = 0;
+    Mat4 p04Previous{};
+    bool p04Scoped=false,p04Valid=false;
 	float currentSurfaceRoughness = 0.5f;
 	float currentMaterialType = 0.0f;
 	UINT p02BaseSemantic = 0;
@@ -1673,7 +1675,7 @@ struct VSOut
     float fogCoord : TEXCOORD2;
     float3 worldPos : TEXCOORD3;
     float3 normal : TEXCOORD4;
-    float4 attr : TEXCOORD5;
+    nointerpolation float4 attr : TEXCOORD5;
     float4 prevClip : TEXCOORD6;
     float4 currClip : TEXCOORD7;
     float psize : PSIZE;
@@ -2028,6 +2030,7 @@ VSOut VSMain(VSIn i)
 
     o.pos = currClip;
     o.currClip = currClip;
+    prevClip.z = 0.5 * (prevClip.z + prevClip.w);
     o.prevClip = prevClip;
     // GL fragment-depth fog uses eye-space distance, never projected depth.
     o.fogCoord = dot(gFogEyeZ, float4(i.pos, 1.0));
@@ -2778,7 +2781,10 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
 	}
 	key.mvp = CurrentMVP();
 	key.motionObjectId = g_gl.currentMotionObjectId;
-	key.prevMvp = QD3D12_GetPreviousMVPForObject(key.motionObjectId, key.mvp);
+	// World draws must never inherit the last UI or portal transform.
+    key.prevMvp = g_gl.p04Scoped ?
+        (g_gl.p04Valid && !g_gl.motionHistoryReset ? g_gl.p04Previous : key.mvp) :
+        QD3D12_GetPreviousMVPForObject(key.motionObjectId, key.mvp);
 	key.modelMatrix = CurrentModelMatrix();
 	key.geometryFlag = g_gl.currentGeometryFlag;
 	key.roughness = g_gl.currentSurfaceRoughness;
@@ -2863,7 +2869,7 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
 			key.p02BaseSemantic=semantic==10?10u:11u;
 		else key.p02BaseSemantic=12u;
 	}
-	g_gl.currObjectMVPs[key.motionObjectId] = key.mvp;
+	if(!g_gl.p04Scoped) g_gl.currObjectMVPs[key.motionObjectId] = key.mvp;
 	return key;
 }
 
@@ -11549,6 +11555,30 @@ void APIENTRY glTextureLODModeui(GLuint mode)
 void APIENTRY glGeometryFlagf(GLfloat flag)
 {
 	g_gl.currentGeometryFlag = flag;
+}
+
+// If an earlier view consumed the frame's lighting pass, sample the main
+// raster separately. Never label that sample as a lighting input.
+void QD3D12_P04Finish(){
+    if(!g_currentWindow)return;
+    auto& w=*g_currentWindow;
+    auto& a=w.audit;
+    if(!a.requested || !a.view)return;
+    if(a.logged!=w.profileFrame){
+        QD3D12_P01Sample("p04a_raster_fallback",1);
+        const bool ok=g_gl.frameOpen && g_gl.frameOwner==&w && !w.isPbuffer &&
+            g_gl.framePhase==QD3D12_FRAME_LOW_RES && !g_gl.sceneResolvedThisFrame &&
+            !QD3D12_IsFinalCaptureRequested() && w.width==w.renderWidth && w.height==w.renderHeight;
+        if(ok && w.profileFrame%31==1) QD3D12_FlushQueuedBatches();
+        DW_P04A::record(w,g_gl.cmdList.Get(),ok);
+    }
+    a.view=false;
+}
+
+void QD3D12_P04Motion(const float* previous,bool mainView){
+    g_gl.p04Scoped=mainView;
+    g_gl.p04Valid=previous!=nullptr;
+    if(previous) memcpy(g_gl.p04Previous.m,previous,sizeof(g_gl.p04Previous.m));
 }
 
 void APIENTRY glMotionObjectIdui(GLuint objectId)

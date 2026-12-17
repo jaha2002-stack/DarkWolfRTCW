@@ -26,7 +26,8 @@ struct QD3D12Window{
     UINT64 profileFrame=1;
     ComPtr<ID3D12Resource> positionBuffers[2],normalBuffers[2],velocityBuffers[2],sceneColorBuffers[2],
         p02BaseBuffers[2],p02BakedBuffers[2],p02AtmosBuffers[2],depthBuffer;
-    D3D12_RESOURCE_STATES velocityBufferState[2]{};
+    D3D12_RESOURCE_STATES velocityBufferState[2]{},positionBufferState[2]{},normalBufferState[2]{},
+        sceneColorState[2]{},p02BaseState[2]{},p02BakedState[2]{},p02AtmosState[2]{},depthState{};
 } win;
 auto* g_currentWindow=&win;
 struct {ComPtr<ID3D12Device> device;ComPtr<ID3D12Fence> fence;ComPtr<ID3D12DescriptorHeap> srvHeap;}g_gl;
@@ -53,7 +54,13 @@ int main(){
     px.screen[0]=8;px.velocity[2]=.4f;m.add(px,matrix,32,18);
     assert(m.xyBad==1 && m.mirrorBetter==1 && m.quietZ==1);
     px.pos[3]=64;m.add(px,matrix,32,18);assert(m.weapon==1 && m.projected==2);
-    px.pos[3]=.5;m.add(px,matrix,32,18);assert(m.flagError==1);
+    px.pos[3]=.5;m.add(px,matrix,32,18);assert(m.flagError==1 && m.fraction==1);
+    px.pos[3]=65536;m.add(px,matrix,32,18);assert(m.outOfRange==1 && m.flagError==2);
+    for(unsigned f=0;f<65536;f++){
+        Pixel u{};u.screen[2]=.5f;u.pos[3]=float(f);u.normal[2]=1;
+        Metrics t{};t.add(u,matrix,32,18);
+        assert(!t.flagError && t.packed[(f>>2)&15] && t.weapon==((f>>6)&1));
+    }
     px.normal[0]=std::numeric_limits<float>::quiet_NaN();m.add(px,matrix,32,18);assert(m.invalid==1);
     ComPtr<IDXGIFactory4> factory;ComPtr<IDXGIAdapter> warp;
     OK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));OK(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)));
@@ -91,7 +98,12 @@ int main(){
         else QD3D12_TransitionResource(cl.Get(),t.Get(),state,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     QD3D12_P04View(matrix,false);record(win,cl.Get(),true);assert(!a.slots[0].pending);
-    QD3D12_P04View(matrix,true);record(win,cl.Get(),true);assert(a.slots[0].pending);
+    for(auto s:{win.positionBufferState,win.normalBufferState,win.sceneColorState,win.p02BaseState,win.p02BakedState,win.p02AtmosState})
+        s[0]=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    win.depthState=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    win.profileFrame=0;QD3D12_P04View(matrix,true);win.profileFrame=1;
+    record(win,cl.Get(),true);assert(a.slots[0].pending && values.at("p04a_frame_rebind")==1);
+    record(win,cl.Get(),true);assert(!values.count("p04a_busy"));
     assert(win.velocityBufferState[0]==D3D12_RESOURCE_STATE_RENDER_TARGET);
     collect(win);assert(a.slots[0].pending);
     OK(cl->Close());ID3D12CommandList* list=cl.Get();q->ExecuteCommandLists(1,&list);OK(q->Signal(g_gl.fence.Get(),1));
