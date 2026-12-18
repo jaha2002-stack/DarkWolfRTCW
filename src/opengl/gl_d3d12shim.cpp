@@ -2056,11 +2056,14 @@ float4 P02AtmosOutput(float4 legacyColor,float fogCoord){
     float t=ComputeFogFactor(fogCoord);
     return float4(saturate(gFogColor.rgb)*(1.0-t),t);
 }
-// FP32 position.w: preserve all existing low eight geometry/material bits.
-// Upper byte is quantized fixed-function fog opacity (0 means unchanged).
+// position.w carries the legacy flags and fog plus a shader slot and semantic class.
 float P02FogGeometry(VSOut i){
-    if(gFogEnabled<1.5) return i.attr.x;
-    return i.attr.x+256.0*floor((1.0-ComputeFogFactor(i.fogCoord))*255.0+0.5);
+    uint d=(uint)i.attr.x;
+    uint fogByte=gFogEnabled<1.5 ? 0u : (uint)floor((1.0-ComputeFogFactor(i.fogCoord))*255.0+0.5);
+    if(d<128u) return float(d+(fogByte<<8u));
+    // P04B: 30 payload bits in a finite, normal FP32 bit pattern. No conversion
+    // or filtering between the MRT write and Texture2D.Load in ray generation.
+    return asfloat(0x90000000u + ((d<<8u) | fogByte));
 }
 PSOut PSMain(VSOut i)
 {

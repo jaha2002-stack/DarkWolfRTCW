@@ -1,6 +1,8 @@
 #pragma once
 struct P04Audit {
+    unsigned char expected[2048]{};
     struct Slot {
+        unsigned char expected[2048]{};
         ComPtr<ID3D12DescriptorHeap> heap;
         ComPtr<ID3D12Resource> gpu,cpu;
         QD3D12ProfileStamp stamp{};

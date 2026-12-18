@@ -1828,6 +1828,7 @@ void                       glRaytracingLightingSetAmbient(float r, float g, floa
 void                       glRaytracingLightingSetCameraPosition(float x, float y, float z);
 void QD3D12_P04Finish();
 void QD3D12_P04Motion(const float* previous,bool mainView);
+void QD3D12_P04Bind(unsigned id,unsigned semantic);
 void QD3D12_P04View(const float* matrix,bool active);
 void                       glRaytracingLightingSetInvViewProjMatrix(const float* m16);
 void                       glRaytracingLightingSetInvViewMatrix(const float* m16);

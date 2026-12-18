@@ -1,8 +1,8 @@
-name: DarkWolf P04A.1 G-buffer Data Integrity and Motion Correction
+name: DarkWolf P04B Unified Material Identity and Classification
 
 on:
   push:
-    branches: [research/p04a1-motion-integrity]
+    branches: [research/p04b-material-identity]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -368,15 +368,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Preliminary clean ancestry lost' }
           $changed=@(git diff --name-only $base HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare preliminary clean' }
-          $expected=@('src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_shader.h','src/opengl/dw_p04a_probe.inl','src/opengl/gl_d3d12shim.cpp','src/opengl/opengl.h','src/renderer/tr_backend.cpp','src/opengl/dw_p04a_slots.h','scripts/test-p04a.cpp','scripts/test-p04a.cmd','scripts/RUN_P04A.bat','scripts/run-p04a-windows.ps1','test-cfgs/p04a.cfg','docs/p04/P04A.md','.github/workflows/darkwolf-p04a.yml')
-          if (@(Compare-Object ($expected | Sort-Object) ($changed | Sort-Object)).Count -ne 0) { throw 'Unexpected P04A scope' }
+          $expected=@('src/renderer/dw_p04b.h','src/renderer/tr_local.h','src/renderer/tr_bsp.cpp','src/opengl/gl_d3d12raylight.cpp','scripts/RUN_P04B.bat','scripts/run-p04b-windows.ps1','test-cfgs/p04b.cfg','docs/p04/P04B.md','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_shader.h','src/opengl/dw_p04a_probe.inl','src/opengl/gl_d3d12shim.cpp','src/opengl/opengl.h','src/renderer/tr_backend.cpp','src/opengl/dw_p04a_slots.h','scripts/test-p04a.cpp','scripts/test-p04a.cmd','scripts/RUN_P04A.bat','scripts/run-p04a-windows.ps1','test-cfgs/p04a.cfg','docs/p04/P04A.md','.github/workflows/darkwolf-p04a.yml')
+          if (@(Compare-Object ($expected | Sort-Object) ($changed | Sort-Object)).Count -ne 0) { throw 'Unexpected P04B scope' }
           $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
-          $old=(git show ($base+':src/opengl/gl_d3d12raylight.cpp')) -join [char]10
-          if (($old -replace '\r\n',[string][char]10).TrimEnd() -cne ($ray -replace '\r\n',[string][char]10).TrimEnd()) { throw 'Unapproved ray source change' }
-          $a=[regex]::Matches(($old -replace '\r\n',[string][char]10),'(?s)R"DXRHLSL\((.*?)\)DXRHLSL"')
-          $b=[regex]::Matches(($ray -replace '\r\n',[string][char]10),'(?s)R"DXRHLSL\((.*?)\)DXRHLSL"')
-          if ($a.Count -ne 9 -or $a.Count -ne $b.Count) { throw 'Shader count changed' }
-          for ($i=0;$i -lt $a.Count;$i++){if($a[$i].Groups[1].Value -cne $b[$i].Groups[1].Value){throw 'Unexpected HLSL beyond diagnostic tag'}}
+          $parent='8fa3a12f8b8d01981bc59c24b973df599ace4114'
+          git merge-base --is-ancestor $parent HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'P04A.1 parent missing' }
+          function Confirm-Source([string]$file,[string]$hash) {
+            $raw=[IO.File]::ReadAllText((Join-Path $PWD $file)).Replace("`r`n","`n")
+            $actual=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($raw)))
+            if ($actual -ne $hash) { throw "P04B source drift in $file" }
+          }
+          Confirm-Source 'src/opengl/gl_d3d12raylight.cpp' 'c81d054996f71fc8054d56fd79195655754f80721d6cc36951116f78455882c0'
+          Confirm-Source 'src/opengl/gl_d3d12shim.cpp' 'fae52460552e1184d4d4524bae8bbc3f0a315a22289314198acf762987c72906'
+          Confirm-Source 'src/renderer/dw_p04b.h' 'dc9acd71c3bd79498365de72e1cb833b7c7ba2295dfe101b608e782cdaef1a06'
           if (!$ray.Contains('inst->p03Inactive') -or !$ray.Contains('g_glRaytracingScene.tlasNeedsRebuild=1;')) { throw 'Inactive instance gate missing' }
           $bsp=Get-Content src/renderer/tr_bsp.cpp -Raw
           foreach ($needle in @('DW_P03::worldOwns','DW_P03::identityInstance','R_P03SyncBrushInstances','glRaytracingSetP03InstanceActive(handle,false)','s_p03BrushModels.clear()','R_RotateForEntity(ent,nullptr,&orientation)')) { if (!$bsp.Contains($needle)) { throw "Missing ownership contract: $needle" } }
@@ -438,7 +443,7 @@ jobs:
           }
           if (!$server.Contains('SV_P03D2Read') -or !$scene.Contains('DW_P03D2::frameOK') -or !$backend.Contains('p03d2_bodies_surfaces')) { throw 'Missing actor bridge or counters' }
           if (!$server.Contains('gvm->P03D21Active') -or !$client.Contains('SV_P03D21Hidden(cl.snap.messageNum') -or !$backend.Contains('p03d21_body_owners') -or !$cfg.Contains('set dw_p03Actors 4') -or !$backend.Contains('p03d22_history_surfaces') -or !(Get-Content src/server/sv_snapshot.cpp -Raw).Contains('DW_P03D2::observe')) { throw 'Missing hidden NPC pipeline' }
-          $audit=Get-Content test-cfgs/p04a.cfg -Raw
+          $audit=Get-Content test-cfgs/p04b.cfg -Raw
           if (!$audit.Contains('set dw_p04Audit 1') -or $audit -match '(?im)^bind F5 ' -or $audit -match '(?im)^set dw_p03') { throw 'Invalid P04A controls' }
           $probe=Get-Content src/opengl/dw_p04a_probe.inl -Raw
           if ($probe -match 'WaitFor|SignalQueue|ExecuteCommandLists' -or !$probe.Contains('completed<slot.fenceTarget')) { throw 'Audit must be asynchronous' }
@@ -446,15 +451,7 @@ jobs:
           if ($native -cne $oldProfile) { throw 'Clean profile drift' }
           $shim=Get-Content src/opengl/gl_d3d12shim.cpp -Raw
           if (!$shim.Contains('DW_P04A::record(') -or !$shim.Contains('DW_P04A::collect(')) { throw 'Missing audit hooks' }
-          $oldShader=(git show ($base+':src/opengl/gl_d3d12shim.cpp')) -join [char]10
-          $parent='317124aac19c64f2a126f28cff50a8e9d06bb96b'
-          git merge-base --is-ancestor $parent HEAD
-          if ($LASTEXITCODE -ne 0) { throw 'P04A parent missing' }
-          $oldShader=(git show ($parent+':src/opengl/gl_d3d12shim.cpp')) -join [char]10
-          $pattern='(?s)kQuakeWrapperHLSLParts\[\].*?static const std::string& QD3D12_QuakeWrapperHLSL'
-          $original=[regex]::Match($oldShader,$pattern).Value
-          $approved=$original.Replace('float4 attr : TEXCOORD5;', 'nointerpolation float4 attr : TEXCOORD5;').Replace('o.prevClip = prevClip;',('prevClip.z = 0.5 * (prevClip.z + prevClip.w);'+[char]10+'    o.prevClip = prevClip;'))
-          if (!$original -or $approved -ceq $original -or $approved -cne [regex]::Match(($shim -replace '\r\n',[string][char]10),$pattern).Value) { throw 'Unexpected raster HLSL change' }
+          if (!$shim.Contains('nointerpolation float4 attr') -or !$shim.Contains('prevClip.z = 0.5') -or !$ray.Contains('payload>>19u')) { throw 'G-buffer contract missing' }
           if (!$backend.Contains('p03d23_body_lost') -or !(Get-Content src/renderer/tr_main.cpp -Raw).Contains('DW_P03B3::victim') -or !(Get-Content src/server/sv_snapshot.cpp -Raw).Contains('DW_P03D2::handoff')) { throw 'Budget gate missing' }
           Write-Host 'P03D23 source scope, protected native defaults, ray source and RT-only actor route PASS'
       - name: Verify canonical candidate Lab sources
@@ -479,7 +476,7 @@ jobs:
       - name: P03B1 unit tests animated membership and topology validation
         shell: cmd
         run: scripts\test-p03b-animated-contract.cmd
-      - name: Compile P04A.1 candidate raster shader (FXC)
+      - name: Compile P04B candidate raster shader (FXC)
         shell: pwsh
         run: |
           $src = [IO.File]::ReadAllText((Join-Path $PWD 'src/opengl/gl_d3d12shim.cpp'))
@@ -499,7 +496,7 @@ jobs:
             & $fxc.FullName /nologo /T $target /E $entry /Fo (Join-Path $env:RUNNER_TEMP "$entry.cso") $hlsl
             if ($LASTEXITCODE -ne 0) { throw "Fixed-function compile failed: $entry" }
           }
-      - name: P04A D3D12 WARP synthetic buffer and fence verification
+      - name: P04B D3D12 WARP synthetic buffer and fence verification
         shell: cmd
         run: scripts\test-p04a.cmd
       - name: Build x64 runtime
@@ -516,38 +513,38 @@ jobs:
             Remove-Item -LiteralPath (Join-Path $dist $file) -ErrorAction Stop
           }
           $readme = @'
-          DarkWolf IceBridge P04A.1 G-buffer Data Integrity and Motion Correction
+          DarkWolf IceBridge P04B Unified Material Identity and Classification
           Baseline Run 50011833843. Install all matching binaries together.
-          Start RUN_P04A.bat for telemetry. WolfSP.exe alone runs the candidate without telemetry.
-          F2 audit by default. F1 sampling off. F3 material classes. F4 normal and sampling on. F5 unchanged.
+          Start RUN_P04B.bat for telemetry. WolfSP.exe alone runs the candidate without telemetry.
+          F2 audit by default. F1 sampling off. F3 material classes. F4 material IDs, F2 back to normal. F5 unchanged.
           F7 Escape1, F8 Factory, F9 Dig, F12 screenshot. Exit normally and send the ZIP from p04-results.
           '@
-          Set-Content -LiteralPath (Join-Path $dist 'README-P04A.txt') -Value $readme -Encoding UTF8
+          Set-Content -LiteralPath (Join-Path $dist 'README-P04B.txt') -Value $readme -Encoding UTF8
           $manifestPath = Join-Path $dist 'BUILD-MANIFEST.json'
           $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
           $manifest['base'] = 'e5153ec8c97052bdd853b3a3167baad85383b56e'
-          $manifest['candidateSourceRun'] = '50030924063'
-          $manifest['candidateSourceCommit'] = '317124aac19c64f2a126f28cff50a8e9d06bb96b'
-          $manifest['stage'] = 'P04A.1'
-          $manifest['profile'] = 'P04A.1 motion history and flat flags with opt-in G-buffer probe'
+          $manifest['candidateSourceRun'] = '50042335454'
+          $manifest['candidateSourceCommit'] = '8fa3a12f8b8d01981bc59c24b973df599ace4114'
+          $manifest['stage'] = 'P04B'
+          $manifest['profile'] = 'P04B v1 slot and semantic class, P04A.1 optical response'
           $manifest['intermediateSourceRun'] = '49543693886'
           $manifest['intermediateSourceCommit'] = 'bbc6f2612ded2a0b64273b8407362e9b06159561'
           $manifest['acceptance'] = 'pending-owner-test'
-          foreach ($file in @('src/renderer/tr_backend.cpp','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p04a_probe.inl','src/opengl/dw_p04a_shader.h','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_slots.h','src/game/dw_p03d2.h','src/cgame/cg_public.h','src/game/dw_p03d_offscreen_brush.h','src/client/cl_cgame.cpp','src/renderer/tr_bsp.cpp','src/opengl/opengl.h','src/opengl/gl_d3d12raylight.cpp')) { $manifest['materializedSources'][$file]=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() }
+          foreach ($file in @('src/renderer/dw_p04b.h','src/renderer/tr_local.h','src/renderer/tr_backend.cpp','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p04a_probe.inl','src/opengl/dw_p04a_shader.h','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_slots.h','src/game/dw_p03d2.h','src/cgame/cg_public.h','src/game/dw_p03d_offscreen_brush.h','src/client/cl_cgame.cpp','src/renderer/tr_bsp.cpp','src/opengl/opengl.h','src/opengl/gl_d3d12raylight.cpp')) { $manifest['materializedSources'][$file]=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() }
           $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
-          Copy-Item scripts/RUN_P04A.bat -Destination $dist
-          Copy-Item test-cfgs/p04a.cfg -Destination (Join-Path $dist 'main')
-          Copy-Item docs/p04/P04A.md,scripts/run-p04a-windows.ps1 -Destination $dist
-          $expected = @('RUN_P04A.bat','main/p04a.cfg','P04A.md','run-p04a-windows.ps1','collect-test-windows.ps1','main/p01-common.cfg','main/dxr_lab_common.cfg','WolfSP.exe','main/cgamex64.dll','main/qagamex64.dll','main/uix64.dll','OpenAL32.dll','dxcompiler.dll','dxil.dll','sl.common.dll','sl.interposer.dll','licenses/streamline/3rd-party-licenses.md','licenses/streamline/license.txt','BUILD-MANIFEST.json','SHA256SUMS.txt','README-P04A.txt')
+          Copy-Item scripts/RUN_P04B.bat -Destination $dist
+          Copy-Item test-cfgs/p04b.cfg -Destination (Join-Path $dist 'main')
+          Copy-Item docs/p04/P04B.md,scripts/run-p04b-windows.ps1 -Destination $dist
+          $expected = @('RUN_P04B.bat','main/p04b.cfg','P04B.md','run-p04b-windows.ps1','collect-test-windows.ps1','main/p01-common.cfg','main/dxr_lab_common.cfg','WolfSP.exe','main/cgamex64.dll','main/qagamex64.dll','main/uix64.dll','OpenAL32.dll','dxcompiler.dll','dxil.dll','sl.common.dll','sl.interposer.dll','licenses/streamline/3rd-party-licenses.md','licenses/streamline/license.txt','BUILD-MANIFEST.json','SHA256SUMS.txt','README-P04B.txt')
           $actual = @(Get-ChildItem -LiteralPath $dist -File -Force -Recurse | ForEach-Object { $_.FullName.Substring($dist.Length+1).Replace('\','/') })
           if (@(Compare-Object ($expected | Sort-Object) ($actual | Sort-Object)).Count -ne 0) { throw 'Unexpected native production package files' }
           Get-ChildItem -LiteralPath $dist -File -Recurse |
             Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object FullName | ForEach-Object {
               '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant(), $_.FullName.Substring($dist.Length+1).Replace('\','/')
             } | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ASCII
-      - name: Upload P04A audit package
+      - name: Upload P04B audit package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P04A1-Motion-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P04B-Materials-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error

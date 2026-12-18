@@ -2971,7 +2971,14 @@ void RayGen()
     float3 worldPos = positionSample.xyz;
     float3 N = normalize(gNormalTex.Load(int3(pixel, 0)).xyz);
     float3 V = normalize(gCameraPos.xyz - worldPos);
-    uint packedFlags = (uint)max(0.0, floor(positionSample.w + 0.5));
+    // P04B unpack begin
+    uint payload=asuint(positionSample.w)-0x90000000u;
+    bool tagged=payload<0x40000000u;
+    uint slotId=tagged ? 1u+(payload>>19u) : 0u;
+    uint semantic=(payload>>15u)&15u;
+    uint packedFlags=tagged ? (((payload>>8u)&127u)|((payload&255u)<<8u))
+                            : (uint)max(0.0, floor(positionSample.w + 0.5));
+    // P04B unpack end
     uint fogQ = (packedFlags >> 8u) & 255u;
     packedFlags &= 255u;
     uint geoFlag = packedFlags & 3u;
@@ -2986,11 +2993,20 @@ void RayGen()
         return;
     }
     // V2.7: display the actual packed material, not a guessed texture color.
+    // P04B debug begin
+    if(gDebugMode==6u){
+        uint h=slotId*2654435761u;
+        float3 tint=float3(h&255u,(h>>8u)&255u,(h>>16u)&255u)/255.0;
+        gOutputTex[pixel]=float4(tagged ? 0.15+0.85*tint : float3(1,0,1),albedoSample.a);
+        return;
+    }
     if (gDebugMode == 5)
     {
+        if(tagged)materialClass=semantic;
+        // P04B debug end
         float3 c = float3(0.65, 0.05, 0.80); // missing / unknown
         if (geoFlag == GEOMETRY_FLAG_UNLIT) c = float3(1.0, 1.0, 1.0);
-        else if (geoFlag == GEOMETRY_FLAG_METAL || materialClass == 5u) c = float3(0.05, 0.55, 1.0);
+        else if ((!tagged && geoFlag == GEOMETRY_FLAG_METAL) || materialClass == 5u) c = float3(0.05, 0.55, 1.0);
         else if (materialClass == 2u) c = float3(0.55, 0.55, 0.55);
         else if (materialClass == 3u) c = float3(0.85, 0.18, 0.12);
         else if (materialClass == 4u) c = float3(0.65, 0.36, 0.10);

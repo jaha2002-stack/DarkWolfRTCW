@@ -58,9 +58,15 @@ static void collect(QD3D12Window& w){
     for(unsigned i=0;i<count;++i){
         Pixel pixel;
         memcpy(&pixel,static_cast<const unsigned char*>(data)+i*sizeof(Pixel),sizeof(Pixel));
-        m.add(pixel,slot.matrix,slot.width,slot.height);
+        m.add(pixel,slot.matrix,slot.width,slot.height,slot.expected);
     }
     D3D12_RANGE empty{0,0};slot.cpu->Unmap(0,&empty);
+    log("p04b_identified",m.identified);log("p04b_missing",m.missing);
+    log("p04b_mismatch",m.mismatch);log("p04b_unique",m.unique);
+    log("p04b_unknown",m.unknown);log("p04b_refined",m.refined);
+    for(unsigned c=0;c<16;c++){
+        char key[40];snprintf(key,sizeof(key),"p04b_semantic_%02u",c);log(key,m.semanticCounts[c]);
+    }
     log("p04a_samples",count);log("p04a_width",slot.width);log("p04a_height",slot.height);
     log("p04a_foreground",m.foreground);log("p04a_nonfinite",m.invalid);log("p04a_depth_range",m.range);
     log("p04a_flag_fraction",m.fraction);log("p04a_flag_range",m.outOfRange);
@@ -129,13 +135,18 @@ static void record(QD3D12Window& w,ID3D12GraphicsCommandList* cl,bool valid){
     heap=g_gl.srvHeap.Get();cl->SetDescriptorHeaps(1,&heap);
     slot.width=w.renderWidth;slot.height=w.renderHeight;slot.stamp=QD3D12_CurrentProfileStamp();
     memcpy(slot.matrix,a.matrix,sizeof(slot.matrix));
+    memcpy(slot.expected,a.expected,sizeof(slot.expected));
     slot.fenceTarget=QD3D12_CurrentSubmissionFenceValue();slot.pending=true;
     QD3D12_P01Sample("p04a_issued",1);
 }
+}
+void QD3D12_P04Bind(unsigned id,unsigned semantic){
+    if(g_currentWindow && g_currentWindow->audit.view && id>0 && id<=2048)
+        g_currentWindow->audit.expected[id-1]=static_cast<unsigned char>(semantic);
 }
 void QD3D12_P04View(const float* matrix,bool active){
     if(!g_currentWindow || !g_currentWindow->audit.requested)return;
     auto& a=g_currentWindow->audit;
     a.view=active;a.frame=g_currentWindow->profileFrame;
-    if(active)memcpy(a.matrix,matrix,sizeof(a.matrix));
+    if(active){memcpy(a.matrix,matrix,sizeof(a.matrix));memset(a.expected,0,sizeof(a.expected));}
 }

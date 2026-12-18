@@ -11,6 +11,49 @@
 #include <map>
 #include <memory>
 #include "../src/opengl/dw_p04a_metrics.h"
+#include "../src/renderer/dw_p04b.h"
+#include "../src/opengl/dw_p04a_metrics.h"
+#include <cassert>
+static void testP04B(){
+    using namespace DW_P04B;
+    Signature a,b,c;
+    a.path("Textures\\METAL/Beam");b.path("textures/metal/beam");c.path("textures/metal/beam2");
+    assert(a.value==b.value && a.value!=c.value);
+    assert(classify(1,0,0,"textures/x/GRANITE_1","")==2);
+    assert(classify(1,0,0,"textures/x/windowpane01","")==11);
+    assert(classify(1,0,0,"textures/x/ivy_1","")==10);
+    assert(classify(1,0,0,"textures/x/a","textures/oak_01.tga")==4);
+    assert(classify(1,0,0,"textures/x/bricks2","")==3);
+    assert(classify(1,0,0,"textures/x/chrome2","")==5);
+    assert(classify(1,0,0,"textures/x/brassiere","")==1);
+    assert(classify(1,0,0,"textures/x/glassware","")==1);
+    assert(classify(5,11,0,"textures/x/steel","")==11);
+    assert(classify(1,5,Cutout,"textures/x/wood","")==14);
+    assert(classify(1,0,Sky,"textures/x/glass","")==1);
+    assert(classify(15,0,0,"textures/x/stone","")==15);
+    unsigned char expected[2048]{};
+    float m[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    DW_P04A::Pixel px{};px.normal[2]=1;px.screen[0]=16;px.screen[1]=9;px.screen[2]=.5f;
+    for(unsigned slot=0;slot<2048;slot++)for(unsigned group=1;group<=15;group++){
+        expected[slot]=(unsigned char)group;
+        for(unsigned fogByte:{0u,1u,127u,255u}){
+            unsigned flags=(slot+group)&127u;
+            unsigned d=draw(flags,slot,group);
+            assert(unsigned(float(d))==d);
+            unsigned raw=0x90000000u+((d<<8)|fogByte);
+            std::memcpy(&px.pos[3],&raw,4);
+            assert(std::isnormal(px.pos[3]));
+            DW_P04A::Metrics t{};
+            t.add(px,m,32,18,expected);
+            assert(!t.mismatch && !t.missing && t.identified==1 && t.semanticCounts[group]==1);
+            assert(t.packed[(flags>>2)&15]==1 && t.weapon==(flags>>6) && t.fog==(fogByte!=0));
+            assert(t.seen[slot/32]==(1u<<(slot%32)));
+        }
+    }
+    expected[2047]=1;
+    DW_P04A::Metrics bad{};bad.add(px,m,32,18,expected);assert(bad.mismatch==1);
+}
+
 using Microsoft::WRL::ComPtr;
 constexpr UINT QD3D12_FrameCount=2;
 constexpr auto QD3D12_PositionFormat=DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -46,6 +89,7 @@ void QD3D12_TransitionResource(ID3D12GraphicsCommandList* cl,ID3D12Resource* r,D
 #include "../src/opengl/dw_p04a_probe.inl"
 #define OK(x) do{HRESULT hres=(x);if(FAILED(hres)){printf("D3D12 failure at %d hr=%08lx\n",__LINE__,hres);return 1;}}while(0)
 int main(){
+    testP04B();
     using namespace DW_P04A;
     float matrix[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
     Pixel px{};px.pos[0]=.5;px.pos[3]=256+20;px.normal[2]=1;px.screen[0]=24;px.screen[1]=9;px.screen[2]=.5;
@@ -79,6 +123,8 @@ int main(){
     ComPtr<ID3D12Resource>* textures[]={std::addressof(win.positionBuffers[0]),std::addressof(win.normalBuffers[0]),std::addressof(win.velocityBuffers[0]),std::addressof(win.sceneColorBuffers[0]),
         std::addressof(win.p02BaseBuffers[0]),std::addressof(win.p02BakedBuffers[0]),std::addressof(win.p02AtmosBuffers[0]),std::addressof(win.depthBuffer)};
     float colors[7][4]={{0,0,0,276},{0,0,1,.5f},{.125f,0,0,0},{1,0,0,1},{1,1,1,1},{2,1,0,1},{0,0,0,1}};
+    unsigned packedMaterial=0x90000000u+((DW_P04B::draw(20u,2047u,5u)<<8u)|1u);
+    memcpy(&colors[0][3],&packedMaterial,4);
     for(int i=0;i<8;++i){
         D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;hp.CreationNodeMask=hp.VisibleNodeMask=1;
         D3D12_RESOURCE_DESC rd{};rd.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;rd.Width=32;rd.Height=18;rd.MipLevels=rd.DepthOrArraySize=1;
@@ -102,6 +148,7 @@ int main(){
         s[0]=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     win.depthState=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     win.profileFrame=0;QD3D12_P04View(matrix,true);win.profileFrame=1;
+    QD3D12_P04Bind(2048,5);
     record(win,cl.Get(),true);assert(a.slots[0].pending && values.at("p04a_frame_rebind")==1);
     record(win,cl.Get(),true);assert(!values.count("p04a_busy"));
     assert(win.velocityBufferState[0]==D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -109,7 +156,12 @@ int main(){
     OK(cl->Close());ID3D12CommandList* list=cl.Get();q->ExecuteCommandLists(1,&list);OK(q->Signal(g_gl.fence.Get(),1));
     HANDLE event=CreateEvent(nullptr,FALSE,FALSE,nullptr);OK(g_gl.fence->SetEventOnCompletion(1,event));
     assert(WaitForSingleObject(event,30000)==WAIT_OBJECT_0);CloseHandle(event);
-    win.profileFrame=3;collect(win);
+    win.profileFrame=3;QD3D12_P04View(matrix,true);QD3D12_P04Bind(2048,11);
+    collect(win);
+    assert(values.at("p04b_identified")==576 && values.at("p04b_unique")==1);
+    assert(values.at("p04b_mismatch")==0 && values.at("p04b_missing")==0);
+    assert(values.at("p04b_semantic_05")==576);
+    puts("P04B slot/class/fog roundtrip and cross-frame registry snapshot PASS");
     for(auto key:{"p04a_samples","p04a_foreground","p04a_moving","p04a_base_valid","p04a_hdr","p04a_class_05","p04a_fog","p04a_projected"})
         assert(values.at(key)==576);
     assert(!values.at("p04a_z_outliers") && !values.at("p04a_nonfinite") && !values.at("p04a_bad_flags"));

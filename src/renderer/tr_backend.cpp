@@ -33,6 +33,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "dw_p03b3_offscreen_contract.h"
 #include "dw_p03c_identity_contract.h"
 #include <map>
+#include "dw_p04b.h"
+static unsigned RB_P04Material(shader_t* sh);
 #include <cstring>
 #include "../opengl/gl_d3d12profile.h"
 
@@ -918,7 +920,8 @@ void RB_UpdateDXRInstance(trDXRMesh_t* mesh, int surfaceId, uint32_t instanceID,
 	}
 
 	glRaytracingInstanceDesc_t desc = {};
-	desc.meshHandle = (uint32_t)surf->dxrMeshHandle;
+	surf->p04MaterialId=RB_P04Material(tess.shader);
+    desc.meshHandle = (uint32_t)surf->dxrMeshHandle;
 	desc.instanceID = instanceID;
 	if (R_GetModelByHandle(backEnd.currentEntity->e.hModel)->type == MOD_BRUSH)
 		desc.instanceID = GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH;
@@ -1539,6 +1542,55 @@ static int RB_DXRClassifySpecular(shader_t *shader)
     return material;
 }
 
+static_assert(MAX_SHADERS<=2048,"P04B shader slot width");
+static unsigned RB_P04Material(shader_t* sh){
+    using namespace DW_P04B;
+    if(!sh || unsigned(sh->index)>=MAX_SHADERS || tr.shaders[sh->index]!=sh)return 0;
+    unsigned id=unsigned(sh->index)+1;
+    if(sh->p04Class)return id;
+    const unsigned optical=RB_DXRClassifySpecular(sh);
+    unsigned bits=sh->isSky?unsigned(Sky):0u;
+    Signature sig;
+    sig.path(sh->name);sig.word(sh->surfaceFlags);sig.word(sh->contentFlags);
+    sig.word(sh->numUnfoggedPasses);
+    const char* base=nullptr;
+    for(int i=0;i<sh->numUnfoggedPasses && i<MAX_SHADER_STAGES;i++){
+        const auto* s=sh->stages[i];
+        if(!s){sig.word(~0u);continue;}
+        sig.word(s->stateBits);sig.word(s->rgbGen);sig.word(s->alphaGen);
+        if(s->stateBits&GLS_ATEST_BITS)bits|=Cutout;
+        if(s->stateBits&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS))bits|=Blend;
+        if((s->stateBits&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS))==(GLS_SRCBLEND_ONE|GLS_DSTBLEND_ONE))bits|=Add;
+        if(s->rgbGen==CGEN_VERTEX||s->rgbGen==CGEN_EXACT_VERTEX)bits|=Vertex;
+        if(s->rgbGen==CGEN_WAVEFORM)bits|=Pulsed;
+        for(int j=0;j<NUM_TEXTURE_BUNDLES;j++){
+            const auto& b=s->bundle[j];
+            if(!b.image[0]){sig.word(0);continue;}
+            sig.word(1);sig.word(b.tcGen);sig.word(b.numTexMods);sig.word(b.numImageAnimations);
+            sig.word(b.light);sig.word(b.isVideoMap);
+            if(b.light>0)bits|=Emission;
+            if(b.isVideoMap)bits|=Video;
+            if(b.tcGen==TCGEN_ENVIRONMENT_MAPPED)bits|=Environment;
+            if(b.numTexMods)bits|=Transformed;
+            if(b.numImageAnimations>1)bits|=Animated;
+            if(b.isLightmap){bits|=Baked;sig.path("$lightmap");continue;}
+            if(!base && b.tcGen!=TCGEN_ENVIRONMENT_MAPPED && b.image[0]->imgName[0]!='*')base=b.image[0]->imgName;
+            for(int k=0;k<MAX_IMAGE_ANIMATIONS && (!k||k<b.numImageAnimations);k++)
+                sig.path(b.image[k]?b.image[k]->imgName:"");
+        }
+    }
+    unsigned f=sh->surfaceFlags;
+    unsigned explicitClass=(f&SURF_GLASS)?11u:(f&SURF_METAL)?5u:(f&SURF_WOOD)?4u:
+        (f&SURF_CARPET)?6u:(f&SURF_GRASS)?10u:(f&SURF_SNOW)&&optical!=12?9u:0u;
+    sh->p04Class=classify(optical,explicitClass,bits,sh->name,base?base:"");
+    sh->p04Signature=sig.value;sh->p04Features=bits;
+    if(QD3D12_P01Enabled() && ri.Cvar_Get("dw_p04Audit","0",0)->integer)
+        ri.Printf(PRINT_ALL,"P04B_MAT id=%u key=%08x%08x class=%u optical=%u features=%x flags=%x lm=%d passes=%d shader=%s base=%s\n",
+            id,unsigned(sig.value>>32),unsigned(sig.value),sh->p04Class,optical,bits,f,sh->lightmapIndex,
+            sh->numUnfoggedPasses,sh->name,base?base:"-");
+    return id;
+}
+
 void RB_UpdateDrawSurfFlags(drawSurf_t* surf, shader_t *shader, bool firstPersonViewModel)
 {
 	GeometryFlag_t flag = surf->geoFlag;
@@ -1550,7 +1602,13 @@ void RB_UpdateDrawSurfFlags(drawSurf_t* surf, shader_t *shader, bool firstPerson
 	const int geometryBits = int(flag);
 	const bool materialAware = r_dxrMaterialSpecular && r_dxrMaterialSpecular->integer != 0;
 	const int material = materialAware && flag != GEOMETRY_FLAG_UNLIT ? RB_DXRClassifySpecular(shader) : 0;
-	glGeometryFlagf(float(DW_VisualDefects::pack(unsigned(geometryBits),unsigned(material),firstPersonViewModel)));
+	// The optical response remains the accepted P04A.1 policy. Use the
+    // resolved shader from RB_BeginSurface for the new semantic record.
+    unsigned flags=DW_VisualDefects::pack(unsigned(geometryBits),unsigned(material),firstPersonViewModel);
+    unsigned id=RB_P04Material(tess.shader);
+    unsigned semantic=id?tess.shader->p04Class:0;
+    if(id)QD3D12_P04Bind(id,semantic);
+    glGeometryFlagf(float(id?DW_P04B::draw(flags,id-1,semantic):flags));
 }
 
 void QD3D12_P01Fallback(const char* reason);

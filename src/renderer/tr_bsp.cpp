@@ -2329,6 +2329,12 @@ qboolean R_GetEntityToken( char *buffer, int size ) {
 
 typedef struct bspRaytracingMesh_s
 {
+    // Retain the source shader for live remaps, indexed by the original surface.
+    shader_t* sourceShader;
+    unsigned materialId() const {
+        const auto* sh=sourceShader && sourceShader->remappedShader?sourceShader->remappedShader:sourceShader;
+        return sh?unsigned(sh->index)+1:0;
+    }
 	glRaytracingMeshHandle_t handle;
 	int                      surfaceIndex;
 } bspRaytracingMesh_t;
@@ -2829,11 +2835,23 @@ static void R_CreateRaytracingWorldMeshes(void) {
 
 			s_bspRtMeshes[count].handle = mesh;
 			s_bspRtMeshes[count].surfaceIndex = i;
+            s_bspRtMeshes[count].sourceShader=surf->shader;
 			++count;
 		}
 	}
 
 	s_numBspRtMeshes = count;
+    if(ri.Cvar_Get("dw_p04Audit","0",0)->integer){
+        unsigned mapped=0,unique=0;
+        bool seen[MAX_SHADERS]={};
+        for(int n=0;n<count;n++){
+            const unsigned id=s_bspRtMeshes[n].materialId();
+            if(!id || id>MAX_SHADERS)continue;
+            ++mapped;
+            if(!seen[id-1]){seen[id-1]=true;++unique;}
+        }
+        ri.Printf(PRINT_ALL,"P04B_BSP map=%s meshes=%d mapped=%u unique=%u\n",s_worldData.name,count,mapped,unique);
+    }
 
     // Immutable, compact list: only successfully created RT meshes cost budget.
     // Built after BSP eligibility and mesh creation, discarded with the map.

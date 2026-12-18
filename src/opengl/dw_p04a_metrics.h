@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include <cstring>
 namespace DW_P04A {
 constexpr unsigned count=32*18;
 struct Pixel {
@@ -7,6 +8,8 @@ struct Pixel {
 };
 static_assert(sizeof(Pixel)==128,"G-buffer probe ABI");
 struct Metrics {
+    unsigned identified=0,missing=0,mismatch=0,unknown=0,refined=0,unique=0;
+    unsigned semanticCounts[16]{},seen[64]{};
     unsigned fraction=0,outOfRange=0;
     unsigned foreground=0,invalid=0,range=0,flagError=0,weapon=0,zeroNormal=0,nonUnit=0;
     unsigned packed[16]{},validBase=0,hdr=0,fog=0,moving=0,depthMotion=0;
@@ -16,7 +19,7 @@ struct Metrics {
         for(int i=0;i<4;++i)if(!std::isfinite(a[i]))return false;
         return true;
     }
-    void add(const Pixel& v,const float* m,unsigned width,unsigned height){
+    void add(const Pixel& v,const float* m,unsigned width,unsigned height,const unsigned char* expected=nullptr){
         if(!finite4(v.screen)){++invalid;return;}
         const double z=v.screen[2];
         if(z<0 || z>1){++range;return;}
@@ -24,7 +27,20 @@ struct Metrics {
         ++foreground;
         if(!finite4(v.pos)||!finite4(v.normal)||!finite4(v.velocity)||!finite4(v.color)||
            !finite4(v.base)||!finite4(v.baked)||!finite4(v.atmos)){++invalid;return;}
-        const float flags=v.pos[3];
+        float flags=v.pos[3];
+        unsigned raw=0;static_assert(sizeof(raw)==sizeof(flags),"binary32 required");
+        std::memcpy(&raw,&flags,sizeof(raw));
+        unsigned payload=raw-0x90000000u;
+        if(payload<0x40000000u){
+            unsigned slot=payload>>19u,c=(payload>>15)&15u;
+            unsigned mask=1u<<(slot&31u);
+            if(!(seen[slot/32]&mask)){seen[slot/32]|=mask;++unique;}
+            ++identified;++semanticCounts[c];unknown+=c==1;
+            mismatch+=!c || (expected && expected[slot]!=c);
+            unsigned optical=(payload>>10)&15u;
+            refined+=optical==1 && c>1;
+            flags=float(((payload>>8)&127u)|((payload&255u)<<8));
+        }else ++missing;
         if(flags<0 || flags>65535){++flagError;++outOfRange;return;}
         if(flags!=std::floor(flags)){++flagError;++fraction;return;}
         unsigned f=unsigned(flags);

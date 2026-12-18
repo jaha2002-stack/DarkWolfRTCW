@@ -69,6 +69,7 @@ struct trDXRSurface_t {
 	glRaytracingInstanceHandle_t dxrInstanceHandle;
 	glRaytracingMeshHandle_t dxrMeshHandle;
 	int cachedFrame = -1;
+    unsigned p04MaterialId=0;
 };
 
 struct trDXRMesh_t {
@@ -409,7 +410,9 @@ typedef struct shader_s {
 	qboolean explicitlyDefined;         // found in a .shader file
 
 	int surfaceFlags;                   // if explicitlyDefined, this will have SURF_* flags
-	int dxrSpecularClass;               // cached renderer-only classification, 0 = not classified
+	unsigned p04Class, p04Features;
+    unsigned long long p04Signature;
+    int dxrSpecularClass;               // cached renderer-only classification, 0 = not classified
 	int contentFlags;
 
 	qboolean entityMergable;            // merge across entites optimizable (smoke, blood)
