@@ -1,8 +1,8 @@
-name: DarkWolf P04B Unified Material Identity and Classification
+name: DarkWolf P04B.1 Material Classification and Viewport Audit
 
 on:
   push:
-    branches: [research/p04b-material-identity]
+    branches: [research/p04b1-material-audit]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -381,7 +381,17 @@ jobs:
           }
           Confirm-Source 'src/opengl/gl_d3d12raylight.cpp' 'c81d054996f71fc8054d56fd79195655754f80721d6cc36951116f78455882c0'
           Confirm-Source 'src/opengl/gl_d3d12shim.cpp' 'fae52460552e1184d4d4524bae8bbc3f0a315a22289314198acf762987c72906'
-          Confirm-Source 'src/renderer/dw_p04b.h' 'dc9acd71c3bd79498365de72e1cb833b7c7ba2295dfe101b608e782cdaef1a06'
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~1) -ne '8b814870bf19fab99ead2e914514e058fa640734') { throw 'P04B.1 parent or checkout mismatch' }
+          $delta=@(git diff --name-only HEAD~1 HEAD)
+          $scope=@('scripts/run-p04b-windows.ps1','scripts/test-p04a.cpp','src/renderer/dw_p04b.h','src/opengl/dw_p04a_probe.inl','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_slots.h','docs/p04/P04B.md','.github/workflows/darkwolf-p04a.yml')
+          if ($LASTEXITCODE -ne 0 -or @(Compare-Object ($scope | Sort-Object) ($delta | Sort-Object)).Count) { throw 'P04B.1 scope mismatch' }
+          Confirm-Source 'scripts/run-p04b-windows.ps1' 'e6edf7fe01e3ee3bd76135719ed2d8c46823e589f8239170e850084790064d55'
+          Confirm-Source 'scripts/test-p04a.cpp' '54231d31ad101dbbf27b004f02de5b3cc94f21964416cb83914058e01631d0c6'
+          Confirm-Source 'src/renderer/dw_p04b.h' '883b80c0fb8612b1d0b24a43081cdc6206d63c29a70ebb63ea9b1699db6dad1d'
+          Confirm-Source 'src/opengl/dw_p04a_probe.inl' '0a8b5ccbf8f934a596bf0d42d7eb985b51f36c00590180bfe3bdbbaf74fa5032'
+          Confirm-Source 'src/opengl/dw_p04a_metrics.h' '2df571abaabbd2535e52b8cd319979e2a1d0006a68cb141e907a798216745b4b'
+          Confirm-Source 'src/opengl/dw_p04a_slots.h' 'b8a3a58f10e702dbc0fb40768edc6a31cbff448e96c7a40d94a4600ff5286cb9'
+          Confirm-Source 'docs/p04/P04B.md' 'fcbcd27973091f33e48f41a54474c38b5069dc617918b5427cd7e93deb005ee3'
           if (!$ray.Contains('inst->p03Inactive') -or !$ray.Contains('g_glRaytracingScene.tlasNeedsRebuild=1;')) { throw 'Inactive instance gate missing' }
           $bsp=Get-Content src/renderer/tr_bsp.cpp -Raw
           foreach ($needle in @('DW_P03::worldOwns','DW_P03::identityInstance','R_P03SyncBrushInstances','glRaytracingSetP03InstanceActive(handle,false)','s_p03BrushModels.clear()','R_RotateForEntity(ent,nullptr,&orientation)')) { if (!$bsp.Contains($needle)) { throw "Missing ownership contract: $needle" } }
@@ -513,7 +523,7 @@ jobs:
             Remove-Item -LiteralPath (Join-Path $dist $file) -ErrorAction Stop
           }
           $readme = @'
-          DarkWolf IceBridge P04B Unified Material Identity and Classification
+          DarkWolf IceBridge P04B.1 Material Classification and Viewport Audit
           Baseline Run 50011833843. Install all matching binaries together.
           Start RUN_P04B.bat for telemetry. WolfSP.exe alone runs the candidate without telemetry.
           F2 audit by default. F1 sampling off. F3 material classes. F4 material IDs, F2 back to normal. F5 unchanged.
@@ -523,10 +533,10 @@ jobs:
           $manifestPath = Join-Path $dist 'BUILD-MANIFEST.json'
           $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
           $manifest['base'] = 'e5153ec8c97052bdd853b3a3167baad85383b56e'
-          $manifest['candidateSourceRun'] = '50042335454'
-          $manifest['candidateSourceCommit'] = '8fa3a12f8b8d01981bc59c24b973df599ace4114'
-          $manifest['stage'] = 'P04B'
-          $manifest['profile'] = 'P04B v1 slot and semantic class, P04A.1 optical response'
+          $manifest['candidateSourceRun'] = '50215614407'
+          $manifest['candidateSourceCommit'] = '8b814870bf19fab99ead2e914514e058fa640734'
+          $manifest['stage'] = 'P04B.1'
+          $manifest['profile'] = 'P04B.1 viewport audit, v1 slot and semantic class, P04A.1 optical response'
           $manifest['intermediateSourceRun'] = '49543693886'
           $manifest['intermediateSourceCommit'] = 'bbc6f2612ded2a0b64273b8407362e9b06159561'
           $manifest['acceptance'] = 'pending-owner-test'
@@ -545,6 +555,6 @@ jobs:
       - name: Upload P04B audit package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P04B-Materials-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P04B1-Materials-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error

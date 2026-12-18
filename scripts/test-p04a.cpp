@@ -16,6 +16,14 @@
 #include <cassert>
 static void testP04B(){
     using namespace DW_P04B;
+    assert(legacyClass(2,10,Baked,"textures/stone/mxrock1aa","textures/stone/mxrock1aa.tga")==10);
+    assert(classify(2,10,Baked,"textures/stone/mxrock1aa","textures/stone/mxrock1aa.tga")==2);
+    assert(classify(2,10,Cutout,"textures/stone/mxrock1aa","textures/stone/mxrock1aa.tga")==10);
+    assert(classify(1,10,0,"textures/props/hay","textures/props/hay.tga")==10);
+    assert(classify(1,0,Baked,"textures/awf/awf_w_m2","textures/awf/awf_w_m2.tga")==2);
+    assert(classify(1,0,Baked,"textures/rubble/floor_m01","textures/rubble/floor_m01.tga")==4);
+    assert(classify(1,0,Baked,"textures/rubble/floor_m01","textures/other.tga")==1);
+    assert(classify(1,0,Cutout,"textures/alpha/truss_m06","textures/alpha/truss_m06.tga")==14);
     Signature a,b,c;
     a.path("Textures\\METAL/Beam");b.path("textures/metal/beam");c.path("textures/metal/beam2");
     assert(a.value==b.value && a.value!=c.value);
@@ -64,6 +72,7 @@ constexpr auto QD3D12_DepthSrvFormat=DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
 struct QD3D12ProfileStamp {UINT64 frame;bool replay;};
 #include "../src/opengl/dw_p04a_slots.h"
 struct QD3D12Window{
+    D3D12_VIEWPORT viewport{0,0,32,18,0,1};
     P04Audit audit;
     UINT frameIndex=0,renderWidth=32,renderHeight=18;
     UINT64 profileFrame=1;
@@ -88,8 +97,27 @@ void QD3D12_TransitionResource(ID3D12GraphicsCommandList* cl,ID3D12Resource* r,D
 }
 #include "../src/opengl/dw_p04a_probe.inl"
 #define OK(x) do{HRESULT hres=(x);if(FAILED(hres)){printf("D3D12 failure at %d hr=%08lx\n",__LINE__,hres);return 1;}}while(0)
+static void testViewport(){
+    using namespace DW_P04A;
+    float mat[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    mat[11]=1; // Empty border has w=0 and cannot project.
+    ViewRect v{0,60,1920,960};Metrics raw{},fixed{};
+    assert(v.valid(1920,1080) && !v.valid(1280,720));
+    for(int j=0;j<18;j++)for(int i=0;i<32;i++){
+        Pixel p{};p.screen[0]=60*i+1.5f;p.screen[1]=60*j+36.5f;p.screen[2]=.5f;
+        if(j>0 && j<17){
+            p.pos[0]=p.screen[0]/960-1;p.pos[1]=1-(p.screen[1]-60)/480;
+            unsigned tag=0x90000000u+(DW_P04B::draw(8,0,2)<<8);
+            std::memcpy(&p.pos[3],&tag,4);
+        }else p.pos[2]=-1;
+        raw.add(p,mat,1920,1080);fixed.add(p,mat,1920,1080,nullptr,&v);
+    }
+    assert(raw.missing==64 && raw.xyBad==512);
+    assert(fixed.outside==64 && fixed.identified==512 && fixed.hits[0]==512 && !fixed.missing && !fixed.xyBad);
+}
 int main(){
     testP04B();
+    testViewport();
     using namespace DW_P04A;
     float matrix[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
     Pixel px{};px.pos[0]=.5;px.pos[3]=256+20;px.normal[2]=1;px.screen[0]=24;px.screen[1]=9;px.screen[2]=.5;
@@ -158,6 +186,7 @@ int main(){
     assert(WaitForSingleObject(event,30000)==WAIT_OBJECT_0);CloseHandle(event);
     win.profileFrame=3;QD3D12_P04View(matrix,true);QD3D12_P04Bind(2048,11);
     collect(win);
+    assert(values.at("p04b1_id_2048")==576 && values.at("p04b1_rect_valid")==1);
     assert(values.at("p04b_identified")==576 && values.at("p04b_unique")==1);
     assert(values.at("p04b_mismatch")==0 && values.at("p04b_missing")==0);
     assert(values.at("p04b_semantic_05")==576);

@@ -54,13 +54,26 @@ static void collect(QD3D12Window& w){
     auto log=[&](const char* key,double v){QD3D12_P01SampleAt(key,v,slot.stamp);};
     D3D12_RANGE read{0,bytes};void* data=nullptr;
     if(FAILED(slot.cpu->Map(0,&read,&data))){log("p04a_map_error",1);return;}
-    Metrics m{};
+    Metrics m{},full{};
+    const auto& r=slot.rect;
+    const bool valid=r.valid(slot.width,slot.height);
+    const bool partial=valid && (r.w!=slot.width || r.h!=slot.height);
+    log("p04b1_rect_valid",valid);log("p04b1_rect_x",r.x);log("p04b1_rect_y",r.y);
+    log("p04b1_rect_w",r.w);log("p04b1_rect_h",r.h);
     for(unsigned i=0;i<count;++i){
         Pixel pixel;
         memcpy(&pixel,static_cast<const unsigned char*>(data)+i*sizeof(Pixel),sizeof(Pixel));
-        m.add(pixel,slot.matrix,slot.width,slot.height,slot.expected);
+        if(partial)full.add(pixel,slot.matrix,slot.width,slot.height,slot.expected);
+        m.add(pixel,slot.matrix,slot.width,slot.height,slot.expected,partial?&r:nullptr);
     }
     D3D12_RANGE empty{0,0};slot.cpu->Unmap(0,&empty);
+    log("p04b1_outside",m.outside);log("p04b1_inside",count-m.outside);
+    log("p04b1_full_missing",partial?full.missing:m.missing);
+    log("p04b1_full_xy",partial?full.xyBad:m.xyBad);
+    log("p04b1_stone_to_grass",m.rockToGrass);
+    for(unsigned id=1;id<=2048;++id)if(m.hits[id-1]){
+        char key[32];snprintf(key,sizeof(key),"p04b1_id_%04u",id);log(key,m.hits[id-1]);
+    }
     log("p04b_identified",m.identified);log("p04b_missing",m.missing);
     log("p04b_mismatch",m.mismatch);log("p04b_unique",m.unique);
     log("p04b_unknown",m.unknown);log("p04b_refined",m.refined);
@@ -134,6 +147,7 @@ static void record(QD3D12Window& w,ID3D12GraphicsCommandList* cl,bool valid){
     for(unsigned n=0;n<8;n++)QD3D12_TransitionResource(cl,src[n],*states[n],saved[n]);
     heap=g_gl.srvHeap.Get();cl->SetDescriptorHeaps(1,&heap);
     slot.width=w.renderWidth;slot.height=w.renderHeight;slot.stamp=QD3D12_CurrentProfileStamp();
+    slot.rect=a.rect;
     memcpy(slot.matrix,a.matrix,sizeof(slot.matrix));
     memcpy(slot.expected,a.expected,sizeof(slot.expected));
     slot.fenceTarget=QD3D12_CurrentSubmissionFenceValue();slot.pending=true;
@@ -148,5 +162,8 @@ void QD3D12_P04View(const float* matrix,bool active){
     if(!g_currentWindow || !g_currentWindow->audit.requested)return;
     auto& a=g_currentWindow->audit;
     a.view=active;a.frame=g_currentWindow->profileFrame;
-    if(active){memcpy(a.matrix,matrix,sizeof(a.matrix));memset(a.expected,0,sizeof(a.expected));}
+    if(active){
+        const auto& vp=g_currentWindow->viewport;
+        a.rect={vp.TopLeftX,vp.TopLeftY,vp.Width,vp.Height};
+        memcpy(a.matrix,matrix,sizeof(a.matrix));memset(a.expected,0,sizeof(a.expected));}
 }

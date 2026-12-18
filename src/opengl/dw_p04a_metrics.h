@@ -7,7 +7,15 @@ struct Pixel {
     float pos[4],normal[4],velocity[4],color[4],base[4],baked[4],atmos[4],screen[4];
 };
 static_assert(sizeof(Pixel)==128,"G-buffer probe ABI");
+struct ViewRect {
+    float x=0,y=0,w=0,h=0;
+    bool valid(unsigned width,unsigned height)const{
+        return x>=0 && y>=0 && w>0 && h>0 && x+w<=width && y+h<=height;
+    }
+};
 struct Metrics {
+    unsigned short hits[2048]{};
+    unsigned outside=0,rockToGrass=0;
     unsigned identified=0,missing=0,mismatch=0,unknown=0,refined=0,unique=0;
     unsigned semanticCounts[16]{},seen[64]{};
     unsigned fraction=0,outOfRange=0;
@@ -19,8 +27,12 @@ struct Metrics {
         for(int i=0;i<4;++i)if(!std::isfinite(a[i]))return false;
         return true;
     }
-    void add(const Pixel& v,const float* m,unsigned width,unsigned height,const unsigned char* expected=nullptr){
+    void add(const Pixel& v,const float* m,unsigned width,unsigned height,const unsigned char* expected=nullptr,const ViewRect* rect=nullptr){
         if(!finite4(v.screen)){++invalid;return;}
+        if(rect && (v.screen[0]<rect->x || v.screen[1]<rect->y ||
+                    v.screen[0]>=rect->x+rect->w || v.screen[1]>=rect->y+rect->h)){
+            ++outside;return;
+        }
         const double z=v.screen[2];
         if(z<0 || z>1){++range;return;}
         if(z==0 || z==1)return;
@@ -38,6 +50,7 @@ struct Metrics {
             ++identified;++semanticCounts[c];unknown+=c==1;
             mismatch+=!c || (expected && expected[slot]!=c);
             unsigned optical=(payload>>10)&15u;
+            ++hits[slot];rockToGrass+=optical==2 && c==10;
             refined+=optical==1 && c>1;
             flags=float(((payload>>8)&127u)|((payload&255u)<<8));
         }else ++missing;
@@ -61,10 +74,11 @@ struct Metrics {
         for(int r=0;r<4;++r)c[r]=double(m[r])*v.pos[0]+double(m[r+4])*v.pos[1]+double(m[r+8])*v.pos[2]+m[r+12];
         if(!(c[3]>1e-6) || !std::isfinite(c[3]))return;
         ++projected;
-        const double x=(.5+.5*c[0]/c[3])*width,y=(.5-.5*c[1]/c[3])*height;
+        const double x=(rect?rect->x:0)+(.5+.5*c[0]/c[3])*(rect?rect->w:width);
+        const double y=(rect?rect->y:0)+(.5-.5*c[1]/c[3])*(rect?rect->h:height);
         const double ex=std::fabs(x-v.screen[0]),ey=std::fabs(y-v.screen[1]);
         xyBad+=ex>1.5 || ey>1.5;
-        mirrorBetter+=ex>1.5 && std::fabs(width-x-v.screen[0])<1.5 && ey<=1.5;
+        mirrorBetter+=ex>1.5 && std::fabs((rect?2*rect->x+rect->w:width)-x-v.screen[0])<1.5 && ey<=1.5;
         const double dz=std::fabs(.5+.5*c[2]/c[3]-z);
         zBad+=dz>.0002;depthAbs+=dz;
     }

@@ -53,7 +53,7 @@ inline unsigned hint(const char* name){
     if(std::strstr(buf,"/stone/")||std::strstr(buf,"/rock/"))return 2;
     return 1;
 }
-inline unsigned classify(unsigned optical,unsigned explicitClass,unsigned features,
+inline unsigned legacyClass(unsigned optical,unsigned explicitClass,unsigned features,
                          const char* shader,const char* resource){
     unsigned c=explicitClass?explicitClass:optical;
     if(!explicitClass && !(features&Sky) && (c==1||c==2)){
@@ -62,6 +62,52 @@ inline unsigned classify(unsigned optical,unsigned explicitClass,unsigned featur
         else if(h==3)c=3;
     }
     return c==5 && (features&Cutout)?14:c;
+}
+// Verified stock resource stems. Check both names so a remapped shader
+// cannot silently inherit a classification from a different image.
+inline bool stem(const char* path,const char* key){
+    for(;*key;++key){
+        char c=*path++;
+        if(c>='A'&&c<='Z')c=char(c+32);
+        if((c=='\\'?'/':c)!=*key)return false;
+    }
+    return !*path || *path=='.';
+}
+inline unsigned classify(unsigned optical,unsigned explicitClass,unsigned features,
+                         const char* shader,const char* resource){
+    const unsigned old=legacyClass(optical,explicitClass,features,shader,resource);
+    if(features&(Sky|Video|Add|Animated))return old;
+    // Footstep flags can describe the ground under the surface.
+    if(explicitClass==10 && optical==2 && !(features&(Cutout|Blend)) &&
+       hint(shader)==2 && hint(resource)==2)return 2;
+    if(old!=1 || explicitClass)return old;
+    struct Entry{const char* path;unsigned type;};
+    static constexpr Entry verified[]={
+        {"textures/awf/awf_w_m12",2},
+        {"textures/awf/awf_w_m2",2},
+        {"textures/awf/awf_w_m6",2},
+        {"textures/awf/awf_w_m7",2},
+        {"textures/castle_wall/castle_c46_on_grid",2},
+        {"textures/castle_wall/castle_grid_c19m",2},
+        {"textures/crypt/crypt_tablet_01",2},
+        {"textures/rubble/debri_m01",2},
+        {"textures/rubble/debri_m01d",2},
+        {"textures/rubble/debri_m01e",2},
+        {"textures/rubble/rub_wall_m03b",2},
+        {"textures/town_wall/town_c22a1burn",2},
+        {"textures/castle_door/door_c16",4},
+        {"textures/chat/wd_sr_va7",4},
+        {"textures/rubble/floor_m01",4},
+        {"textures/town_door/door_c03b",4},
+        {"textures/alpha/truss_m06",5},
+        {"textures/alpha/truss_m06a",5},
+        {"textures/props/controlpanel_c02",5},
+        {"textures/props/controlpanel_c03",5},
+    };
+    for(const auto& e:verified)
+        if(stem(resource,e.path) && stem(shader,e.path))
+            return e.type==5 && (features&Cutout)?14:e.type;
+    return old;
 }
 // The draw constant stays an exact integer representable by binary32.
 // Bits 0..6 are the accepted optical flags, 7..10 semantic class, 11..21 slot.
