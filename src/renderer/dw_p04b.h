@@ -1,6 +1,15 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
+namespace DW_P04C {
+constexpr unsigned pack(unsigned tag,unsigned id,unsigned epoch){
+    return (tag&63u)|((id<=2048?id:0u)<<6)|((epoch&63u)<<18);
+}
+constexpr unsigned material(unsigned word){return (word>>6)&4095u;}
+constexpr bool valid(unsigned word,unsigned expected,unsigned primitive,unsigned count){
+    return word==expected && material(word)>0 && material(word)<=2048 && primitive<count;
+}
+}
 namespace DW_P04B {
 // CPU: shader slot + 1, zero is unbound. A slot is local to one shader table.
 // Persistent matches use the canonical shader name and stage/resource signature.
@@ -83,6 +92,44 @@ inline unsigned classify(unsigned optical,unsigned explicitClass,unsigned featur
     if(old!=1 || explicitClass)return old;
     struct Entry{const char* path;unsigned type;};
     static constexpr Entry verified[]={
+        {"textures/tree/branch_pine5",10},
+        {"textures/tree/branch_pine5a",10},
+        {"textures/tree/branch_pine6",10},
+        {"textures/tree/ivy_c03a",10},
+        {"textures/tree/snowtree_c02a",10},
+        {"textures/tree/tree_m07_lod",10},
+        {"textures/tree/tree_m08",10},
+        {"textures/tree/tree_m08_lod",10},
+        {"textures/tree/tree_m08snow",10},
+        {"textures/tree/weed_c01",10},
+        {"textures/tree/pine_trunk_m01",13},
+        {"textures/tree/pine_trunk_m02",13},
+        {"textures/tree/trunck3",13},
+        {"textures/tree/trunck3a",13},
+        {"textures/tree/trunck3asnow",13},
+        {"textures/tree/trunck3snow",13},
+        {"textures/chat/chateau_c05",2},
+        {"textures/nxlab/xlab_m01",2},
+        {"textures/nxlab/xlab_m03",2},
+        {"textures/town_floor/floor_c02",2},
+        {"textures/town_roof/roof_c04dm",2},
+        {"textures/town_roof/roof_c05",2},
+        {"textures/village/vill_c01adm",2},
+        {"textures/village/vill_c02dm",2},
+        {"textures/xlab_floor/xfloor_c03b",2},
+        {"textures/xlab_floor/xfloor_c07",2},
+        {"textures/decals/drain",5},
+        {"textures/miltary_wall/miltary_m04",5},
+        {"textures/miltary_wall/mroof_m01a",5},
+        {"textures/nxlab/ndoor_m01",5},
+        {"textures/nxlab/ndoor_m02",5},
+        {"textures/nxlab/xlab_m02",5},
+        {"textures/nxlab/xlab_m04",5},
+        {"textures/xlab_door/xdoor_m01",5},
+        {"textures/xlab_door/xdoor_m01f",5},
+        {"textures/chat/bedlinen_c02",6},
+        {"textures/chat/bedlinenpillow_c02",6},
+        {"textures/snow/s_roof_c04dm",9},
         {"textures/awf/awf_w_m12",2},
         {"textures/awf/awf_w_m2",2},
         {"textures/awf/awf_w_m6",2},

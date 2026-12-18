@@ -942,6 +942,7 @@ void RB_UpdateDXRInstance(trDXRMesh_t* mesh, int surfaceId, uint32_t instanceID,
 			surf->dxrInstanceHandle = glRaytracingCreateInstance(&desc);
 		}
 	}
+    glRaytracingP04Instance(surf->dxrInstanceHandle,surf->p04MaterialId);
 }
 
 #define MAC_EVENT_PUMP_MSEC     5
@@ -2123,7 +2124,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
             QD3D12_P01Sample("p03d2_objects_surfaces",double(s_d2Objects));
         }
     }
-    if(R_P03BrushOwnershipActive() && r_dxr && r_dxr->integer && !glConfig.smpActive && !backEnd.viewParms.isPortal && !(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)))
+    if(r_dxr && r_dxr->integer && !glConfig.smpActive && !backEnd.viewParms.isPortal && !(backEnd.refdef.rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)))
         R_P03SyncBrushInstances(backEnd.refdef);
 
 	// draw everything

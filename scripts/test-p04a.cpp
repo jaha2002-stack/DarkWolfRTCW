@@ -24,6 +24,22 @@ static void testP04B(){
     assert(classify(1,0,Baked,"textures/rubble/floor_m01","textures/rubble/floor_m01.tga")==4);
     assert(classify(1,0,Baked,"textures/rubble/floor_m01","textures/other.tga")==1);
     assert(classify(1,0,Cutout,"textures/alpha/truss_m06","textures/alpha/truss_m06.tga")==14);
+    for(unsigned tag:{0u,2u,4u,8u,16u,32u})
+        for(unsigned epoch=0;epoch<64;++epoch)for(unsigned id=1;id<=2048;++id){
+            const unsigned word=DW_P04C::pack(tag,id,epoch);
+            assert(word<0x1000000u && (word&63u)==tag && DW_P04C::material(word)==id);
+            assert(DW_P04C::valid(word,word,99,100));
+            assert(!DW_P04C::valid(word,word,100,100));
+            assert(!DW_P04C::valid(word,DW_P04C::pack(tag,id,epoch+1),0,1));
+            assert(!DW_P04C::valid(word,DW_P04C::pack(tag,id+1,epoch),0,1));
+        }
+    assert(!DW_P04C::valid(0,0,0,1));
+    assert(DW_P04C::material(DW_P04C::pack(4,2049,1))==0);
+    assert(classify(1,0,Cutout,"textures/tree/tree_m08","textures/tree/tree_m08.tga")==10);
+    assert(classify(1,0,0,"textures/tree/trunck3","textures/tree/trunck3.tga")==13);
+    assert(classify(1,0,Baked,"textures/xlab_floor/xfloor_c03b","textures/xlab_floor/xfloor_c03b.tga")==2);
+    assert(classify(1,0,Baked,"textures/nxlab/xlab_m01","textures/nxlab/xlab_m01.tga")==2);
+    assert(classify(1,0,0,"textures/tree/tree_m08","textures/other.tga")==1);
     Signature a,b,c;
     a.path("Textures\\METAL/Beam");b.path("textures/metal/beam");c.path("textures/metal/beam2");
     assert(a.value==b.value && a.value!=c.value);

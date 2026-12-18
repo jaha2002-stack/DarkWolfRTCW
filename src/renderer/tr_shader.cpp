@@ -112,7 +112,10 @@ void R_RemapShader( const char *shaderName, const char *newShaderName, const cha
 		return;
 	}
 
-	// remap all the shaders with the given name
+	// Notify the BSP material cache once, including remap reversal.
+    extern unsigned r_p04RemapRevision;
+    ++r_p04RemapRevision;
+    // remap all the shaders with the given name
 	// even tho they might have different lightmaps
 	COM_StripExtension( shaderName, strippedName );
 	hash = generateHashValue( strippedName );

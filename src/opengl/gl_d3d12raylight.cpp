@@ -1,4 +1,5 @@
 #include "opengl.h"
+#include "../renderer/dw_p04b.h"
 
 #if defined(_MSC_VER)
 extern void __cdecl Com_Printf(const char* fmt, ...);
@@ -558,8 +559,11 @@ static UINT64 glRaytracingEndTlasCmd(void)
 // Scene builder state
 // ============================================================
 
+static unsigned g_p04Epoch=0;
+static void P04Collect();
 struct glRaytracingMeshRecord_t
 {
+    unsigned p04Bsp=0;
 	uint32_t handle;
 	int      alive;
 
@@ -602,6 +606,7 @@ struct glRaytracingMeshRecord_t
 
 struct glRaytracingInstanceRecord_t
 {
+    unsigned p04Override=0;
     bool p03Inactive=false;
     bool p03bTracked=false;
     uint64_t p03bSeen=0;
@@ -928,13 +933,26 @@ static int glRaytracingEnsureMeshResultBuffers(glRaytracingMeshRecord_t* mesh, U
 	return 1;
 }
 
+void glRaytracingP04Bsp(unsigned handle,unsigned material){
+    auto* m=glRaytracingFindMesh(handle);
+    if(!m || m->p04Bsp==material)return;
+    m->p04Bsp=material;
+    g_glRaytracingScene.tlasNeedsUpdate=1;
+}
+void glRaytracingP04Instance(unsigned handle,unsigned material){
+    auto* i=glRaytracingFindInstance(handle);
+    if(!i || i->p04Override==material)return;
+    i->p04Override=material;
+    i->dirty=1;g_glRaytracingScene.tlasNeedsUpdate=1;
+}
 static inline void glRaytracingBuildInstanceDesc(
 	D3D12_RAYTRACING_INSTANCE_DESC* outDesc,
 	const glRaytracingInstanceRecord_t& inst,
-	D3D12_GPU_VIRTUAL_ADDRESS blasGpuVA)
+	D3D12_GPU_VIRTUAL_ADDRESS blasGpuVA,unsigned bspSlot)
 {
 	memcpy(outDesc->Transform, inst.descCpu.transform, sizeof(float) * 12);
-	outDesc->InstanceID = inst.descCpu.instanceID;
+	outDesc->InstanceID = DW_P04C::pack(inst.descCpu.instanceID,
+        inst.p04Override?inst.p04Override:bspSlot,g_p04Epoch);
 	outDesc->InstanceMask = (UINT8)(inst.descCpu.mask ? inst.descCpu.mask : 0xFF);
 	outDesc->InstanceContributionToHitGroupIndex = 0;
 	outDesc->Flags = D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
@@ -969,7 +987,7 @@ static int glRaytracingResolveInstanceDesc(
 		return 0;
 
 	if (outDesc)
-		glRaytracingBuildInstanceDesc(outDesc, *inst, blas->gpuVA);
+		glRaytracingBuildInstanceDesc(outDesc, *inst, blas->gpuVA,mesh->p04Bsp);
 	if (outBlasGpuVA)
 		*outBlasGpuVA = blas->gpuVA;
 	return 1;
@@ -1025,7 +1043,7 @@ static int glRaytracingRefreshDirtyInstanceCache(void)
 		if (!glRaytracingResolveInstanceDesc(&inst, &desc, &blasGpuVA))
 			return 0;
 
-		if (inst.dirty || !inst.cachedActive || inst.cachedBlasGpuVA != blasGpuVA)
+		if (inst.dirty || !inst.cachedActive || inst.cachedBlasGpuVA != blasGpuVA || inst.cachedDescCpu.InstanceID!=desc.InstanceID)
 		{
 			inst.cachedActive = 1;
 			inst.cachedBlasGpuVA = blasGpuVA;
@@ -1699,6 +1717,7 @@ void glRaytracingClear(void)
 
 	g_glRaytracingCleanVisualBuildFrame = 0;
     g_p02DeferredAS=false;
+    P04Collect();++g_p04Epoch; // All old GPU work is fenced before releasing the registry.
     g_p03bTracked.clear();g_p03bFrame=0;g_p03bEnabled=false;g_p03bActivated=0;
 	glRaytracingLightingInvalidateOutput();
 	if (g_glRaytracingCmd.initialized && QD3D12_P01Enabled())
@@ -1918,8 +1937,9 @@ int glRaytracingUpdateInstance(glRaytracingInstanceHandle_t instanceHandle, cons
 			return 1;
 	}
 
-	inst->descCpu = *desc;
-	inst->dirty = 1;
+	if(oldMeshHandle!=desc->meshHandle)inst->p04Override=0;
+    inst->descCpu = *desc;
+    inst->dirty = 1;
 
 	if (oldMeshHandle != desc->meshHandle || maskChanged)
 	{
@@ -2153,8 +2173,20 @@ static_assert(sizeof(glRaytracingLightingConstants_t) == 512, "DXR Lab lighting 
 static const uint32_t GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY = GL_RAYTRACING_MAX_LIGHTS + 1;
 static_assert(GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY == 257, "DXR light buffer must match the shader loop limit");
 
+struct P04Row {unsigned word,primitives,mesh,instance,kind;};
+struct P04Sample {unsigned state,raster;float distance;unsigned serial,index,primitive,word;float hit;};
+static_assert(sizeof(P04Sample)==32,"P04C GPU sample");
+constexpr unsigned p04Bytes=576*sizeof(P04Sample);
+struct P04Capture {
+    glRaytracingBuffer_t gpu,cpu;
+    std::vector<P04Row> rows;
+    unsigned serial=0,epoch=0,interval=0;
+    QD3D12ProfileStamp stamp{};
+    bool pending=false;
+};
 struct glRaytracingLightingState_t
 {
+    P04Capture audit;
 	std::vector<glRaytracingLight_t> cpuLights;
 	glRaytracingLight_t cameraFill{};
 	bool hasCameraFill = false;
@@ -2214,6 +2246,71 @@ struct glRaytracingLightingState_t
 };
 
 static glRaytracingLightingState_t g_glRaytracingLighting;
+static void P04Collect(){
+    auto& a=g_glRaytracingLighting.audit;
+    if(!a.pending)return;
+    a.pending=false;
+    auto log=[&](const char* k,unsigned v){QD3D12_P01SampleAt(k,double(v),a.stamp);};
+    void* data=nullptr;D3D12_RANGE range{0,p04Bytes};
+    if(FAILED(a.cpu.resource->Map(0,&range,&data))){log("p04c_map_error",1);return;}
+    unsigned empty=0,guns=0,miss=0,bad=0,depth=0,same=0,diff=0,details=0;
+    unsigned kinds[5]={};
+    for(unsigned i=0;i<576;i++){
+        P04Sample s;
+        memcpy(&s,static_cast<const char*>(data)+i*sizeof(s),sizeof(s));
+        if(s.serial!=a.serial || a.epoch!=g_p04Epoch){++bad;continue;}
+        if(!s.state){++empty;continue;}
+        if(s.state==1){++guns;continue;}
+        if(s.state==2){++miss;continue;}
+        if(s.index>=a.rows.size()){++bad;continue;}
+        const auto& row=a.rows[s.index];
+        const unsigned id=DW_P04C::material(s.word);
+        const bool valid=DW_P04C::valid(s.word,row.word,s.primitive,row.primitives) && s.state==3+id &&
+            std::isfinite(s.hit) && std::isfinite(s.distance);
+        const bool nearSurface=valid && fabsf(s.hit-s.distance)<=0.125f+0.0001f*s.distance;
+        if(!valid)++bad;
+        else {
+            ++kinds[row.kind];
+            if(!nearSurface)++depth;
+            else if(s.raster==id)++same;
+            else ++diff;
+        }
+        if((!valid || (nearSurface && s.raster!=id)) && details++<3)
+            Com_Printf("P04C_DIFF frame=%llu epoch=%u cell=%u instance=%u mesh=%u primitive=%u raster=%u hit=%u tag=%u delta=%.4f valid=%u\n",
+              (unsigned long long)a.stamp.frame,a.epoch,i,row.instance,row.mesh,s.primitive,s.raster,id,s.word&63u,s.hit-s.distance,unsigned(valid));
+    }
+    D3D12_RANGE none{0,0};a.cpu.resource->Unmap(0,&none);
+    log("p04c_epoch",a.epoch);log("p04c_samples",576);log("p04c_background_or_untagged",empty);
+    log("p04c_viewmodel",guns);log("p04c_miss",miss);log("p04c_invalid",bad);
+    log("p04c_depth_gap",depth);log("p04c_match",same);log("p04c_mismatch",diff);
+    log("p04c_world_hits",kinds[0]);log("p04c_brush_hits",kinds[1]);log("p04c_dynamic_hits",kinds[2]);
+    log("p04c_actor_hits",kinds[3]);log("p04c_personal_hits",kinds[4]);
+}
+static void P04Snapshot(P04Capture& a){
+    auto& scene=g_glRaytracingScene;
+    a.stamp=QD3D12_CurrentProfileStamp();a.epoch=g_p04Epoch;
+    if(!++a.serial)++a.serial;
+    a.rows.clear();a.rows.reserve(scene.activeInstanceIndices.size());
+    unsigned unbound=0,drift=0,counts[5]={};
+    for(int k:scene.activeInstanceIndices){
+        const auto& inst=scene.instances[k];
+        const auto* m=glRaytracingFindMeshConst(inst.descCpu.meshHandle);
+        const unsigned tag=inst.descCpu.instanceID;
+        const unsigned id=inst.p04Override?inst.p04Override:(m?m->p04Bsp:0);
+        const unsigned word=DW_P04C::pack(tag,id,a.epoch);
+        const unsigned kind=tag==8?4:tag==32?3:(tag==4||tag==16||tag==2)?1:inst.p04Override?2:0;
+        ++counts[kind];
+        const unsigned n=m?unsigned(m->indicesCpu.size()/3):0;
+        unbound+=!id || id>2048 || !n;
+        drift+=!inst.alive || inst.p03Inactive || a.rows.size()>=scene.cpuInstanceDescs.size() ||
+            scene.cpuInstanceDescs[a.rows.size()].InstanceID!=word;
+        a.rows.push_back({word,n,inst.descCpu.meshHandle,inst.handle,kind});
+    }
+    QD3D12_P01Sample("p04c_active",double(a.rows.size()));
+    QD3D12_P01Sample("p04c_unbound",unbound);QD3D12_P01Sample("p04c_cache_drift",drift);
+    QD3D12_P01Sample("p04c_brush_instances",counts[1]);QD3D12_P01Sample("p04c_dynamic_instances",counts[2]);
+    QD3D12_P01Sample("p04c_actor_instances",counts[3]);QD3D12_P01Sample("p04c_personal_instances",counts[4]);
+}
 // The original TLAS remains valid and bound. Dirty CPU geometry is retained;
 // the first ray-consuming frame must rebuild before dispatch, regardless of cadence.
 int glRaytracingBuildSceneForLighting(bool qualified,bool capture)
@@ -2231,7 +2328,7 @@ int glRaytracingBuildSceneForLighting(bool qualified,bool capture)
     QD3D12_P01Sample("p02b9b_as_deferred",defer?1.0:0.0);
     QD3D12_P01Sample("p02b9b_retained_blas",double(g_glRaytracingScene.replacedBlas.size()));
     if(defer){g_p02DeferredAS=true;return 1;}
-    if(g_p02DeferredAS || (g_p03bEnabled && consumer)){
+    if(g_p02DeferredAS || (g_p03bEnabled && consumer) || g_glRaytracingLighting.constants.debugMode==6){
         QD3D12_P01Sample("p03b_force_current_as",g_p03bEnabled && consumer?1.0:0.0);
         QD3D12_P01Sample("p02b9b_as_resume",g_p02DeferredAS?1.0:0.0);
         {QD3D12CpuTimer timer("cpu_blas_path_ms");if(!glRaytracingBuildAllMeshes())return 0;}
@@ -2386,6 +2483,15 @@ static const uint GEOMETRY_FLAG_SKELETAL = 1;
 static const uint GEOMETRY_FLAG_UNLIT    = 2;
 static const uint GEOMETRY_FLAG_METAL    = 3;
 
+)DXRHLSL",
+R"DXRHLSL(
+// ABI v1. One geometry per BLAS, material constant over its primitive range.
+RWByteAddressBuffer p04Result : register(u1);
+cbuffer P04Params : register(b1) { uint p04Probe; };
+uint P04Offset(uint2 pixel){
+    uint2 cell=(pixel*uint2(32,18))/uint2(gScreenSize.xy);
+    return (cell.y*32+cell.x)*32;
+}
 [shader("miss")]
 void ShadowMiss(inout ShadowPayload payload)
 {
@@ -2395,11 +2501,18 @@ void ShadowMiss(inout ShadowPayload payload)
 [shader("closesthit")]
 void ShadowClosestHit(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttributes attr)
 {
+    if(payload.hit==0xffffffffu){
+        uint off=P04Offset(DispatchRaysIndex().xy);
+        uint word=InstanceID();
+        p04Result.Store4(off+16,uint4(InstanceIndex(),PrimitiveIndex(),word,asuint(RayTCurrent())));
+        payload.hit=1u+((word>>6u)&4095u);
+        return;
+    }
     payload.hit = 1;
     if (gDebugEffect == 6)
     {
         // Match the Lab InstanceID tags in opengl.h. Untagged geometry is blue.
-        uint instanceTag = InstanceID();
+        uint instanceTag = InstanceID() & 63u;
         if (instanceTag == 2u || instanceTag == 4u || instanceTag == 16u || instanceTag == 32u)
             payload.hit = instanceTag;
     }
@@ -2959,6 +3072,34 @@ void RayGen()
 
     float4 albedoSample = gAlbedoTex.Load(int3(pixel, 0));
     float depthSample = gDepthTex.Load(int3(pixel, 0));
+    if(p04Probe!=0u && gDebugMode==6u){
+        uint2 size=uint2(gScreenSize.xy);
+        uint2 grid=uint2(32,18);
+        uint2 cell=pixel*grid/size;
+        if(all(pixel==((2u*cell+1u)*size)/(2u*grid))){
+            float4 s=gPositionTex.Load(int3(pixel,0));
+            uint raw=asuint(s.w)-0x90000000u;
+            uint raster=raw<0x40000000u?1u+(raw>>19u):0u;
+            float3 v=s.xyz-gCameraPos.xyz;
+            float dist=length(v);
+            uint state=0u;
+            if(depthSample>0 && depthSample<1 && raster!=0u && dist>0.01 && isfinite(dist)){
+                if((raw&0x4000u)!=0u)state=1u; // independent first-person projection
+                else{
+                    RayDesc query;
+                    query.Origin=gCameraPos.xyz;
+                    query.Direction=v/dist;
+                    query.TMin=0.001;
+                    query.TMax=dist+max(1.0,dist*0.002);
+                    ShadowPayload probe;
+                    probe.hit=0xffffffffu;
+                    TraceRay(gSceneBVH,RAY_FLAG_FORCE_OPAQUE,0x7f,0,1,0,query,probe);
+                    state=probe.hit==0u?2u:probe.hit+2u;
+                }
+            }
+            p04Result.Store4(P04Offset(pixel),uint4(state,raster,asuint(dist),p04Probe));
+        }
+    }
     if (depthSample <= 0.0 || depthSample >= 1.0)
     {
         float3 background = NeedsResolvePass() ? albedoSample.rgb : ApplyOutputPost(albedoSample.rgb);
@@ -3528,7 +3669,12 @@ static int glRaytracingLightingCreateRootSignatures(void)
 		ranges[1].RegisterSpace = 0;
 		ranges[1].OffsetInDescriptorsFromTableStart = 0;
 
-		D3D12_ROOT_PARAMETER params[3] = {};
+		D3D12_ROOT_PARAMETER params[5] = {};
+        params[3].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;
+        params[3].Descriptor.ShaderRegister=1;
+        params[4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        params[4].Constants.ShaderRegister=1;
+        params[4].Constants.Num32BitValues=1;
 
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 		params[0].DescriptorTable.NumDescriptorRanges = 1;
@@ -4120,7 +4266,13 @@ bool glRaytracingLightingInit(void)
 	if (!glRaytracingLightingCreateStateObject())
 		return false;
 
-	if (!glRaytracingLightingCreateShaderTables())
+    auto& capture=g_glRaytracingLighting.audit;
+    capture.gpu=glRaytracingCreateBuffer(g_glRaytracingCmd.device.Get(),p04Bytes,D3D12_HEAP_TYPE_DEFAULT,
+        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    capture.cpu=glRaytracingCreateBuffer(g_glRaytracingCmd.device.Get(),p04Bytes,D3D12_HEAP_TYPE_READBACK,
+        D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_FLAG_NONE);
+    if(!capture.cpu.resource || !capture.gpu.resource)return false;
+    if (!glRaytracingLightingCreateShaderTables())
 		return false;
 
 	// Optional path; failure leaves the accepted DXR resolve available.
@@ -4526,7 +4678,13 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	if (!glRaytracingBeginCmd())
 		return false;
 
-	glRaytracingLightingUploadLights();
+    // The existing BeginCmd fence protects both readback and allocator reuse.
+    P04Collect();
+    auto& p04=g_glRaytracingLighting.audit;
+    const bool sampleP04=!diagnostic && QD3D12_P01Enabled() && g_glRaytracingLighting.constants.debugMode==6 &&
+        pass->width>=64 && pass->height>=36 && (p04.interval++%16)==0;
+    if(sampleP04)P04Snapshot(p04);
+    glRaytracingLightingUploadLights();
 	glRaytracingLightingUploadConstants();
 	if (needsResolve)
 		glRaytracingLightingUploadResolveConstants();
@@ -4598,15 +4756,29 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	g_glRaytracingCmd.cmdList->SetComputeRootConstantBufferView(
 		2,
 		g_glRaytracingLighting.constantBuffer.gpuVA);
-	if (!diagnostic)
-		g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
+    auto* p04cl=g_glRaytracingCmd.cmdList.Get();
+    p04cl->SetComputeRootUnorderedAccessView(3,p04.gpu.gpuVA);
+    p04cl->SetComputeRoot32BitConstant(4,sampleP04?p04.serial:0u,0);
+    if (!diagnostic)
+        g_glRaytracingCmd.profile.Begin(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
 	g_glRaytracingCmd.cmdList->DispatchRays(&rays);
 	if (!diagnostic)
 		g_glRaytracingCmd.profile.End(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
 
-	D3D12_RESOURCE_BARRIER uav = {};
-	uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-	uav.UAV.pResource = primaryOutput;
+    if(sampleP04){
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition.pResource=p04.gpu.resource.Get();
+        barrier.Transition.StateBefore=D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        barrier.Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
+        p04cl->ResourceBarrier(1,&barrier);
+        p04cl->CopyBufferRegion(p04.cpu.resource.Get(),0,p04.gpu.resource.Get(),0,p04Bytes);
+        std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
+        p04cl->ResourceBarrier(1,&barrier);
+    }
+    D3D12_RESOURCE_BARRIER uav = {};
+    uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    uav.UAV.pResource = primaryOutput;
 	g_glRaytracingCmd.cmdList->ResourceBarrier(1, &uav);
 
     // Capture only: inspect the actual FP16 radiance before SDR conversion.
@@ -4746,8 +4918,8 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 		}
 	}
 
-	if (!glRaytracingEndCmd())
-		return false;
+    if (!glRaytracingEndCmd())return false;
+    if(sampleP04){p04.pending=true;QD3D12_P01Sample("p04c_issued",1);}
 
 	// The DXR and compatibility renderer command lists use the same D3D12
 	// queue. Queue submission order provides the GPU dependency; an immediate

@@ -2341,6 +2341,8 @@ typedef struct bspRaytracingMesh_s
 
 static bspRaytracingMesh_t* s_bspRtMeshes = NULL;
 static int                  s_numBspRtMeshes = 0;
+unsigned r_p04RemapRevision=0;
+static unsigned s_p04Synced=0;
 
 // P03A: one immutable BSP mesh per eligible surface, one RT instance per
 // submitted brush occurrence. Occurrence is a frame-local pairing, not a
@@ -2369,6 +2371,14 @@ static std::vector<P03BrushModel> s_p03BrushModels;
 bool R_P03BrushOwnershipActive() { return s_p03BrushMode && tr.world==&s_worldData; }
 
 void R_P03SyncBrushInstances(const trRefdef_t& scene) {
+    if(tr.world==&s_worldData && s_p04Synced!=r_p04RemapRevision){
+        for(int i=0;i<s_numBspRtMeshes;++i){
+            const auto& m=s_bspRtMeshes[i];
+            glRaytracingP04Bsp(m.handle,m.materialId());
+        }
+        s_p04Synced=r_p04RemapRevision;
+        QD3D12_P01Sample("p04c_remap_revision",s_p04Synced);
+    }
     if(!R_P03BrushOwnershipActive()) return;
     const bool identity=ri.Cvar_Get("dw_p03Identity","0",0)->integer==2;
     ++s_p03cBrushEpoch;
@@ -2836,6 +2846,7 @@ static void R_CreateRaytracingWorldMeshes(void) {
 			s_bspRtMeshes[count].handle = mesh;
 			s_bspRtMeshes[count].surfaceIndex = i;
             s_bspRtMeshes[count].sourceShader=surf->shader;
+            glRaytracingP04Bsp(mesh,s_bspRtMeshes[count].materialId());
 			++count;
 		}
 	}
@@ -2981,6 +2992,7 @@ void RE_LoadWorldMap( const char *name ) {
 	ri.Cmd_ExecuteText( EXEC_NOW, "updatescreen\n" );
 
 	glRaytracingClear();
+    s_numBspRtMeshes=0;s_bspRtMeshes=nullptr;s_p04Synced=r_p04RemapRevision;
     R_P03CReset();
 	R_CreateRaytracingWorldMeshes();
 	glRaytracingBuildScene();

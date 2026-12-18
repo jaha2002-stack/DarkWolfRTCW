@@ -1,8 +1,8 @@
-name: DarkWolf P04B.1 Material Classification and Viewport Audit
+name: DarkWolf P04C RT Geometry Material Binding
 
 on:
   push:
-    branches: [research/p04b1-material-audit]
+    branches: [research/p04c-material-hits]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -368,7 +368,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Preliminary clean ancestry lost' }
           $changed=@(git diff --name-only $base HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare preliminary clean' }
-          $expected=@('src/renderer/dw_p04b.h','src/renderer/tr_local.h','src/renderer/tr_bsp.cpp','src/opengl/gl_d3d12raylight.cpp','scripts/RUN_P04B.bat','scripts/run-p04b-windows.ps1','test-cfgs/p04b.cfg','docs/p04/P04B.md','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_shader.h','src/opengl/dw_p04a_probe.inl','src/opengl/gl_d3d12shim.cpp','src/opengl/opengl.h','src/renderer/tr_backend.cpp','src/opengl/dw_p04a_slots.h','scripts/test-p04a.cpp','scripts/test-p04a.cmd','scripts/RUN_P04A.bat','scripts/run-p04a-windows.ps1','test-cfgs/p04a.cfg','docs/p04/P04A.md','.github/workflows/darkwolf-p04a.yml')
+          $expected=@('src/renderer/tr_shader.cpp','src/renderer/dw_p04b.h','src/renderer/tr_local.h','src/renderer/tr_bsp.cpp','src/opengl/gl_d3d12raylight.cpp','scripts/RUN_P04B.bat','scripts/run-p04b-windows.ps1','test-cfgs/p04b.cfg','docs/p04/P04B.md','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_shader.h','src/opengl/dw_p04a_probe.inl','src/opengl/gl_d3d12shim.cpp','src/opengl/opengl.h','src/renderer/tr_backend.cpp','src/opengl/dw_p04a_slots.h','scripts/test-p04a.cpp','scripts/test-p04a.cmd','scripts/RUN_P04A.bat','scripts/run-p04a-windows.ps1','test-cfgs/p04a.cfg','docs/p04/P04A.md','.github/workflows/darkwolf-p04a.yml')
           if (@(Compare-Object ($expected | Sort-Object) ($changed | Sort-Object)).Count -ne 0) { throw 'Unexpected P04B scope' }
           $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           $parent='8fa3a12f8b8d01981bc59c24b973df599ace4114'
@@ -379,19 +379,23 @@ jobs:
             $actual=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($raw)))
             if ($actual -ne $hash) { throw "P04B source drift in $file" }
           }
-          Confirm-Source 'src/opengl/gl_d3d12raylight.cpp' 'c81d054996f71fc8054d56fd79195655754f80721d6cc36951116f78455882c0'
+          Confirm-Source 'src/opengl/gl_d3d12raylight.cpp' '8346f50ec52725b22a27ec753b1f6b76485b04781bc39ac9e149cd03591cea2c'
           Confirm-Source 'src/opengl/gl_d3d12shim.cpp' 'fae52460552e1184d4d4524bae8bbc3f0a315a22289314198acf762987c72906'
-          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~1) -ne '8b814870bf19fab99ead2e914514e058fa640734') { throw 'P04B.1 parent or checkout mismatch' }
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~1) -ne 'a2604765e97cb55d2e6e57b09c5032d6e75d0c8e') { throw 'P04C parent or checkout mismatch' }
+          Confirm-Source 'test-cfgs/p04b.cfg' 'a18742fe780539a6ead7689bbe7fdbef9dc74f2387f0355b654bd18b57393e22'
+          Confirm-Source 'src/renderer/tr_backend.cpp' '8a600cbb9326f38563106f2eed327228447b9dde62fc17a5764dcded1dc46e39'
+          Confirm-Source 'src/renderer/tr_shader.cpp' '5107079a031609db3b91bfbe52b7ab16d678f65e395eb58ddabedc2686acda92'
+          Confirm-Source 'src/renderer/tr_bsp.cpp' '3797af7a282679ae83a2659307fe4e001a7a77fc04029e257e75ceb061222069'
+          Confirm-Source 'src/opengl/opengl.h' '31bc5a1a157de9e2f3b9339a1e13355c6ef1e6dbfd1a1dd1b837817d71871297'
           $delta=@(git diff --name-only HEAD~1 HEAD)
-          $scope=@('scripts/run-p04b-windows.ps1','scripts/test-p04a.cpp','src/renderer/dw_p04b.h','src/opengl/dw_p04a_probe.inl','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_slots.h','docs/p04/P04B.md','.github/workflows/darkwolf-p04a.yml')
-          if ($LASTEXITCODE -ne 0 -or @(Compare-Object ($scope | Sort-Object) ($delta | Sort-Object)).Count) { throw 'P04B.1 scope mismatch' }
-          Confirm-Source 'scripts/run-p04b-windows.ps1' 'e6edf7fe01e3ee3bd76135719ed2d8c46823e589f8239170e850084790064d55'
-          Confirm-Source 'scripts/test-p04a.cpp' '54231d31ad101dbbf27b004f02de5b3cc94f21964416cb83914058e01631d0c6'
-          Confirm-Source 'src/renderer/dw_p04b.h' '883b80c0fb8612b1d0b24a43081cdc6206d63c29a70ebb63ea9b1699db6dad1d'
+          $scope=@('test-cfgs/p04b.cfg','scripts/run-p04b-windows.ps1','scripts/test-p04a.cpp','src/renderer/tr_backend.cpp','src/renderer/tr_shader.cpp','src/renderer/tr_bsp.cpp','src/renderer/dw_p04b.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/opengl.h','.github/workflows/darkwolf-p04a.yml')
+          if ($LASTEXITCODE -ne 0 -or @(Compare-Object ($scope | Sort-Object) ($delta | Sort-Object)).Count) { throw 'P04C scope mismatch' }
+          Confirm-Source 'scripts/run-p04b-windows.ps1' '7c34801a93fc791c987b8f7e67522daa93f3462db732354c500a96ecd1efd335'
+          Confirm-Source 'scripts/test-p04a.cpp' 'd82aeb7b335061e75ef3ab5f65a157ac16dac68cf6f1609ce008700d0f830976'
+          Confirm-Source 'src/renderer/dw_p04b.h' '055e669456a7eae8dc312aa266324d740eb09158e1f88a8335ac32c2d1cc4a21'
           Confirm-Source 'src/opengl/dw_p04a_probe.inl' '0a8b5ccbf8f934a596bf0d42d7eb985b51f36c00590180bfe3bdbbaf74fa5032'
           Confirm-Source 'src/opengl/dw_p04a_metrics.h' '2df571abaabbd2535e52b8cd319979e2a1d0006a68cb141e907a798216745b4b'
           Confirm-Source 'src/opengl/dw_p04a_slots.h' 'b8a3a58f10e702dbc0fb40768edc6a31cbff448e96c7a40d94a4600ff5286cb9'
-          Confirm-Source 'docs/p04/P04B.md' 'fcbcd27973091f33e48f41a54474c38b5069dc617918b5427cd7e93deb005ee3'
           if (!$ray.Contains('inst->p03Inactive') -or !$ray.Contains('g_glRaytracingScene.tlasNeedsRebuild=1;')) { throw 'Inactive instance gate missing' }
           $bsp=Get-Content src/renderer/tr_bsp.cpp -Raw
           foreach ($needle in @('DW_P03::worldOwns','DW_P03::identityInstance','R_P03SyncBrushInstances','glRaytracingSetP03InstanceActive(handle,false)','s_p03BrushModels.clear()','R_RotateForEntity(ent,nullptr,&orientation)')) { if (!$bsp.Contains($needle)) { throw "Missing ownership contract: $needle" } }
@@ -479,7 +483,7 @@ jobs:
           $parts = [regex]::Matches($source, '(?s)R"DXRHLSL\((.*?)\)DXRHLSL"')
           $hlsl = ($parts | ForEach-Object { $_.Groups[1].Value }) -join ''
           $expected = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($hlsl))).ToLowerInvariant()
-          if ($parts.Count -ne 9 -or $shader.hlslSha256 -ne $expected) { throw 'Candidate shader hash mismatch' }
+          if ($parts.Count -ne 10 -or $shader.hlslSha256 -ne $expected) { throw 'Candidate shader hash mismatch' }
       - name: P03A unit tests ownership transform and inactive slots
         shell: cmd
         run: scripts\test-p03a-brush-contract.cmd
@@ -523,38 +527,38 @@ jobs:
             Remove-Item -LiteralPath (Join-Path $dist $file) -ErrorAction Stop
           }
           $readme = @'
-          DarkWolf IceBridge P04B.1 Material Classification and Viewport Audit
+          DarkWolf IceBridge P04C RT Geometry Material Binding
           Baseline Run 50011833843. Install all matching binaries together.
           Start RUN_P04B.bat for telemetry. WolfSP.exe alone runs the candidate without telemetry.
-          F2 audit by default. F1 sampling off. F3 material classes. F4 material IDs, F2 back to normal. F5 unchanged.
+          F2 audit by default. F1 sampling off. F3 material classes. F4 material IDs and hit audit, F2 back to normal. F5 unchanged.
           F7 Escape1, F8 Factory, F9 Dig, F12 screenshot. Exit normally and send the ZIP from p04-results.
           '@
-          Set-Content -LiteralPath (Join-Path $dist 'README-P04B.txt') -Value $readme -Encoding UTF8
+          Set-Content -LiteralPath (Join-Path $dist 'README-P04C.txt') -Value $readme -Encoding UTF8
           $manifestPath = Join-Path $dist 'BUILD-MANIFEST.json'
           $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
           $manifest['base'] = 'e5153ec8c97052bdd853b3a3167baad85383b56e'
-          $manifest['candidateSourceRun'] = '50215614407'
-          $manifest['candidateSourceCommit'] = '8b814870bf19fab99ead2e914514e058fa640734'
-          $manifest['stage'] = 'P04B.1'
-          $manifest['profile'] = 'P04B.1 viewport audit, v1 slot and semantic class, P04A.1 optical response'
+          $manifest['candidateSourceRun'] = '50226109866'
+          $manifest['candidateSourceCommit'] = 'a2604765e97cb55d2e6e57b09c5032d6e75d0c8e'
+          $manifest['stage'] = 'P04C'
+          $manifest['profile'] = 'P04C closest-hit audit, v1 slot and semantic class, P04A.1 optical response'
           $manifest['intermediateSourceRun'] = '49543693886'
           $manifest['intermediateSourceCommit'] = 'bbc6f2612ded2a0b64273b8407362e9b06159561'
           $manifest['acceptance'] = 'pending-owner-test'
-          foreach ($file in @('src/renderer/dw_p04b.h','src/renderer/tr_local.h','src/renderer/tr_backend.cpp','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p04a_probe.inl','src/opengl/dw_p04a_shader.h','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_slots.h','src/game/dw_p03d2.h','src/cgame/cg_public.h','src/game/dw_p03d_offscreen_brush.h','src/client/cl_cgame.cpp','src/renderer/tr_bsp.cpp','src/opengl/opengl.h','src/opengl/gl_d3d12raylight.cpp')) { $manifest['materializedSources'][$file]=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() }
+          foreach ($file in @('src/renderer/tr_shader.cpp','src/renderer/dw_p04b.h','src/renderer/tr_local.h','src/renderer/tr_backend.cpp','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p04a_probe.inl','src/opengl/dw_p04a_shader.h','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_slots.h','src/game/dw_p03d2.h','src/cgame/cg_public.h','src/game/dw_p03d_offscreen_brush.h','src/client/cl_cgame.cpp','src/renderer/tr_bsp.cpp','src/opengl/opengl.h','src/opengl/gl_d3d12raylight.cpp')) { $manifest['materializedSources'][$file]=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() }
           $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
           Copy-Item scripts/RUN_P04B.bat -Destination $dist
           Copy-Item test-cfgs/p04b.cfg -Destination (Join-Path $dist 'main')
-          Copy-Item docs/p04/P04B.md,scripts/run-p04b-windows.ps1 -Destination $dist
-          $expected = @('RUN_P04B.bat','main/p04b.cfg','P04B.md','run-p04b-windows.ps1','collect-test-windows.ps1','main/p01-common.cfg','main/dxr_lab_common.cfg','WolfSP.exe','main/cgamex64.dll','main/qagamex64.dll','main/uix64.dll','OpenAL32.dll','dxcompiler.dll','dxil.dll','sl.common.dll','sl.interposer.dll','licenses/streamline/3rd-party-licenses.md','licenses/streamline/license.txt','BUILD-MANIFEST.json','SHA256SUMS.txt','README-P04B.txt')
+          Copy-Item scripts/run-p04b-windows.ps1 -Destination $dist
+          $expected = @('RUN_P04B.bat','main/p04b.cfg','run-p04b-windows.ps1','collect-test-windows.ps1','main/p01-common.cfg','main/dxr_lab_common.cfg','WolfSP.exe','main/cgamex64.dll','main/qagamex64.dll','main/uix64.dll','OpenAL32.dll','dxcompiler.dll','dxil.dll','sl.common.dll','sl.interposer.dll','licenses/streamline/3rd-party-licenses.md','licenses/streamline/license.txt','BUILD-MANIFEST.json','SHA256SUMS.txt','README-P04C.txt')
           $actual = @(Get-ChildItem -LiteralPath $dist -File -Force -Recurse | ForEach-Object { $_.FullName.Substring($dist.Length+1).Replace('\','/') })
           if (@(Compare-Object ($expected | Sort-Object) ($actual | Sort-Object)).Count -ne 0) { throw 'Unexpected native production package files' }
           Get-ChildItem -LiteralPath $dist -File -Recurse |
             Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object FullName | ForEach-Object {
               '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant(), $_.FullName.Substring($dist.Length+1).Replace('\','/')
             } | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ASCII
-      - name: Upload P04B audit package
+      - name: Upload P04C audit package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P04B1-Materials-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P04C-Hits-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error
