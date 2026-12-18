@@ -2613,6 +2613,7 @@ static glRaytracingMeshHandle_t R_CreateRaytracingMeshFromFace(const srfSurfaceF
 	desc.opaque = qtrue;
 
 	glRaytracingMeshHandle_t mesh = glRaytracingCreateMesh(&desc);
+    if(mesh && desc.vertexCount)glRaytracingP04Alpha(mesh,reinterpret_cast<const byte*>(&face->points[0][7])+3,sizeof(face->points[0]),desc.vertexCount);
 
 	ri.Hunk_FreeTempMemory(rtIndices);
 	ri.Hunk_FreeTempMemory(rtVerts);
@@ -2667,6 +2668,7 @@ static glRaytracingMeshHandle_t R_CreateRaytracingMeshFromTriSurf(const srfTrian
 	desc.opaque = qtrue;
 
 	glRaytracingMeshHandle_t mesh = glRaytracingCreateMesh(&desc);
+    if(mesh && desc.vertexCount)glRaytracingP04Alpha(mesh,tri->verts[0].color+3,sizeof(tri->verts[0]),desc.vertexCount);
 
 	ri.Hunk_FreeTempMemory(rtIndices);
 	ri.Hunk_FreeTempMemory(rtVerts);
@@ -2743,6 +2745,7 @@ static glRaytracingMeshHandle_t R_CreateRaytracingMeshFromGrid(const srfGridMesh
 	desc.opaque = qtrue;
 
 	glRaytracingMeshHandle_t mesh = glRaytracingCreateMesh(&desc);
+    if(mesh && desc.vertexCount)glRaytracingP04Alpha(mesh,grid->verts[0].color+3,sizeof(grid->verts[0]),desc.vertexCount);
 
 	ri.Hunk_FreeTempMemory(rtIndices);
 	ri.Hunk_FreeTempMemory(rtVerts);

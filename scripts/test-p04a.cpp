@@ -21,6 +21,19 @@ namespace PolicyTest {
 using uint=unsigned;
 #include "p04e_policy.inc"
 static void check(){
+    assert(P04Interpolate(0,1,1,.25f,.25f,false)==.5f);
+    assert(P04Interpolate(0,1,0,.25f,.25f,true)==.75f);
+    assert(P04Interpolate(1,0,0,0,0,false)==1.f);
+    // Dig: GE128 must evaluate the product of sampled alpha and interpolated vertex alpha.
+    assert(P04Policy(0x2040010u,.9f*P04Interpolate(0,1,1,.25f,.25f,false),true)==0x10000u);
+    assert(P04Policy(0x2040010u,.9f*P04Interpolate(0,1,1,.5f,.25f,false),true)==0x100000u);
+    assert(P04Policy(0x2840010u,0,true)==0x80000u);
+    for(unsigned i=0;i<=255;i++){
+        for(unsigned j=0;j<=255;++j){
+            float v=P04Interpolate(float(i)/255.f,float(j)/255.f,0,.5f,0,false);
+            assert((P04Policy(0x2040010u,v,true)==0x100000u)==(i+j>=255));
+        }
+    }
     for(unsigned i=0;i<=255;++i){
         float a=float(i)/255.f;
         assert(P04Policy(0x10010u,a,true)==(i?0x100000u:0x10000u));

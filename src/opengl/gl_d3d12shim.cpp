@@ -526,6 +526,7 @@ struct P02LinearVariant {
 };
 struct TextureResource
 {
+    bool p04CutoutAF=false;
 	GLuint glId = 0;
 	int width = 0;
 	int height = 0;
@@ -5687,6 +5688,16 @@ void QD3D12_Present()
 			QD3D12_P01Sample("p02b7b_cutout_mode",double(g_gl.p02b7CutoutMode));
 			QD3D12_P01Sample("p02b_lightmap_mode", double(g_p02BLightmapAuditMode));
 			QD3D12_P01Sample("present_sync_interval", double(interval));
+            // Record the focus state together with the present, including background caps.
+            QD3D12_P01Sample("p04e1_foreground",GetForegroundWindow()==w.hwnd?1.0:0.0);
+            QD3D12_P01Sample("p04e1_minimized",IsIconic(w.hwnd)?1.0:0.0);
+            if((QD3D12_CurrentProfileStamp().frame%120)==0){
+                DXGI_FRAME_STATISTICS stats{};
+                if(SUCCEEDED(w.swapChain->GetFrameStatistics(&stats))){
+                    QD3D12_P01Sample("p04e1_present_count",double(stats.PresentCount));
+                    QD3D12_P01Sample("p04e1_refresh_count",double(stats.PresentRefreshCount));
+                }
+            }
 			QD3D12_P01Sample("present_cpu_ms", (after.QuadPart - before.QuadPart) * scale);
 			const bool replay = g_p01Replay.load(std::memory_order_relaxed);
 			if (w.previousPresentTick && w.previousPresentReplay == replay)
@@ -6955,6 +6966,7 @@ static void FlushImmediate(GLenum mode, const GLVertex* src, size_t n)
 		if(DW_GlossMip::opaqueLinear(g_gl.p02b7jMode))QD3D12_EnsureGlossMip(*tex0,true);
 	}
 	BatchKey key = BuildCurrentBatchKey(mode, tex0, tex1, boundTextures);
+    if(tex0 && g_gl.alphaTest && !key.useARBPrograms)tex0->p04CutoutAF=key.textureAnisotropy==16;
 	// One record per resource/base upload and first observed unit. Upper mask
 	// bits are disjoint from the existing UV/AF audit (bits 0..5).
 	if (g_gl.textureAudit) {
@@ -7770,7 +7782,7 @@ ID3D12Resource* QD3D12_P04Texture(unsigned id,unsigned* mapping,unsigned* clampA
     const auto& t=it->second;
     if(!t.gpuValid || !t.texture || t.state!=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)return nullptr;
     *mapping=t.srvComponentMapping;
-    *clampAxes=(t.wrapS==GL_REPEAT?0u:1u)|(t.wrapT==GL_REPEAT?0u:2u);
+    *clampAxes=(t.wrapS==GL_REPEAT?0u:1u)|(t.wrapT==GL_REPEAT?0u:2u)|(t.p04CutoutAF?4u:0u);
     return t.texture.Get();
 }
 

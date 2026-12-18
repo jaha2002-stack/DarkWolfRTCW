@@ -566,6 +566,7 @@ static void P04DReset();
 struct glRaytracingMeshRecord_t
 {
     unsigned p04Bsp=0;
+    std::vector<unsigned char> p04Alpha;
 	uint32_t handle;
 	int      alive;
 
@@ -936,6 +937,13 @@ static int glRaytracingEnsureMeshResultBuffers(glRaytracingMeshRecord_t* mesh, U
 	return 1;
 }
 
+// Capture alpha separately so pose comparisons and the accepted 32-byte BLAS vertex stay unchanged.
+void glRaytracingP04Alpha(unsigned handle,const unsigned char* alpha,unsigned stride,unsigned count){
+    auto* mesh=glRaytracingFindMesh(handle);
+    if(!mesh || !alpha || !stride || count!=mesh->verticesCpu.size())return;
+    mesh->p04Alpha.resize(count);
+    for(unsigned i=0;i<count;++i)mesh->p04Alpha[i]=alpha[size_t(i)*stride];
+}
 void glRaytracingP04Bsp(unsigned handle,unsigned material){
     auto* m=glRaytracingFindMesh(handle);
     if(!m || m->p04Bsp==material)return;
@@ -2186,8 +2194,10 @@ struct P04Sample {unsigned state,raster;float distance;unsigned serial,index,pri
     float rgba[4];
 };
 static_assert(sizeof(P04Sample)==96,"P04C GPU sample");
-struct P04EPair {unsigned result,index,primitive,word;float distance;unsigned serial;};
-static_assert(sizeof(P04EPair)==24,"P04E resolved record");
+struct P04EPair {unsigned result,index,primitive,word;float distance;unsigned serial;
+    unsigned lightKey,blocked,filtered;float energy;
+};
+static_assert(sizeof(P04EPair)==40,"P04E resolved record");
 constexpr unsigned p04Bytes=640*sizeof(P04Sample)+576*sizeof(P04EPair);
 static_assert(sizeof(glRaytracingVertex_t)==32 && offsetof(glRaytracingVertex_t,st)==24,"P04D vertex ABI");
 static_assert(sizeof(unsigned)==4,"DXR index");
@@ -2228,6 +2238,8 @@ struct P04Capture {
     float camera[16]{},lastCamera[16]{};
     unsigned lastEpoch=0,lastSerial=0;
     unsigned lastRaster[576]{},lastRaw[576]{},lastBase[576]{};
+    unsigned lastKey[576]{},lastShadow[576]{},lastFiltered[576]{};
+    float lastEnergy[576]{};
     unsigned targetCount=0;
     std::vector<P04Row> rows;
     unsigned serial=0,epoch=0,interval=0;
@@ -2319,7 +2331,7 @@ static bool P04DUpload(P04Capture& a){
     size_t bytes=p04Table+a.rows.size()*sizeof(P04DHeader);
     for(auto& row:a.rows){
         auto m=glRaytracingFindMeshConst(row.mesh);
-        if(m)bytes+=32*m->verticesCpu.size()+4*m->indicesCpu.size();
+        if(m)bytes+=32*m->verticesCpu.size()+4*m->indicesCpu.size()+((m->p04Alpha.size()+3)&~size_t(3));
         if(bytes>cap){QD3D12_P01Sample("p04d_budget_error",1);return false;}
     }
     if(bytes>a.geometry.size){
@@ -2356,6 +2368,25 @@ static bool P04DUpload(P04Capture& a){
             if(inst.p04Override && inst.p04Time!=p04View.time)image=p04View.lookup(id,inst.p04Time);
             memcpy(rec.u,image.affine,12);memcpy(rec.v,image.affine+3,12);
             rec.flags=image.flags;
+            rec.u[3]=image.constantAlpha;
+            if(image.flags&(1u<<29)){
+                for(unsigned k=0;k<rec.numV;++k){
+                    const auto* v=m->verticesCpu[k].xyz;
+                    float st[2];
+                    for(unsigned axis=0;axis<2;++axis){
+                        const auto* dir=image.vectors[axis];
+                        st[axis]=v[0]*dir[0]+v[1]*dir[1]+v[2]*dir[2];
+                    }
+                    memcpy(base+rec.vertex+32*k+24,st,sizeof(st));
+                }
+            }
+            if(rec.flags&(1u<<25)){
+                if(m->p04Alpha.size()==rec.numV && rec.numV){
+                    rec.pad=cursor;
+                    memcpy(base+cursor,m->p04Alpha.data(),rec.numV);
+                    cursor+=(rec.numV+3u)&~3u;
+                }else rec.flags|=1u<<23;
+            }
             if(image.texture){
                 auto it=textures.emplace(image.texture,0u);
                 if(it.second && a.keep.size()<2048){
@@ -2381,7 +2412,7 @@ static bool P04DUpload(P04Capture& a){
             }
             if(!rec.tex){
                 ++missing;
-                if(image.texture && id && id<=2048 && (row.kind==3 || (image.flags&((1u<<20)|16u))))
+                if(image.texture && id && id<=2048 && (row.kind==3 || (image.flags&((1u<<20)|(1u<<28)|16u))))
                     p04Warm[id]=true;
             }
             if(row.kind==2 || row.kind==3)choices[(image.flags&128)?1:(row.kind==3 || (image.flags&(1u<<20)))?0:2].push_back(i);
@@ -2430,6 +2461,9 @@ static void P04Collect(){
     unsigned aimed[3]{},landed[3]{},readTex[3]{},targetMiss=0,other=0,targetBad=0;
     unsigned paired=0,invalid=0,resolved=0,newMiss=0,gained=0,lost=0,gaps=0,different=0;
     unsigned cut=0,passed=0,layers=0,overlay=0,unknown=0,visible=0,visibleTex=0;
+    unsigned vertex=0,vertexMissing=0,vertexReject=0,trees=0,treeRead=0,treeLost=0,treeGained=0,unsupportedNotes=0;
+    unsigned tested=0,opened=0,unexpected=0,shadowUnknown=0,shadowInvalid=0;
+    unsigned lit[3]{},openedByGroup[3]{},comparable[3]{},rawFlip[3]{},filteredFlip[3]{},lightChanged[3]{};
     unsigned cold=0,placeholder=0,actorCold=0,actorUnsupported=0;
     unsigned stable[3]{},rawSwitch[3]{},baseSwitch[3]{},seen[3]{},notes=0;
     const bool fixedView=a.epoch==a.lastEpoch && a.serial==a.lastSerial+1 &&
@@ -2474,7 +2508,8 @@ static void P04Collect(){
     for(unsigned i=0;i<576;i++){
         P04Sample s;
         memcpy(&s,static_cast<const char*>(data)+i*sizeof(s),sizeof(s));
-        const unsigned previous=a.lastRaster[i];
+        const unsigned previous=a.lastRaster[i],oldKey=a.lastKey[i];
+        a.lastKey[i]=0;
         a.lastRaster[i]=0;
         if(s.serial!=a.serial || a.epoch!=g_p04Epoch){++bad;continue;}
         if(!s.state){++empty;continue;}
@@ -2512,6 +2547,36 @@ static void P04Collect(){
                 gained+=!before && match;lost+=before && !match;
                 int group=(s.flags&(1u<<21))?1:(s.flags&(1u<<22))?2:0;
                 ++seen[group];
+                if(s.flags&(1u<<25)){
+                    ++vertex;vertexMissing+=!!(s.flags&(1u<<23)) || !sampled;
+                    vertexReject+=!!(q.result&0x10000);
+                }
+                if(s.flags&(1u<<28)){
+                    ++trees;treeRead+=sampled;treeLost+=before && !match;treeGained+=!before && match;
+                }
+                if(!sampled && unsupportedNotes++<2)
+                    Com_Printf("P04E1_MISSING epoch=%u frame=%llu slot=%u flags=%x kind=%u\n",a.epoch,(unsigned long long)a.stamp.frame,id,s.flags,row.kind);
+                if(q.lightKey && std::isfinite(q.energy) && !(q.filtered&0xff800000u)){
+                    ++tested;
+                    const unsigned blocked=q.filtered&1u;
+                    opened+=q.blocked && !blocked;unexpected+=!q.blocked && blocked;
+                    shadowUnknown+=!!(q.filtered&0x80000);
+                    // Attribute only to receivers that actually agree with raster depth and material.
+                    if(before){
+                        ++lit[group];openedByGroup[group]+=q.blocked && !blocked;
+                        if(fixedView && previous==s.raster && oldKey){
+                            bool change=oldKey!=q.lightKey || fabsf(a.lastEnergy[i]-q.energy)>.02f*(q.energy+.0001f);
+                            if(change)++lightChanged[group];
+                            else{
+                                ++comparable[group];
+                                rawFlip[group]+=a.lastShadow[i]!=q.blocked;
+                                filteredFlip[group]+=a.lastFiltered[i]!=blocked;
+                            }
+                        }
+                        a.lastKey[i]=q.lightKey;a.lastShadow[i]=q.blocked;
+                        a.lastFiltered[i]=blocked;a.lastEnergy[i]=q.energy;
+                    }
+                }else if(q.lightKey)++shadowInvalid;
                 if(fixedView && previous==s.raster && previous){
                     ++stable[group];rawSwitch[group]+=id!=a.lastRaw[i];baseSwitch[group]+=baseId!=a.lastBase[i];
                 }
@@ -2548,6 +2613,14 @@ static void P04Collect(){
     }
     D3D12_RANGE none{0,0};a.cpu.resource->Unmap(0,&none);
     memcpy(a.lastCamera,a.camera,sizeof(a.camera));a.lastEpoch=a.epoch;a.lastSerial=a.serial;
+    log("p04e1_vertex",vertex);log("p04e1_vertex_missing",vertexMissing);log("p04e1_vertex_reject",vertexReject);
+    log("p04e1_foliage",trees);log("p04e1_foliage_read",treeRead);log("p04e1_foliage_lost",treeLost);log("p04e1_foliage_gained",treeGained);
+    log("p04e1_shadow_pairs",tested);log("p04e1_shadow_open",opened);log("p04e1_shadow_extra",unexpected);
+    log("p04e1_shadow_unknown",shadowUnknown);log("p04e1_shadow_invalid",shadowInvalid);
+    log("p04e1_furniture_lit",lit[1]);log("p04e1_furniture_open",openedByGroup[1]);log("p04e1_furniture_comparable",comparable[1]);
+    log("p04e1_furniture_opaque_flip",rawFlip[1]);log("p04e1_furniture_alpha_flip",filteredFlip[1]);log("p04e1_furniture_light_change",lightChanged[1]);
+    log("p04e1_mesh_lit",lit[2]);log("p04e1_mesh_open",openedByGroup[2]);log("p04e1_mesh_comparable",comparable[2]);
+    log("p04e1_mesh_opaque_flip",rawFlip[2]);log("p04e1_mesh_alpha_flip",filteredFlip[2]);log("p04e1_mesh_light_change",lightChanged[2]);
     log("p04e_paired",paired);log("p04e_invalid",invalid);log("p04e_match",resolved);
     log("p04e_miss",newMiss);log("p04e_gap",gaps);log("p04e_different",different);
     log("p04e_gained",gained);log("p04e_lost",lost);log("p04e_cut_reject",cut);log("p04e_cut_pass",passed);
@@ -2792,6 +2865,18 @@ SamplerState p04Wrap : register(s0);
 SamplerState p04ClampX : register(s1);
 SamplerState p04ClampY : register(s2);
 SamplerState p04Clamp : register(s3);
+SamplerState p04AF : register(s4);
+// P04E_INTERPOLATE_BEGIN
+float P04Interpolate(float a,float b,float c,float x,float y,bool invert){
+    float value=(1.0f-x-y)*a+x*b+y*c;
+    return invert?1.0f-value:value;
+}
+// P04E_INTERPOLATE_END
+float P04VertexAlpha(uint startByte,uint index){
+    uint word=p04Data.Load(startByte+(index&~3u));
+    return float((word>>((index&3u)*8u))&255u)/255.0;
+}
+
 
 float2 P04UV(uint address,float3 s,float3 t){
     float3 uv=float3(asfloat(p04Data.Load2(address+24)),1);
@@ -2799,8 +2884,10 @@ float2 P04UV(uint address,float3 s,float3 t){
 }
 // Project a one-pixel camera differential onto the triangle plane.
 float2 P04Grad(float3 shift,float3 ray,float3 geo,float3 gu,float3 gv){
-    float d=dot(geo,ray);
-    float3 delta=shift-ray*(dot(geo,shift)/((d<0?-1.0:1.0)*max(abs(d),1.e-6)));
+    // Intersect the adjacent pixel ray with the actual plane (perspective-correct finite difference).
+    float3 adjacent=ray+shift;
+    float d=dot(geo,adjacent);
+    float3 delta=shift-adjacent*(dot(geo,shift)/((d<0?-1.0:1.0)*max(abs(d),1.e-6)));
     return float2(dot(gu,delta),dot(gv,delta));
 }
 struct SurfaceData { float2 uv; float lod; uint flags; float4 normalError; float4 tangentAgreement; float4 color; };
@@ -2865,12 +2952,23 @@ SurfaceData P04Surface(float2 bary,bool targeted){
         float3 ray=targeted?pos-gCameraPos.xyz:WorldRayDirection()*RayTCurrent();
         float depth=abs(dot(ray,forward));
         float2 dims=float2(width,height);
-        float2 dx=P04Grad(side.xyz*(side.w*depth),ray,geo,gu,gv)*dims;
-        float2 dy=P04Grad(up.xyz*(up.w*depth),ray,geo,gu,gv)*dims;
+        uint2 pix=DispatchRaysIndex().xy;
+        float2 dx=P04Grad(side.xyz*(side.w*depth)*((pix.x&1u)?1.0:-1.0),ray,geo,gu,gv)*dims;
+        float2 dy=P04Grad(up.xyz*(up.w*depth)*((pix.y&1u)?1.0:-1.0),ray,geo,gu,gv)*dims;
         lod=clamp(.5*log2(max(1.0,max(dot(dx,dx),dot(dy,dy)))),0.0,max(float(levels)-1.0,0.0));
         if(width>0u && height>0u && levels>0u && isfinite(lod)){
             uint mode=flags&3u;
-            if(mode==0u)color=p04Images[NonUniformResourceIndex(tex)].SampleLevel(p04Wrap,uv,lod);
+            // Match the raster base sampler for cutout alpha. The companion is premultiplied.
+            if((flags&16u)!=0u){
+                if(flags&4u)color=p04Images[NonUniformResourceIndex(tex)].SampleGrad(p04AF,uv,dx/dims,dy/dims);
+                else color=p04Images[NonUniformResourceIndex(tex)].SampleGrad(p04Wrap,uv,dx/dims,dy/dims);
+                if((flags&0x2000000u) && img.w!=0u){
+                    float av=P04Interpolate(P04VertexAlpha(img.w,idx.x),P04VertexAlpha(img.w,idx.y),
+                        P04VertexAlpha(img.w,idx.z),bary.x,bary.y,(flags&0x4000000u)!=0u);
+                    color.a*=saturate(av);
+                }else if(flags&0x8000000u)color.a*=asfloat(p04Data.Load(entry+44));
+            }
+            else if(mode==0u)color=p04Images[NonUniformResourceIndex(tex)].SampleLevel(p04Wrap,uv,lod);
             else if(mode==1u)color=p04Images[NonUniformResourceIndex(tex)].SampleLevel(p04ClampX,uv,lod);
             else if(mode==2u)color=p04Images[NonUniformResourceIndex(tex)].SampleLevel(p04ClampY,uv,lod);
             else color=p04Images[NonUniformResourceIndex(tex)].SampleLevel(p04Clamp,uv,lod);
@@ -2903,7 +3001,7 @@ uint P04Policy(uint f,float a,bool known){
 // P04E_POLICY_END
 [shader("anyhit")]
 void P04Any(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttributes attr){
-    if((payload.hit&0xf0000000u)!=0xc0000000u || !p04Probe)return;
+    if((payload.hit&0xe0000000u)!=0xc0000000u || !p04Probe)return;
     uint ii=InstanceIndex();
     uint4 scene=p04Data.Load4(48);
     if(ii>=scene.x || scene.y!=p04Probe){payload.hit|=0x800000u;return;}
@@ -2912,7 +3010,7 @@ void P04Any(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttribute
     uint f=img.y;
     float alpha=1;bool known=false;
     if((f&24u)==16u && img.x!=0u && (f&0x800000u)==0u){
-        SurfaceData v=P04Surface(attr.barycentrics,false);
+        SurfaceData v=P04Surface(attr.barycentrics,(payload.hit&0x10000000u)!=0u);
         alpha=v.color.a;known=(v.flags&16384u)!=0u && isfinite(alpha);
     }
     uint events=P04Policy(f,alpha,known);
@@ -2922,14 +3020,18 @@ void P04Any(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttribute
 [shader("miss")]
 void ShadowMiss(inout ShadowPayload payload)
 {
-    payload.hit=(payload.hit&0xf0000000u)==0xc0000000u ? (payload.hit&0xff0000u) : 0u;
+    payload.hit=(payload.hit&0xe0000000u)==0xc0000000u ? (payload.hit&0xff0000u) : 0u;
 }
 
 [shader("closesthit")]
 void ShadowClosestHit(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttributes attr)
 {
+    if((payload.hit&0xf0000000u)==0xd0000000u){
+        payload.hit=(payload.hit&0xff0000u)|1u;
+        return;
+    }
     if((payload.hit&0xf0000000u)==0xc0000000u){
-        uint dst=61440u+(P04Offset(DispatchRaysIndex().xy)/96u)*24u;
+        uint dst=61440u+(P04Offset(DispatchRaysIndex().xy)/96u)*40u;
         p04Result.Store4(dst+4,uint4(InstanceIndex(),PrimitiveIndex(),InstanceID(),asuint(RayTCurrent())));
         payload.hit=(payload.hit&0xff0000u)|(1u+((InstanceID()>>6u)&4095u));
         return;
@@ -3496,6 +3598,44 @@ R"DXRHLSL(                float3 c = gRawLightingTex.Load(int3(sp, 0)).rgb;
     return float4(ApplyOutputPost(current), centerSample.a);
 }
 
+// Test the same point-light segment with both intersection policies. F4 only.
+// Use the dominant point source, excluding camera fill and ambient lights.
+uint4 P04LightPair(float3 pos,uint2 pix){
+    if(!gDynamicLightsEnabled || !gShadowsEnabled || !gDynamicLightShadows)return uint4(0,0,0,0);
+    float3 n=gNormalTex.Load(int3(pix,0)).xyz;
+    if(!(dot(n,n)>1.e-8))return uint4(0,0,0,0);
+    n=normalize(n);
+    float best=0,dist=0;float3 dir=0;
+    uint key=0;
+    [loop] for(uint i=0;i<min(gLightCount,min(gMaxLights,257u));++i){
+        Light l=gLights[i];
+        if(i==gCameraFillIndex || l.type!=GL_RAYTRACING_LIGHT_TYPE_POINT)continue;
+        float3 d=l.position-pos;
+        float r=max(l.radius*max(gDynamicLightRadiusScale,0.01),0.01);
+        float len=length(d);
+        if(len<=max(gShadowBias+.001,.002) || len>=r || len>max(gShadowMaxDistance,1.0))continue;
+        float3 unitDir=d/len;
+        float a=1.0-len/r;
+        float energy=l.intensity*gDynamicLightIntensityScale*a*a*saturate((dot(n,unitDir)+.35)/1.35)*
+            dot(l.color,float3(.2126,.7152,.0722));
+        if(energy>best){
+            best=energy;dist=len;dir=unitDir;
+            uint3 bits=asuint(l.position);
+            key=(bits.x*73856093u ^ bits.y*19349663u ^ bits.z*83492791u ^ asuint(l.radius))|1u;
+        }
+    }
+    if(!key)return uint4(0,0,0,0);
+    RayDesc ray;
+    float bias=lerp(gShadowBias*3.0,gShadowBias*.65,saturate(dot(n,dir)));
+    ray.Origin=pos+n*bias+dir*(gShadowBias*.35);
+    ray.Direction=dir;ray.TMin=.001;ray.TMax=dist-gShadowBias;
+    ShadowPayload rawHit;rawHit.hit=0;
+    uint flags=GetShadowRayFlags();
+    TraceRay(gSceneBVH,flags,0xff,0,1,0,ray,rawHit);
+    ShadowPayload alphaHit;alphaHit.hit=0xd0000000u;
+    TraceRay(gSceneBVH,(flags&~RAY_FLAG_FORCE_OPAQUE)|RAY_FLAG_FORCE_NON_OPAQUE,0xff,0,1,0,ray,alphaHit);
+    return uint4(key,rawHit.hit!=0u?1u:0u,alphaHit.hit,asuint(best));
+}
 [shader("raygeneration")]
 void RayGen()
 {
@@ -3546,9 +3686,10 @@ void RayGen()
                     state=probe.hit==0u?2u:probe.hit+2u;
                     ShadowPayload resolved;resolved.hit=0xc0000000u;
                     TraceRay(gSceneBVH,RAY_FLAG_FORCE_NON_OPAQUE,0x7f,0,1,0,query,resolved);
-                    uint dst=61440u+(P04Offset(pixel)/96u)*24u;
+                    uint dst=61440u+(P04Offset(pixel)/96u)*40u;
                     p04Result.Store(dst,resolved.hit);
                     p04Result.Store(dst+20,p04Probe);
+                    p04Result.Store4(dst+24,P04LightPair(s.xyz,pixel));
                 }
             }
             p04Result.Store4(P04Offset(pixel),uint4(state,raster,asuint(dist),p04Probe));
@@ -4132,7 +4273,7 @@ static int glRaytracingLightingCreateRootSignatures(void)
         images.RangeType=D3D12_DESCRIPTOR_RANGE_TYPE_SRV;images.BaseShaderRegister=12;images.NumDescriptors=2048;
         params[6].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[6].DescriptorTable.NumDescriptorRanges=1;params[6].DescriptorTable.pDescriptorRanges=&images;
-        D3D12_STATIC_SAMPLER_DESC samplers[4]{};
+        D3D12_STATIC_SAMPLER_DESC samplers[5]{};
         for(unsigned j=0;j<4;j++){
             auto& sm=samplers[j];sm.Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR;
             sm.AddressU=(j&1)?D3D12_TEXTURE_ADDRESS_MODE_CLAMP:D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -4163,7 +4304,9 @@ static int glRaytracingLightingCreateRootSignatures(void)
 
 		D3D12_ROOT_SIGNATURE_DESC rsd = {};
 		rsd.NumParameters = _countof(params);
-        rsd.NumStaticSamplers=4;rsd.pStaticSamplers=samplers;
+        samplers[4]=samplers[0];samplers[4].Filter=D3D12_FILTER_ANISOTROPIC;
+        samplers[4].MaxAnisotropy=16;samplers[4].ShaderRegister=4;
+        rsd.NumStaticSamplers=5;rsd.pStaticSamplers=samplers;
 		rsd.pParameters = params;
 		rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
 
@@ -5386,6 +5529,24 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	if (!diagnostic && QD3D12_P01Enabled()){
         QD3D12_P01Sample("p02b9_frame_mode",double(g_p02CombatPerfMode));
         QD3D12_P01Sample("p02b9_scene_lights",double(g_glRaytracingLighting.selectedSceneLightCount));
+        if((QD3D12_CurrentProfileStamp().frame&15u)==0){
+            const auto& state=g_glRaytracingLighting;
+            const auto& opt=state.constants.effects;
+            const auto* eye=state.constants.cameraPos;
+            unsigned points=0,nearby=0;
+            for(unsigned i=0;i<state.selectedSceneLightCount;i++){
+                const auto& l=state.selectedLights[i];
+                if(l.type!=GL_RAYTRACING_LIGHT_TYPE_POINT)continue;
+                ++points;
+                float dx=l.position.x-eye[0],dy=l.position.y-eye[1],dz=l.position.z-eye[2];
+                float r=l.radius*opt.dynamicLightRadiusScale;
+                nearby+=dx*dx+dy*dy+dz*dz<r*r;
+            }
+            QD3D12_P01Sample("p04e1_point_lights",points);
+            QD3D12_P01Sample("p04e1_camera_in_radius",nearby);
+            QD3D12_P01Sample("p04e1_shadow_samples",opt.shadowSamples);
+            QD3D12_P01Sample("p04e1_eye_x",eye[0]);QD3D12_P01Sample("p04e1_eye_y",eye[1]);QD3D12_P01Sample("p04e1_eye_z",eye[2]);
+        }
     }
     if (!diagnostic && QD3D12_P01Enabled() && GetTickCount64() >= nextProfileLog)
 	{

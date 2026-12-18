@@ -1096,6 +1096,15 @@ bool RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 		}
 	}
 
+    if(surf->dxrMeshHandle && vertexCount>0 && tess.shader && r_dxrDebugMode && r_dxrDebugMode->integer==6){
+        for(int j=0;j<tess.shader->numUnfoggedPasses && j<MAX_SHADER_STAGES;j++){
+            auto* stage=tess.shader->stages[j];
+            if(stage && (stage->alphaGen==AGEN_VERTEX || stage->alphaGen==AGEN_ONE_MINUS_VERTEX)){
+                glRaytracingP04Alpha(surf->dxrMeshHandle,&tess.vertexColors[startVertex][3],sizeof(tess.vertexColors[0]),unsigned(vertexCount));
+                break;
+            }
+        }
+    }
     return surf->dxrMeshHandle != 0;
 }
 
@@ -1979,7 +1988,8 @@ static P04DImage RB_P04Image(unsigned id,float time){
     if(strstr(path,"models/players/"))out.flags|=1u<<20;
     // Observation groups only. No name-based change to intersection policy.
     if(strstr(path,"furniture/") || strstr(path,"chair"))out.flags|=1u<<21;
-    if(strstr(path,"mesh_") || strstr(path,"grate") || strstr(path,"grill"))out.flags|=1u<<22;
+    if(strstr(path,"tree/") || strstr(path,"plants/") || strstr(path,"foliage"))out.flags|=1u<<28;
+    if(strstr(path,"fence") || strstr(path,"mesh_") || strstr(path,"grate") || strstr(path,"grill"))out.flags|=1u<<22;
     if(strstr(path,"weapons") || strstr(path,"/weapon/"))out.flags|=128;
     if(sh->numDeforms)out.flags|=256;
     for(int i=0;i<sh->numUnfoggedPasses && i<MAX_SHADER_STAGES;++i){
@@ -1989,11 +1999,20 @@ static P04DImage RB_P04Image(unsigned id,float time){
             const unsigned test=(stage->stateBits&GLS_ATEST_BITS)>>28;
             if(test){
                 out.flags|=16u|(test<<16);
-                if(stage->alphaGen!=AGEN_IDENTITY && stage->alphaGen!=AGEN_SKIP)out.flags|=1u<<23;
+                switch(stage->alphaGen){
+                case AGEN_VERTEX:out.flags|=1u<<25;break;
+                case AGEN_ONE_MINUS_VERTEX:out.flags|=(1u<<25)|(1u<<26);break;
+                case AGEN_CONST:out.flags|=1u<<27;out.constantAlpha=stage->constantColor[3]/255.f;break;
+                case AGEN_IDENTITY:case AGEN_SKIP:break;
+                default:out.flags|=1u<<23;break;
+                }
             }
             if(stage->stateBits&GLS_DEPTHMASK_TRUE)out.flags|=1u<<19;
             if(stage->stateBits&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS))out.flags|=32;
-            if(bundle.isVideoMap || bundle.tcGen!=TCGEN_TEXTURE || bundle.numImageAnimations>MAX_IMAGE_ANIMATIONS){
+            if(bundle.tcGen==TCGEN_VECTOR){
+                memcpy(out.vectors,bundle.tcGenVectors,sizeof(out.vectors));out.flags|=1u<<29;
+            }
+            if(bundle.isVideoMap || (bundle.tcGen!=TCGEN_TEXTURE && bundle.tcGen!=TCGEN_VECTOR) || bundle.numImageAnimations>MAX_IMAGE_ANIMATIONS){
                 out.flags|=64;return out;
             }
             int index=0;
@@ -2015,6 +2034,12 @@ static P04DImage RB_P04Image(unsigned id,float time){
                     switch(m.type){
                     case TMOD_SCROLL:
                         for(int k=0;k<2;k++){float v=time*m.scroll[k];q[k]+=v-floorf(v);}break;
+                    case TMOD_ROTATE:{
+                        const int a=int(-m.rotateSpeed*time*(FUNCTABLE_SIZE/360.f));
+                        const float sn=tr.sinTable[a&FUNCTABLE_MASK],cs=tr.sinTable[(a+FUNCTABLE_SIZE/4)&FUNCTABLE_MASK];
+                        q[0]=(x-.5f)*cs-(y-.5f)*sn+.5f;
+                        q[1]=(x-.5f)*sn+(y-.5f)*cs+.5f;break;
+                    }
                     case TMOD_SCALE:q[0]*=m.scale[0];q[1]*=m.scale[1];break;
                     case TMOD_TRANSFORM:
                         for(int k=0;k<2;k++)q[k]=x*m.matrix[0][k]+y*m.matrix[1][k]+m.translate[k];break;
