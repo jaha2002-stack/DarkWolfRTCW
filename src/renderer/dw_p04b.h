@@ -162,3 +162,39 @@ constexpr unsigned draw(unsigned flags,unsigned slot,unsigned semantic){
     return (flags&127u)|((semantic&15u)<<7)|((slot&2047u)<<11);
 }
 }
+
+#include <cmath>
+namespace DW_P04D {
+template<class Target,class Mesh>
+inline bool aim(Target& t,const Mesh& m,const float* tr,unsigned serial){
+    const auto& indices=m.indicesCpu;const auto& verts=m.verticesCpu;
+    const unsigned count=unsigned(indices.size()/3);if(!count)return false;
+    for(unsigned attempt=0;attempt<4;attempt++){
+        unsigned start=3*((serial*17+attempt)%count);
+        float pts[3][3]{};
+        for(unsigned j=0;j<3;j++){
+            auto k=indices[start+j];if(k>=verts.size())return false;
+            auto v=verts[k].xyz;
+            for(int axis=0;axis<3;++axis){
+                auto a=tr+axis*4;
+                pts[j][axis]=a[0]*v[0]+a[1]*v[1]+a[2]*v[2]+a[3];
+            }
+        }
+        float e[3],f[3];
+        for(int k=0;k<3;k++){e[k]=pts[1][k]-pts[0][k];f[k]=pts[2][k]-pts[0][k];}
+        float len=0;
+        for(int k=0;k<3;k++){
+            int i=(k+1)%3,j=(k+2)%3;
+            t.direction[k]=e[i]*f[j]-e[j]*f[i];len+=t.direction[k]*t.direction[k];
+        }
+        if(!std::isfinite(len)||len<1.e-10f)continue;
+        for(int k=0;k<3;k++){
+            t.direction[k]/=sqrtf(len);
+            t.origin[k]=(pts[0][k]+pts[1][k]+pts[2][k])/3.f-t.direction[k]*0.05f;
+            if(!std::isfinite(t.origin[k]))return false;
+        }
+        return true;
+    }
+    return false;
+}
+}

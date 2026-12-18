@@ -942,7 +942,7 @@ void RB_UpdateDXRInstance(trDXRMesh_t* mesh, int surfaceId, uint32_t instanceID,
 			surf->dxrInstanceHandle = glRaytracingCreateInstance(&desc);
 		}
 	}
-    glRaytracingP04Instance(surf->dxrInstanceHandle,surf->p04MaterialId);
+    glRaytracingP04Instance(surf->dxrInstanceHandle,surf->p04MaterialId,backEnd.refdef.floatTime);
 }
 
 #define MAC_EVENT_PUMP_MSEC     5
@@ -1961,6 +1961,62 @@ static void RB_UpdatePersonalShadows(const drawSurf_t* drawSurfs, int count)
 RB_RenderDrawSurfList
 ==================
 */
+// Resolve exactly the base texture at the sampled pose, before lighting.
+// Do not silently interpret an unsupported coordinate generator as mesh UV.
+static P04DImage RB_P04Image(unsigned id,float time){
+    P04DImage out{};out.affine[0]=out.affine[4]=1.f;
+    if(!id || id>unsigned(tr.numShaders) || id>MAX_SHADERS)return out;
+    auto* sh=tr.shaders[id-1];
+    if(!sh || unsigned(sh->index)+1!=id)return out;
+    time-=sh->timeOffset;
+    if(sh->clampTime && time>sh->clampTime)time=sh->clampTime;
+    if(sh->polygonOffset || strstr(sh->name,"decals/"))out.flags|=8;
+    if(strstr(sh->name,"weapons") || strstr(sh->name,"/weapon/"))out.flags|=128;
+    if(sh->numDeforms)out.flags|=256;
+    for(int i=0;i<sh->numUnfoggedPasses && i<MAX_SHADER_STAGES;++i){
+        const auto* stage=sh->stages[i];if(!stage || !stage->active)continue;
+        for(const auto& bundle:stage->bundle){
+            if(bundle.isLightmap || !bundle.image[0] || bundle.tcGen==TCGEN_ENVIRONMENT_MAPPED)continue;
+            if(stage->stateBits&GLS_ATEST_BITS)out.flags|=16;
+            if(stage->stateBits&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS))out.flags|=32;
+            if(bundle.isVideoMap || bundle.tcGen!=TCGEN_TEXTURE || bundle.numImageAnimations>MAX_IMAGE_ANIMATIONS){
+                out.flags|=64;return out;
+            }
+            int index=0;
+            if(bundle.numImageAnimations>1){
+                index=myftol(time*bundle.imageAnimationSpeed*FUNCTABLE_SIZE);
+                index>>=FUNCTABLE_SIZE2;
+                index=(index<0?0:index)%bundle.numImageAnimations;
+                out.flags|=512;
+            }
+            const auto* image=bundle.image[index];
+            if(!image || image==tr.defaultImage || image->imgName[0]=='*')return out;
+            float coords[3][2]={{0,0},{1,0},{0,1}};
+            for(int j=0;j<bundle.numTexMods;j++){
+                const auto& m=bundle.texMods[j];if(m.type==TMOD_NONE)break;
+                for(auto& q:coords){
+                    float x=q[0],y=q[1];
+                    switch(m.type){
+                    case TMOD_SCROLL:
+                        for(int k=0;k<2;k++){float v=time*m.scroll[k];q[k]+=v-floorf(v);}break;
+                    case TMOD_SCALE:q[0]*=m.scale[0];q[1]*=m.scale[1];break;
+                    case TMOD_TRANSFORM:
+                        for(int k=0;k<2;k++)q[k]=x*m.matrix[0][k]+y*m.matrix[1][k]+m.translate[k];break;
+                    default:out.flags|=64;return out;
+                    }
+                }
+            }
+            for(int k=0;k<2;k++){
+                out.affine[k*3]=coords[1][k]-coords[0][k];
+                out.affine[k*3+1]=coords[2][k]-coords[0][k];
+                out.affine[k*3+2]=coords[0][k];
+            }
+            out.texture=image->texnum;
+            return out;
+        }
+    }
+    return out;
+}
 void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
     glRaytracingSetCombatPerfMode(unsigned(ri.Cvar_Get("dw_p02CombatPerf", "0", 0)->integer));
     glRaytracingSetFramePacingMode(unsigned(ri.Cvar_Get("dw_p02FramePacing", "0", 0)->integer));
@@ -2061,6 +2117,11 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
         memcpy(rasterView.m,backEnd.viewParms.world.modelMatrix,sizeof(rasterView.m));
         const Mat4 rasterVP=Mat4::Multiply(proj,rasterView);
         QD3D12_P04View(rasterVP.m,audit);
+        if(audit && r_dxrDebugMode && r_dxrDebugMode->integer==6){
+            const auto& vp=backEnd.viewParms;
+            glRaytracingP04ViewData(RB_P04Image,originalTime,&backEnd.refdef.viewaxis[0][0],
+                2.0f/(fabsf(proj.m[0])*vp.viewportWidth),2.0f/(fabsf(proj.m[5])*vp.viewportHeight));
+        }
         if(audit)QD3D12_P01Sample("p04a_debug",r_dxrDebugMode?double(r_dxrDebugMode->integer):0.0);
     }
     if(mainGeometryView && r_dxr && r_dxr->integer){

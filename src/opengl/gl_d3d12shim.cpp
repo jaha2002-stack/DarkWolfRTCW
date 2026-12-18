@@ -7764,6 +7764,16 @@ void APIENTRY glHint(GLenum target, GLenum mode)
 }
 
 // Resource residency at map registration must not paint the visible framebuffer.
+ID3D12Resource* QD3D12_P04Texture(unsigned id,unsigned* mapping,unsigned* clampAxes){
+    const auto it=g_gl.textures.find(id);
+    if(!id || it==g_gl.textures.end())return nullptr;
+    const auto& t=it->second;
+    if(!t.gpuValid || !t.texture || t.state!=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)return nullptr;
+    *mapping=t.srvComponentMapping;
+    *clampAxes=(t.wrapS==GL_REPEAT?0u:1u)|(t.wrapT==GL_REPEAT?0u:2u);
+    return t.texture.Get();
+}
+
 void QD3D12_PreloadTexture(GLuint texture)
 {
     if (!g_currentWindow || !g_gl.device || !g_gl.queue || !g_gl.cmdList || texture == 0)

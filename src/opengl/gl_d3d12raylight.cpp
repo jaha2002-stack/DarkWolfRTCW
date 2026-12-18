@@ -14,6 +14,7 @@ extern void __cdecl Com_Printf(const char* fmt, ...);
 
 #include <stdint.h>
 #include <vector>
+#include <unordered_map>
 #include <thread>
 #include <atomic>
 #include <algorithm>
@@ -561,6 +562,7 @@ static UINT64 glRaytracingEndTlasCmd(void)
 
 static unsigned g_p04Epoch=0;
 static void P04Collect();
+static void P04DReset();
 struct glRaytracingMeshRecord_t
 {
     unsigned p04Bsp=0;
@@ -606,6 +608,7 @@ struct glRaytracingMeshRecord_t
 
 struct glRaytracingInstanceRecord_t
 {
+    float p04Time=0;
     unsigned p04Override=0;
     bool p03Inactive=false;
     bool p03bTracked=false;
@@ -939,9 +942,11 @@ void glRaytracingP04Bsp(unsigned handle,unsigned material){
     m->p04Bsp=material;
     g_glRaytracingScene.tlasNeedsUpdate=1;
 }
-void glRaytracingP04Instance(unsigned handle,unsigned material){
+void glRaytracingP04Instance(unsigned handle,unsigned material,float time){
     auto* i=glRaytracingFindInstance(handle);
-    if(!i || i->p04Override==material)return;
+    if(!i)return;
+    i->p04Time=time;
+    if(i->p04Override==material)return;
     i->p04Override=material;
     i->dirty=1;g_glRaytracingScene.tlasNeedsUpdate=1;
 }
@@ -1717,7 +1722,7 @@ void glRaytracingClear(void)
 
 	g_glRaytracingCleanVisualBuildFrame = 0;
     g_p02DeferredAS=false;
-    P04Collect();++g_p04Epoch; // All old GPU work is fenced before releasing the registry.
+    P04Collect();P04DReset();++g_p04Epoch; // All old GPU work is fenced before releasing the registry.
     g_p03bTracked.clear();g_p03bFrame=0;g_p03bEnabled=false;g_p03bActivated=0;
 	glRaytracingLightingInvalidateOutput();
 	if (g_glRaytracingCmd.initialized && QD3D12_P01Enabled())
@@ -2174,11 +2179,40 @@ static const uint32_t GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY = GL_RAYTRACING_MAX_LI
 static_assert(GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY == 257, "DXR light buffer must match the shader loop limit");
 
 struct P04Row {unsigned word,primitives,mesh,instance,kind;};
-struct P04Sample {unsigned state,raster;float distance;unsigned serial,index,primitive,word;float hit;};
-static_assert(sizeof(P04Sample)==32,"P04C GPU sample");
-constexpr unsigned p04Bytes=576*sizeof(P04Sample);
+struct P04Sample {unsigned state,raster;float distance;unsigned serial,index,primitive,word;float hit;
+    float uv[2],lod;unsigned flags;
+    float normal[3],positionError;
+    float tangent[3],normalAgreement;
+    float rgba[4];
+};
+static_assert(sizeof(P04Sample)==96,"P04C GPU sample");
+constexpr unsigned p04Bytes=640*sizeof(P04Sample);
+static_assert(sizeof(glRaytracingVertex_t)==32 && offsetof(glRaytracingVertex_t,st)==24,"P04D vertex ABI");
+static_assert(sizeof(unsigned)==4,"DXR index");
+struct P04DView {P04DLookup lookup;float time,axes[3][4];};
+static P04DView p04View{};
+void glRaytracingP04ViewData(P04DLookup fn,float time,const float* v,float dx,float dy){
+    p04View.lookup=fn;p04View.time=time;
+    for(unsigned i=0;i<3;i++)memcpy(p04View.axes[i],v+i*3,12);
+    p04View.axes[1][3]=dx;p04View.axes[2][3]=dy;
+}
+struct P04DHeader {
+    unsigned vertex,index,numV,numT,tex,flags,word,pad;
+    float u[4],v[4];
+};
+static_assert(sizeof(P04DHeader)==64,"P04D lookup ABI");
+struct P04DTarget {float origin[3];unsigned expected;float direction[3];unsigned category;};
+static_assert(sizeof(P04DTarget)==32,"target stride");
+constexpr unsigned p04Table=64+64*32;
+constexpr unsigned p04Heap=24;
+
 struct P04Capture {
-    glRaytracingBuffer_t gpu,cpu;
+    glRaytracingBuffer_t gpu,cpu,geometry;
+    std::vector<unsigned char> packed;
+    std::vector<ComPtr<ID3D12Resource>> keep;
+    std::vector<D3D12_RESOURCE_BARRIER> transitions;
+    P04DTarget targets[64]{};
+    unsigned targetCount=0;
     std::vector<P04Row> rows;
     unsigned serial=0,epoch=0,interval=0;
     QD3D12ProfileStamp stamp{};
@@ -2246,6 +2280,120 @@ struct glRaytracingLightingState_t
 };
 
 static glRaytracingLightingState_t g_glRaytracingLighting;
+static D3D12_CPU_DESCRIPTOR_HANDLE P04DHandle(unsigned n){
+    auto& l=g_glRaytracingLighting;
+    return glRaytracingOffsetCpu(l.descriptorHeap->GetCPUDescriptorHandleForHeapStart(),l.descriptorStride,p04Heap+n);
+}
+static void P04DNull(unsigned n){
+    D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+    v.Format=DXGI_FORMAT_R8G8B8A8_UNORM;v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
+    v.Texture2D.MipLevels=1;v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    g_glRaytracingCmd.device->CreateShaderResourceView(nullptr,&v,P04DHandle(n));
+}
+static void P04DRetire(){
+    auto& a=g_glRaytracingLighting.audit;
+    for(unsigned i=0;i<a.keep.size();++i)P04DNull(i);
+    a.keep.clear();a.transitions.clear();
+}
+static bool P04DUpload(P04Capture& a){
+    if(!p04View.lookup || a.rows.empty())return false;
+    QD3D12CpuTimer timer("cpu_p04d_prepare_ms");
+    auto& sc=g_glRaytracingScene;
+    const size_t cap=128u<<20;
+    size_t bytes=p04Table+a.rows.size()*sizeof(P04DHeader);
+    for(auto& row:a.rows){
+        auto m=glRaytracingFindMeshConst(row.mesh);
+        if(m)bytes+=32*m->verticesCpu.size()+4*m->indicesCpu.size();
+        if(bytes>cap){QD3D12_P01Sample("p04d_budget_error",1);return false;}
+    }
+    if(bytes>a.geometry.size){
+        auto buf=glRaytracingCreateBuffer(g_glRaytracingCmd.device.Get(),(bytes+65535)&~size_t(65535),
+            D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ,D3D12_RESOURCE_FLAG_NONE);
+        if(!buf.resource)return false;
+        a.geometry=std::move(buf);
+    }
+    a.packed.resize(bytes);
+    auto* base=a.packed.data();
+    memcpy(base,p04View.axes,48);
+    unsigned info[4]={unsigned(a.rows.size()),a.serial,a.epoch,0};
+    unsigned cursor=p04Table+info[0]*64;
+    std::unordered_map<unsigned,unsigned> textures;
+    P04DImage cache[2049]{};
+    bool used[2049]{};
+    std::vector<unsigned> choices[3];
+    unsigned missing=0;
+    for(unsigned i=0;i<a.rows.size();i++){
+        auto& row=a.rows[i];auto& inst=sc.instances[sc.activeInstanceIndices[i]];
+        auto m=glRaytracingFindMeshConst(row.mesh);
+        P04DHeader rec{};rec.word=row.word;
+        if(m){
+            rec.numV=unsigned(m->verticesCpu.size());rec.numT=row.primitives;
+            rec.vertex=cursor;
+            if(rec.numV)memcpy(base+cursor,m->verticesCpu.data(),size_t(rec.numV)*32);
+            cursor+=rec.numV*32;
+            rec.index=cursor;
+            if(rec.numT)memcpy(base+cursor,m->indicesCpu.data(),size_t(rec.numT)*12);
+            cursor+=rec.numT*12;
+            const unsigned id=DW_P04C::material(row.word);
+            if(!used[id]){cache[id]=p04View.lookup(id,p04View.time);used[id]=true;}
+            auto image=cache[id];
+            if(inst.p04Override && inst.p04Time!=p04View.time)image=p04View.lookup(id,inst.p04Time);
+            memcpy(rec.u,image.affine,12);memcpy(rec.v,image.affine+3,12);
+            rec.flags=image.flags;
+            if(image.texture){
+                auto it=textures.emplace(image.texture,0u);
+                if(it.second && a.keep.size()<2048){
+                    unsigned mapping=0,clampUV=0;
+                    auto* tex=QD3D12_P04Texture(image.texture,&mapping,&clampUV);
+                    if(tex){
+                        const auto desc=tex->GetDesc();
+                        D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+                        v.Format=desc.Format;v.Shader4ComponentMapping=mapping;
+                        v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;v.Texture2D.MipLevels=desc.MipLevels;
+                        unsigned slot=unsigned(a.keep.size());
+                        g_glRaytracingCmd.device->CreateShaderResourceView(tex,&v,P04DHandle(slot));
+                        a.keep.emplace_back(tex);
+                        D3D12_RESOURCE_BARRIER x{};x.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                        x.Transition.pResource=tex;x.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                        x.Transition.StateBefore=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                        x.Transition.StateAfter=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                        a.transitions.push_back(x);
+                        it.first->second=(slot+1)|(clampUV<<16);
+                    }
+                }
+                rec.tex=it.first->second&65535u;rec.flags|=it.first->second>>16;
+            }
+            if(!rec.tex)++missing;
+            if(row.kind==2 || row.kind==3)choices[(image.flags&128)?1:row.kind==3?0:2].push_back(i);
+        }
+        memcpy(base+p04Table+i*64,&rec,sizeof(rec));
+    }
+    a.targetCount=0;
+    for(unsigned group=0;group<3;group++){
+        auto& list=choices[group];
+        unsigned n=0;
+        for(unsigned j=0;j<list.size() && n<(group==2?16u:24u);j++){
+            unsigned idx=list[(j+a.serial*23)%list.size()];
+            const auto* m=glRaytracingFindMeshConst(a.rows[idx].mesh);
+            P04DTarget t{};t.category=group;t.expected=idx;
+            if(m && DW_P04D::aim(t,*m,sc.cpuInstanceDescs[idx].Transform[0],a.serial)){
+                a.targets[a.targetCount++]=t;++n;
+            }
+        }
+    }
+    info[3]=a.targetCount;memcpy(base+48,info,16);
+    memcpy(base+64,a.targets,sizeof(a.targets));
+    QD3D12_P01Sample("p04d_missing_images",missing);
+    QD3D12_P01Sample("p04d_resident",double(a.keep.size()));
+    QD3D12_P01Sample("p04d_bytes",double(bytes));
+    return glRaytracingMapCopy(a.geometry.resource.Get(),base,bytes);
+}
+
+static void P04DReset(){
+    P04DRetire();p04View=P04DView{};
+    auto& a=g_glRaytracingLighting.audit;
+    a.rows.clear();a.targetCount=0;a.interval=0;
+}
 static void P04Collect(){
     auto& a=g_glRaytracingLighting.audit;
     if(!a.pending)return;
@@ -2255,6 +2403,39 @@ static void P04Collect(){
     if(FAILED(a.cpu.resource->Map(0,&range,&data))){log("p04c_map_error",1);return;}
     unsigned empty=0,guns=0,miss=0,bad=0,depth=0,same=0,diff=0,details=0;
     unsigned kinds[5]={};
+    unsigned good=0,failed=0,textured=0,noImage=0,mips=0,coarse=0,mirrored=0;
+    unsigned normalFallback=0,tangentFallback=0,normalCompared=0,normalDiff=0;
+    unsigned decals=0,alphaTest=0,alphaLow=0,blended=0,unsupported=0,animated=0,deformed=0;
+    unsigned mismatchDecal=0,gapAlpha=0,examples=0;
+    unsigned aimed[3]{},landed[3]{},readTex[3]{},targetMiss=0,other=0,targetBad=0;
+    double lodSum=0;
+    auto surface=[&](const P04Sample& s,bool compare,bool target){
+        auto dot=[](const float* a,const float* b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];};
+        const unsigned f=s.flags;
+        const bool lookup=(f&16384u)!=0;
+        bool ok=(f&1024u) && std::isfinite(s.uv[0]) && std::isfinite(s.uv[1]) &&
+            std::isfinite(s.lod) && s.lod>=0 && s.lod<=16 && s.positionError>=0 &&
+            s.positionError<=0.03f+s.hit*0.00001f &&
+            fabsf(dot(s.normal,s.normal)-1)<.01f && fabsf(dot(s.tangent,s.tangent)-1)<.01f &&
+            fabsf(dot(s.normal,s.tangent))<.01f;
+        if(lookup)for(float c:s.rgba)ok=ok && std::isfinite(c);
+        if(!ok){++failed;return false;}
+        ++good;
+        if(lookup){++textured;lodSum+=s.lod;coarse+=s.lod>=1;mips+=!!(f&32768);}
+        else ++noImage;
+        mirrored+=!!(f&8192);normalFallback+=!!(f&2048);tangentFallback+=!!(f&4096);
+        decals+=!!(f&8);alphaTest+=!!(f&16);blended+=!!(f&32);
+        alphaLow+=lookup && (f&16) && s.rgba[3]<.5f;
+        unsupported+=!!(f&64);deformed+=!!(f&256);animated+=!!(f&512);
+        if(compare){++normalCompared;normalDiff+=!(s.normalAgreement>=.95f);}
+        if(lookup && (examples==0 || (target && examples==1))){
+            ++examples;
+            Com_Printf("P04D_HIT frame=%llu slot=%u inst=%u prim=%u target=%u uv=%.5f,%.5f mip=%.3f rgba=%.4f,%.4f,%.4f,%.4f flags=%x err=%.6f\n",
+              (unsigned long long)a.stamp.frame,DW_P04C::material(s.word),s.index,s.primitive,unsigned(target),
+              s.uv[0],s.uv[1],s.lod,s.rgba[0],s.rgba[1],s.rgba[2],s.rgba[3],f,s.positionError);
+        }
+        return lookup;
+    };
     for(unsigned i=0;i<576;i++){
         P04Sample s;
         memcpy(&s,static_cast<const char*>(data)+i*sizeof(s),sizeof(s));
@@ -2271,6 +2452,9 @@ static void P04Collect(){
         if(!valid)++bad;
         else {
             ++kinds[row.kind];
+            surface(s,nearSurface && s.raster==id,false);
+            mismatchDecal+=nearSurface && s.raster!=id && (s.flags&8);
+            gapAlpha+=!nearSurface && (s.flags&16);
             if(!nearSurface)++depth;
             else if(s.raster==id)++same;
             else ++diff;
@@ -2279,7 +2463,29 @@ static void P04Collect(){
             Com_Printf("P04C_DIFF frame=%llu epoch=%u cell=%u instance=%u mesh=%u primitive=%u raster=%u hit=%u tag=%u delta=%.4f valid=%u\n",
               (unsigned long long)a.stamp.frame,a.epoch,i,row.instance,row.mesh,s.primitive,s.raster,id,s.word&63u,s.hit-s.distance,unsigned(valid));
     }
+    for(unsigned i=0;i<a.targetCount;++i){
+        const auto& t=a.targets[i];unsigned k=t.category;++aimed[k];
+        P04Sample s;memcpy(&s,static_cast<const char*>(data)+(576+i)*sizeof(s),sizeof(s));
+        if(s.serial!=a.serial || a.epoch!=g_p04Epoch || s.raster!=t.expected){++targetBad;continue;}
+        if(s.state==2){++targetMiss;continue;}
+        if(s.index>=a.rows.size() || s.state!=DW_P04C::material(s.word)+3 ||
+           !DW_P04C::valid(s.word,a.rows[s.index].word,s.primitive,a.rows[s.index].primitives)){++targetBad;continue;}
+        if(s.index!=t.expected){++other;continue;}
+        ++landed[k];readTex[k]+=surface(s,false,true);
+    }
     D3D12_RANGE none{0,0};a.cpu.resource->Unmap(0,&none);
+    log("p04d_surface_ok",good);log("p04d_surface_invalid",failed);log("p04d_textured",textured);log("p04d_no_image",noImage);
+    log("p04d_mipped",mips);log("p04d_lod_ge1",coarse);log("p04d_mirrored",mirrored);
+    QD3D12_P01SampleAt("p04d_lod_sum",lodSum,a.stamp);
+    log("p04d_normal_fallback",normalFallback);log("p04d_tangent_fallback",tangentFallback);
+    log("p04d_normal_compared",normalCompared);log("p04d_normal_diff",normalDiff);
+    log("p04d_decal",decals);log("p04d_cutout",alphaTest);log("p04d_alpha_lt_half",alphaLow);
+    log("p04d_blend",blended);log("p04d_unsupported",unsupported);log("p04d_animated",animated);log("p04d_deformed",deformed);
+    log("p04d_mismatch_decal",mismatchDecal);log("p04d_gap_cutout",gapAlpha);
+    log("p04d_target_miss",targetMiss);log("p04d_target_other",other);log("p04d_target_invalid",targetBad);
+    log("p04d_actor_aim",aimed[0]);log("p04d_actor_hit",landed[0]);log("p04d_actor_tex",readTex[0]);
+    log("p04d_weapon_aim",aimed[1]);log("p04d_weapon_hit",landed[1]);log("p04d_weapon_tex",readTex[1]);
+    log("p04d_dynamic_aim",aimed[2]);log("p04d_dynamic_hit",landed[2]);log("p04d_dynamic_tex",readTex[2]);
     log("p04c_epoch",a.epoch);log("p04c_samples",576);log("p04c_background_or_untagged",empty);
     log("p04c_viewmodel",guns);log("p04c_miss",miss);log("p04c_invalid",bad);
     log("p04c_depth_gap",depth);log("p04c_match",same);log("p04c_mismatch",diff);
@@ -2490,9 +2696,102 @@ RWByteAddressBuffer p04Result : register(u1);
 cbuffer P04Params : register(b1) { uint p04Probe; };
 uint P04Offset(uint2 pixel){
     uint2 cell=(pixel*uint2(32,18))/uint2(gScreenSize.xy);
-    return (cell.y*32+cell.x)*32;
+    return (cell.y*32+cell.x)*96;
 }
-[shader("miss")]
+)DXRHLSL",
+R"DXRHLSL(ByteAddressBuffer p04Data : register(t11);
+Texture2D<float4> p04Images[2048] : register(t12);
+SamplerState p04Wrap : register(s0);
+SamplerState p04ClampX : register(s1);
+SamplerState p04ClampY : register(s2);
+SamplerState p04Clamp : register(s3);
+
+float2 P04UV(uint address,float3 s,float3 t){
+    float3 uv=float3(asfloat(p04Data.Load2(address+24)),1);
+    return float2(dot(uv,s),dot(uv,t));
+}
+// Project a one-pixel camera differential onto the triangle plane.
+float2 P04Grad(float3 shift,float3 ray,float3 geo,float3 gu,float3 gv){
+    float d=dot(geo,ray);
+    float3 delta=shift-ray*(dot(geo,shift)/((d<0?-1.0:1.0)*max(abs(d),1.e-6)));
+    return float2(dot(gu,delta),dot(gv,delta));
+}
+void P04Surface(uint offset,float2 bary,bool targeted){
+    uint ii=InstanceIndex(),prim=PrimitiveIndex();
+    uint4 scene=p04Data.Load4(48);
+    p04Result.Store(offset+44,0u);
+    if(ii>=scene.x || scene.y!=p04Probe)return;
+    uint entry=2112u+64u*ii;
+    uint4 meta=p04Data.Load4(entry);
+    uint4 img=p04Data.Load4(entry+16);
+    if(prim>=meta.w || img.z!=InstanceID() || img.x>2048u)return;
+    uint3 idx=p04Data.Load3(meta.y+prim*12u);
+    if(any(idx>=meta.z))return;
+    uint3 addr=meta.x+32u*idx;
+    float3 w=float3(1-bary.x-bary.y,bary);
+    float3 a=asfloat(p04Data.Load3(addr.x)),b=asfloat(p04Data.Load3(addr.y)),c=asfloat(p04Data.Load3(addr.z));
+    float3 pos=mul(ObjectToWorld3x4(),float4(a*w.x+b*w.y+c*w.z,1));
+    float err=length(pos-(WorldRayOrigin()+RayTCurrent()*WorldRayDirection()));
+    float3 e=mul((float3x3)ObjectToWorld3x4(),b-a),f=mul((float3x3)ObjectToWorld3x4(),c-a);
+    float3 g=cross(e,f);
+    float area=dot(g,g);
+    if(!(area>1.e-18))return;
+    float3 geo=g*rsqrt(area);
+    float3 n=asfloat(p04Data.Load3(addr.x+12))*w.x+asfloat(p04Data.Load3(addr.y+12))*w.y+asfloat(p04Data.Load3(addr.z+12))*w.z;
+    n=mul(n,(float3x3)WorldToObject3x4());
+    uint flags=img.y|1024u;
+    if(!(dot(n,n)>1.e-10) || !all(isfinite(n))){n=geo;flags|=2048u;}
+    else n=normalize(n);
+    float3 s=asfloat(p04Data.Load3(entry+32)),t=asfloat(p04Data.Load3(entry+48));
+    float2 uv0=P04UV(addr.x,s,t),uv1=P04UV(addr.y,s,t),uv2=P04UV(addr.z,s,t);
+    float2 uv=uv0*w.x+uv1*w.y+uv2*w.z;
+    float2 d1=uv1-uv0,d2=uv2-uv0;
+    float det=d1.x*d2.y-d1.y*d2.x;
+    float3 tangent=(e*d2.y-f*d1.y)*(det<0?-1.0:1.0);
+    tangent-=n*dot(n,tangent);
+    if(abs(det)<1.e-12 || !(dot(tangent,tangent)>1.e-18)){
+        tangent=cross(n,abs(n.z)<.9?float3(0,0,1):float3(0,1,0));flags|=4096u;
+    }
+    tangent=normalize(tangent);
+    if(dot(cross(n,tangent),(f*d1.x-e*d2.x)*(det<0?-1.0:1.0))<0)flags|=8192u;
+    float agreement=0;
+    if(!targeted){
+        float3 refN=gNormalTex.Load(int3(DispatchRaysIndex().xy,0)).xyz;
+        if(dot(refN,refN)>1.e-10)agreement=dot(n,normalize(refN));
+    }
+    float lod=0;
+    float4 color=0;
+    if(img.x!=0 && all(isfinite(uv))){
+        uint tex=img.x-1u;
+        uint width,height,levels;
+        p04Images[NonUniformResourceIndex(tex)].GetDimensions(0,width,height,levels);
+        float3 ge=cross(f,g)/area,gf=cross(g,e)/area;
+        float3 gu=ge*d1.x+gf*d2.x,gv=ge*d1.y+gf*d2.y;
+        float3 forward=asfloat(p04Data.Load3(0));
+        float4 side=asfloat(p04Data.Load4(16)),up=asfloat(p04Data.Load4(32));
+        float3 ray=targeted?pos-gCameraPos.xyz:WorldRayDirection()*RayTCurrent();
+        float depth=abs(dot(ray,forward));
+        float2 dims=float2(width,height);
+        float2 dx=P04Grad(side.xyz*(side.w*depth),ray,geo,gu,gv)*dims;
+        float2 dy=P04Grad(up.xyz*(up.w*depth),ray,geo,gu,gv)*dims;
+        lod=clamp(.5*log2(max(1.0,max(dot(dx,dx),dot(dy,dy)))),0.0,max(float(levels)-1.0,0.0));
+        if(width>0u && height>0u && levels>0u && isfinite(lod)){
+            uint mode=flags&3u;
+            if(mode==0u)color=p04Images[NonUniformResourceIndex(tex)].SampleLevel(p04Wrap,uv,lod);
+            else if(mode==1u)color=p04Images[NonUniformResourceIndex(tex)].SampleLevel(p04ClampX,uv,lod);
+            else if(mode==2u)color=p04Images[NonUniformResourceIndex(tex)].SampleLevel(p04ClampY,uv,lod);
+            else color=p04Images[NonUniformResourceIndex(tex)].SampleLevel(p04Clamp,uv,lod);
+            flags|=16384u;
+            if(levels>1u)flags|=32768u;
+        }
+    }
+    p04Result.Store4(offset+32,uint4(asuint(uv),asuint(lod),flags));
+    p04Result.Store4(offset+48,asuint(float4(n,err)));
+    p04Result.Store4(offset+64,asuint(float4(tangent,agreement)));
+    p04Result.Store4(offset+80,asuint(color));
+}
+)DXRHLSL",
+R"DXRHLSL([shader("miss")]
 void ShadowMiss(inout ShadowPayload payload)
 {
     payload.hit = 0;
@@ -2501,8 +2800,10 @@ void ShadowMiss(inout ShadowPayload payload)
 [shader("closesthit")]
 void ShadowClosestHit(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttributes attr)
 {
-    if(payload.hit==0xffffffffu){
-        uint off=P04Offset(DispatchRaysIndex().xy);
+    if((payload.hit&0x80000000u)!=0u){
+        bool targeted=payload.hit!=0xffffffffu;
+        uint off=targeted?(576u+(payload.hit&63u))*96u:P04Offset(DispatchRaysIndex().xy);
+        P04Surface(off,attr.barycentrics,targeted);
         uint word=InstanceID();
         p04Result.Store4(off+16,uint4(InstanceIndex(),PrimitiveIndex(),word,asuint(RayTCurrent())));
         payload.hit=1u+((word>>6u)&4095u);
@@ -3073,6 +3374,16 @@ void RayGen()
     float4 albedoSample = gAlbedoTex.Load(int3(pixel, 0));
     float depthSample = gDepthTex.Load(int3(pixel, 0));
     if(p04Probe!=0u && gDebugMode==6u){
+        if(pixel.y==0u && pixel.x<64u && pixel.x<p04Data.Load(60)){
+            uint ptr=64u+pixel.x*32u;
+            RayDesc targetRay;
+            targetRay.Origin=asfloat(p04Data.Load3(ptr));
+            targetRay.Direction=asfloat(p04Data.Load3(ptr+16));
+            targetRay.TMin=0.0001;targetRay.TMax=0.1;
+            ShadowPayload testHit;testHit.hit=0x80000000u|pixel.x;
+            TraceRay(gSceneBVH,RAY_FLAG_FORCE_OPAQUE,0x7f,0,1,0,targetRay,testHit);
+            p04Result.Store4((576u+pixel.x)*96u,uint4(testHit.hit==0?2u:testHit.hit+2u,p04Data.Load(ptr+12),asuint(0.05),p04Probe));
+        }
         uint2 size=uint2(gScreenSize.xy);
         uint2 grid=uint2(32,18);
         uint2 cell=pixel*grid/size;
@@ -3641,7 +3952,7 @@ static bool glRaytracingLightingCreateP02ComputeResolve()
 static int glRaytracingLightingCreateDescriptorHeap(void)
 {
 	D3D12_DESCRIPTOR_HEAP_DESC hd = {};
-	hd.NumDescriptors = GL_RAYTRACING_LAB_DESCRIPTORS_PER_PASS * GL_RAYTRACING_LAB_PASS_COUNT;
+	hd.NumDescriptors = GL_RAYTRACING_LAB_DESCRIPTORS_PER_PASS * GL_RAYTRACING_LAB_PASS_COUNT+2048;
 	hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 	hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
 
@@ -3649,7 +3960,8 @@ static int glRaytracingLightingCreateDescriptorHeap(void)
 	g_glRaytracingLighting.descriptorStride =
 		g_glRaytracingCmd.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
-	return 1;
+    for(unsigned n=0;n<2048;n++)P04DNull(n);
+    return 1;
 }
 
 static int glRaytracingLightingCreateRootSignatures(void)
@@ -3669,7 +3981,21 @@ static int glRaytracingLightingCreateRootSignatures(void)
 		ranges[1].RegisterSpace = 0;
 		ranges[1].OffsetInDescriptorsFromTableStart = 0;
 
-		D3D12_ROOT_PARAMETER params[5] = {};
+		D3D12_ROOT_PARAMETER params[7] = {};
+        params[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;
+        params[5].Descriptor.ShaderRegister=11;
+        D3D12_DESCRIPTOR_RANGE images{};
+        images.RangeType=D3D12_DESCRIPTOR_RANGE_TYPE_SRV;images.BaseShaderRegister=12;images.NumDescriptors=2048;
+        params[6].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[6].DescriptorTable.NumDescriptorRanges=1;params[6].DescriptorTable.pDescriptorRanges=&images;
+        D3D12_STATIC_SAMPLER_DESC samplers[4]{};
+        for(unsigned j=0;j<4;j++){
+            auto& sm=samplers[j];sm.Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+            sm.AddressU=(j&1)?D3D12_TEXTURE_ADDRESS_MODE_CLAMP:D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+            sm.AddressV=(j&2)?D3D12_TEXTURE_ADDRESS_MODE_CLAMP:D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+            sm.AddressW=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;sm.MaxAnisotropy=1;
+            sm.ComparisonFunc=D3D12_COMPARISON_FUNC_ALWAYS;sm.MaxLOD=D3D12_FLOAT32_MAX;sm.ShaderRegister=j;
+        }
         params[3].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;
         params[3].Descriptor.ShaderRegister=1;
         params[4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -3693,6 +4019,7 @@ static int glRaytracingLightingCreateRootSignatures(void)
 
 		D3D12_ROOT_SIGNATURE_DESC rsd = {};
 		rsd.NumParameters = _countof(params);
+        rsd.NumStaticSamplers=4;rsd.pStaticSamplers=samplers;
 		rsd.pParameters = params;
 		rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
 
@@ -4271,7 +4598,9 @@ bool glRaytracingLightingInit(void)
         D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     capture.cpu=glRaytracingCreateBuffer(g_glRaytracingCmd.device.Get(),p04Bytes,D3D12_HEAP_TYPE_READBACK,
         D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_FLAG_NONE);
-    if(!capture.cpu.resource || !capture.gpu.resource)return false;
+    capture.geometry=glRaytracingCreateBuffer(g_glRaytracingCmd.device.Get(),256,D3D12_HEAP_TYPE_UPLOAD,
+        D3D12_RESOURCE_STATE_GENERIC_READ,D3D12_RESOURCE_FLAG_NONE);
+    if(!capture.cpu.resource || !capture.gpu.resource || !capture.geometry.resource)return false;
     if (!glRaytracingLightingCreateShaderTables())
 		return false;
 
@@ -4686,9 +5015,13 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
     // The existing BeginCmd fence protects both readback and allocator reuse.
     P04Collect();
     auto& p04=g_glRaytracingLighting.audit;
-    const bool sampleP04=!diagnostic && QD3D12_P01Enabled() && g_glRaytracingLighting.constants.debugMode==6 &&
+    P04DRetire();
+    bool sampleP04=!diagnostic && QD3D12_P01Enabled() && g_glRaytracingLighting.constants.debugMode==6 &&
         pass->width>=64 && pass->height>=36 && (p04.interval++%16)==0;
-    if(sampleP04)P04Snapshot(p04);
+    if(sampleP04){
+        P04Snapshot(p04);
+        if(!P04DUpload(p04)){QD3D12_P01Sample("p04d_upload_error",1);sampleP04=false;}
+    }
 
 
 	glRaytracingLightingCreatePerPassDescriptors(
@@ -4759,6 +5092,10 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 		2,
 		g_glRaytracingLighting.constantBuffer.gpuVA);
     auto* p04cl=g_glRaytracingCmd.cmdList.Get();
+    if(sampleP04 && !p04.transitions.empty())
+        p04cl->ResourceBarrier(UINT(p04.transitions.size()),p04.transitions.data());
+    p04cl->SetComputeRootShaderResourceView(5,p04.geometry.gpuVA);
+    p04cl->SetComputeRootDescriptorTable(6,glRaytracingOffsetGpu(gpuBase,g_glRaytracingLighting.descriptorStride,p04Heap));
     p04cl->SetComputeRootUnorderedAccessView(3,p04.gpu.gpuVA);
     p04cl->SetComputeRoot32BitConstant(4,sampleP04?p04.serial:0u,0);
     if (!diagnostic)
@@ -4768,6 +5105,8 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 		g_glRaytracingCmd.profile.End(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
 
     if(sampleP04){
+        for(auto& x:p04.transitions)std::swap(x.Transition.StateBefore,x.Transition.StateAfter);
+        if(!p04.transitions.empty())p04cl->ResourceBarrier(UINT(p04.transitions.size()),p04.transitions.data());
         D3D12_RESOURCE_BARRIER barrier{};
         barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         barrier.Transition.pResource=p04.gpu.resource.Get();

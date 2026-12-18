@@ -2594,6 +2594,8 @@ static glRaytracingMeshHandle_t R_CreateRaytracingMeshFromFace(const srfSurfaceF
 		rtVerts[i].xyz[0] = face->points[i][0];
 		rtVerts[i].xyz[1] = face->points[i][1];
 		rtVerts[i].xyz[2] = face->points[i][2];
+        memcpy(rtVerts[i].normal,face->plane.normal,sizeof(rtVerts[i].normal));
+        memcpy(rtVerts[i].st,&face->points[i][3],sizeof(rtVerts[i].st));
 	}
 
 	const int* indices = (const int*)((const byte*)face + face->ofsIndices);
@@ -2647,6 +2649,8 @@ static glRaytracingMeshHandle_t R_CreateRaytracingMeshFromTriSurf(const srfTrian
 		rtVerts[i].xyz[0] = tri->verts[i].xyz[0];
 		rtVerts[i].xyz[1] = tri->verts[i].xyz[1];
 		rtVerts[i].xyz[2] = tri->verts[i].xyz[2];
+        memcpy(rtVerts[i].normal,tri->verts[i].normal,sizeof(rtVerts[i].normal));
+        memcpy(rtVerts[i].st,tri->verts[i].st,sizeof(rtVerts[i].st));
 	}
 
 	for (int i = 0; i < tri->numIndexes; ++i) {
@@ -2706,6 +2710,8 @@ static glRaytracingMeshHandle_t R_CreateRaytracingMeshFromGrid(const srfGridMesh
 			rtVerts[v].xyz[0] = grid->verts[v].xyz[0];
 			rtVerts[v].xyz[1] = grid->verts[v].xyz[1];
 			rtVerts[v].xyz[2] = grid->verts[v].xyz[2];
+        memcpy(rtVerts[v].normal,grid->verts[v].normal,sizeof(rtVerts[v].normal));
+        memcpy(rtVerts[v].st,grid->verts[v].st,sizeof(rtVerts[v].st));
 		}
 	}
 

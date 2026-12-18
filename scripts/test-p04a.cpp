@@ -14,6 +14,24 @@
 #include "../src/renderer/dw_p04b.h"
 #include "../src/opengl/dw_p04a_metrics.h"
 #include <cassert>
+#include <vector>
+
+static void testP04D(){
+    struct Vertex { float xyz[3]; };
+    struct Mesh { std::vector<Vertex> verticesCpu; std::vector<unsigned> indicesCpu; };
+    struct Target { float origin[3],direction[3]; } t{};
+    Mesh m{{{{0,0,0}},{{3,0,0}},{{0,3,0}}},{0,0,0,0,1,2}};
+    const float tr[12]={0,0,1,4, 1,0,0,5, 0,1,0,6};
+    assert(DW_P04D::aim(t,m,tr,0));
+    assert(t.direction[0]==1 && std::abs(t.origin[0]-3.95f)<1e-5f);
+    assert(t.origin[1]==6 && t.origin[2]==7);
+    m.indicesCpu={0,0,1};
+    assert(!DW_P04D::aim(t,m,tr,0));
+    m.indicesCpu={0,1,3};
+    assert(!DW_P04D::aim(t,m,tr,0));
+    m.indicesCpu.clear();
+    assert(!DW_P04D::aim(t,m,tr,0));
+}
 static void testP04B(){
     using namespace DW_P04B;
     assert(legacyClass(2,10,Baked,"textures/stone/mxrock1aa","textures/stone/mxrock1aa.tga")==10);
@@ -133,6 +151,7 @@ static void testViewport(){
 }
 int main(){
     testP04B();
+    testP04D();
     testViewport();
     using namespace DW_P04A;
     float matrix[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};

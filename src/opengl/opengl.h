@@ -1827,7 +1827,14 @@ void                       glRaytracingLightingSetLocalLightSelection(bool enabl
 void                       glRaytracingLightingSetAmbient(float r, float g, float b, float intensity);
 void                       glRaytracingLightingSetCameraPosition(float x, float y, float z);
 void glRaytracingP04Bsp(unsigned handle,unsigned material);
-void glRaytracingP04Instance(unsigned handle,unsigned material);
+void glRaytracingP04Instance(unsigned handle,unsigned material,float time);
+struct P04DImage {
+    unsigned texture,flags;
+    float affine[6];
+};
+using P04DLookup=P04DImage (*)(unsigned,float);
+void glRaytracingP04ViewData(P04DLookup lookup,float time,const float* axes,float dx,float dy);
+ID3D12Resource* QD3D12_P04Texture(unsigned id,unsigned* mapping,unsigned* clampAxes);
 void QD3D12_P04Finish();
 void QD3D12_P04Motion(const float* previous,bool mainView);
 void QD3D12_P04Bind(unsigned id,unsigned semantic);
