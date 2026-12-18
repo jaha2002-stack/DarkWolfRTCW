@@ -1970,14 +1970,28 @@ static P04DImage RB_P04Image(unsigned id,float time){
     if(!sh || unsigned(sh->index)+1!=id)return out;
     time-=sh->timeOffset;
     if(sh->clampTime && time>sh->clampTime)time=sh->clampTime;
-    if(sh->polygonOffset || strstr(sh->name,"decals/"))out.flags|=8;
-    if(strstr(sh->name,"weapons") || strstr(sh->name,"/weapon/"))out.flags|=128;
+    char path[MAX_QPATH]{};
+    for(unsigned j=0;j+1<sizeof(path) && sh->name[j];++j){
+        char c=sh->name[j];
+        path[j]=c=='\\'?'/':(c>='A' && c<='Z'?char(c+32):c);
+    }
+    if(sh->polygonOffset || strstr(path,"decals/"))out.flags|=8;
+    if(strstr(path,"models/players/"))out.flags|=1u<<20;
+    // Observation groups only. No name-based change to intersection policy.
+    if(strstr(path,"furniture/") || strstr(path,"chair"))out.flags|=1u<<21;
+    if(strstr(path,"mesh_") || strstr(path,"grate") || strstr(path,"grill"))out.flags|=1u<<22;
+    if(strstr(path,"weapons") || strstr(path,"/weapon/"))out.flags|=128;
     if(sh->numDeforms)out.flags|=256;
     for(int i=0;i<sh->numUnfoggedPasses && i<MAX_SHADER_STAGES;++i){
         const auto* stage=sh->stages[i];if(!stage || !stage->active)continue;
         for(const auto& bundle:stage->bundle){
             if(bundle.isLightmap || !bundle.image[0] || bundle.tcGen==TCGEN_ENVIRONMENT_MAPPED)continue;
-            if(stage->stateBits&GLS_ATEST_BITS)out.flags|=16;
+            const unsigned test=(stage->stateBits&GLS_ATEST_BITS)>>28;
+            if(test){
+                out.flags|=16u|(test<<16);
+                if(stage->alphaGen!=AGEN_IDENTITY && stage->alphaGen!=AGEN_SKIP)out.flags|=1u<<23;
+            }
+            if(stage->stateBits&GLS_DEPTHMASK_TRUE)out.flags|=1u<<19;
             if(stage->stateBits&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS))out.flags|=32;
             if(bundle.isVideoMap || bundle.tcGen!=TCGEN_TEXTURE || bundle.numImageAnimations>MAX_IMAGE_ANIMATIONS){
                 out.flags|=64;return out;
@@ -1990,7 +2004,9 @@ static P04DImage RB_P04Image(unsigned id,float time){
                 out.flags|=512;
             }
             const auto* image=bundle.image[index];
-            if(!image || image==tr.defaultImage || image->imgName[0]=='*')return out;
+            if(!image || image==tr.defaultImage || image->imgName[0]=='*'){
+                out.flags|=1u<<24;return out;
+            }
             float coords[3][2]={{0,0},{1,0},{0,1}};
             for(int j=0;j<bundle.numTexMods;j++){
                 const auto& m=bundle.texMods[j];if(m.type==TMOD_NONE)break;

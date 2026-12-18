@@ -16,6 +16,32 @@
 #include <cassert>
 #include <vector>
 
+#if __has_include("p04e_policy.inc")
+namespace PolicyTest {
+using uint=unsigned;
+#include "p04e_policy.inc"
+static void check(){
+    for(unsigned i=0;i<=255;++i){
+        float a=float(i)/255.f;
+        assert(P04Policy(0x10010u,a,true)==(i?0x100000u:0x10000u));
+        assert(P04Policy(0x20010u,a,true)==(i<128?0x100000u:0x10000u));
+        assert(P04Policy(0x40010u,a,true)==(i>=128?0x100000u:0x10000u));
+    }
+    assert(P04Policy(0x40010u,.5f,true)==0x100000u);
+    assert(P04Policy(0x20010u,.5f,true)==0x10000u);
+    assert(P04Policy(0x40010u,0,false)==0x80000u);
+    assert(P04Policy(0x840010u,0,true)==0x80000u);
+    assert(P04Policy(8|32,1,true)==0x20000u);
+    assert(P04Policy(32,1,true)==0x40000u);
+    assert(P04Policy(0x80020u,1,true)==0);
+    assert(P04Policy(0,0,false)==0);
+    for(unsigned id=1;id<=2048;id++){
+        unsigned result=(id+1)|0x1f0000u;
+        assert((result&4095u)==id+1);
+    }
+}
+}
+#endif
 static void testP04D(){
     struct Vertex { float xyz[3]; };
     struct Mesh { std::vector<Vertex> verticesCpu; std::vector<unsigned> indicesCpu; };
@@ -152,6 +178,9 @@ static void testViewport(){
 int main(){
     testP04B();
     testP04D();
+#if __has_include("p04e_policy.inc")
+    PolicyTest::check();
+#endif
     testViewport();
     using namespace DW_P04A;
     float matrix[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
