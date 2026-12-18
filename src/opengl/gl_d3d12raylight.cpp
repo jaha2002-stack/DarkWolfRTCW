@@ -4678,16 +4678,18 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	if (!glRaytracingBeginCmd())
 		return false;
 
+    glRaytracingLightingUploadLights();
+	glRaytracingLightingUploadConstants();
+	if (needsResolve)
+		glRaytracingLightingUploadResolveConstants();
+
     // The existing BeginCmd fence protects both readback and allocator reuse.
     P04Collect();
     auto& p04=g_glRaytracingLighting.audit;
     const bool sampleP04=!diagnostic && QD3D12_P01Enabled() && g_glRaytracingLighting.constants.debugMode==6 &&
         pass->width>=64 && pass->height>=36 && (p04.interval++%16)==0;
     if(sampleP04)P04Snapshot(p04);
-    glRaytracingLightingUploadLights();
-	glRaytracingLightingUploadConstants();
-	if (needsResolve)
-		glRaytracingLightingUploadResolveConstants();
+
 
 	glRaytracingLightingCreatePerPassDescriptors(
 		pass,

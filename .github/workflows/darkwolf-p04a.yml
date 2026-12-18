@@ -379,15 +379,15 @@ jobs:
             $actual=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($raw)))
             if ($actual -ne $hash) { throw "P04B source drift in $file" }
           }
-          Confirm-Source 'src/opengl/gl_d3d12raylight.cpp' '8346f50ec52725b22a27ec753b1f6b76485b04781bc39ac9e149cd03591cea2c'
+          Confirm-Source 'src/opengl/gl_d3d12raylight.cpp' '0ddcbc242cc8edf85ea2f7ee6461887d90748862b3777ec3e4c98adabdc43852'
           Confirm-Source 'src/opengl/gl_d3d12shim.cpp' 'fae52460552e1184d4d4524bae8bbc3f0a315a22289314198acf762987c72906'
-          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~1) -ne 'a2604765e97cb55d2e6e57b09c5032d6e75d0c8e') { throw 'P04C parent or checkout mismatch' }
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~1) -ne 'b22552e9cd21e18fdbb7cc06da5b8ecfb8f8e3c1' -or (git rev-parse HEAD~2) -ne 'a2604765e97cb55d2e6e57b09c5032d6e75d0c8e') { throw 'P04C parent or checkout mismatch' }
           Confirm-Source 'test-cfgs/p04b.cfg' 'a18742fe780539a6ead7689bbe7fdbef9dc74f2387f0355b654bd18b57393e22'
           Confirm-Source 'src/renderer/tr_backend.cpp' '8a600cbb9326f38563106f2eed327228447b9dde62fc17a5764dcded1dc46e39'
           Confirm-Source 'src/renderer/tr_shader.cpp' '5107079a031609db3b91bfbe52b7ab16d678f65e395eb58ddabedc2686acda92'
           Confirm-Source 'src/renderer/tr_bsp.cpp' '3797af7a282679ae83a2659307fe4e001a7a77fc04029e257e75ceb061222069'
           Confirm-Source 'src/opengl/opengl.h' '31bc5a1a157de9e2f3b9339a1e13355c6ef1e6dbfd1a1dd1b837817d71871297'
-          $delta=@(git diff --name-only HEAD~1 HEAD)
+          $delta=@(git diff --name-only HEAD~2 HEAD)
           $scope=@('test-cfgs/p04b.cfg','scripts/run-p04b-windows.ps1','scripts/test-p04a.cpp','src/renderer/tr_backend.cpp','src/renderer/tr_shader.cpp','src/renderer/tr_bsp.cpp','src/renderer/dw_p04b.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/opengl.h','.github/workflows/darkwolf-p04a.yml')
           if ($LASTEXITCODE -ne 0 -or @(Compare-Object ($scope | Sort-Object) ($delta | Sort-Object)).Count) { throw 'P04C scope mismatch' }
           Confirm-Source 'scripts/run-p04b-windows.ps1' '7c34801a93fc791c987b8f7e67522daa93f3462db732354c500a96ecd1efd335'
