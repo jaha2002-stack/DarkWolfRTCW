@@ -198,3 +198,32 @@ inline bool aim(Target& t,const Mesh& m,const float* tr,unsigned serial){
     return false;
 }
 }
+
+namespace DW_P04E2 {
+// One segment per raster grid cell. GPU byte offsets are checked at compile time.
+struct Segment {
+    float origin[3],distance,dir[3],spec;
+    unsigned serial,status,rawDone,alphaDone,waterStatus,contributors;
+    float totalEnergy;
+    unsigned reserved;
+    bool complete(unsigned expected) const {
+        return expected && serial==expected && rawDone==expected && alphaDone==expected;
+    }
+};
+constexpr unsigned segmentBase=84480,gridCells=32*18;
+constexpr unsigned segmentOffset(unsigned i){return segmentBase+i*sizeof(Segment);}
+constexpr unsigned batchEnd(unsigned cursor,unsigned count){
+    return cursor>=count || count-cursor<=4 ? count : cursor+4;
+}
+constexpr bool sameFramePair(unsigned epoch,unsigned prevEpoch,unsigned serial,unsigned prevSerial,
+                             std::uint64_t frame,std::uint64_t prevFrame){
+    return epoch==prevEpoch && serial!=0 && serial==prevSerial+1 && frame>prevFrame && frame-prevFrame==16;
+}
+// RTCW stretches about the texture center. Singular waves stay unsupported.
+inline bool stretch(float* st,float wave){
+    if(!std::isfinite(wave) || std::abs(wave)<1.e-6f)return false;
+    const float scale=1.f/wave,offset=.5f-.5f*scale;
+    for(unsigned j=0;j<2;++j)st[j]=st[j]*scale+offset;
+    return true;
+}
+}

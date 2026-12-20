@@ -1970,9 +1970,10 @@ static void RB_UpdatePersonalShadows(const drawSurf_t* drawSurfs, int count)
 RB_RenderDrawSurfList
 ==================
 */
-// Resolve exactly the base texture at the sampled pose, before lighting.
+// Ordinal zero is the original lookup. Additional, independently transformed
+// colour layers are requested only for water in the F4 capture.
 // Do not silently interpret an unsupported coordinate generator as mesh UV.
-static P04DImage RB_P04Image(unsigned id,float time){
+static P04DImage RB_P04Image(unsigned id,float time,unsigned ordinal){
     P04DImage out{};out.affine[0]=out.affine[4]=1.f;
     if(!id || id>unsigned(tr.numShaders) || id>MAX_SHADERS)return out;
     auto* sh=tr.shaders[id-1];
@@ -1992,10 +1993,30 @@ static P04DImage RB_P04Image(unsigned id,float time){
     if(strstr(path,"fence") || strstr(path,"mesh_") || strstr(path,"grate") || strstr(path,"grill"))out.flags|=1u<<22;
     if(strstr(path,"weapons") || strstr(path,"/weapon/"))out.flags|=128;
     if(sh->numDeforms)out.flags|=256;
+    const bool water=(sh->contentFlags&CONTENTS_WATER)!=0;
+    if(water)out.flags|=0x40000000u;
+    unsigned layer=0;
     for(int i=0;i<sh->numUnfoggedPasses && i<MAX_SHADER_STAGES;++i){
         const auto* stage=sh->stages[i];if(!stage || !stage->active)continue;
         for(const auto& bundle:stage->bundle){
-            if(bundle.isLightmap || !bundle.image[0] || bundle.tcGen==TCGEN_ENVIRONMENT_MAPPED)continue;
+            if(bundle.isLightmap || !bundle.image[0])continue;
+            if(bundle.tcGen==TCGEN_ENVIRONMENT_MAPPED){
+                if(water){out.flags|=64;return out;}
+                continue;
+            }
+            if(layer++!=ordinal)continue;
+            if(ordinal){
+                unsigned blend=stage->stateBits&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS);
+                if(!water || ordinal>2 || blend!=(GLS_SRCBLEND_DST_COLOR|GLS_DSTBLEND_ONE) ||
+                   stage->rgbGen!=CGEN_IDENTITY || (stage->stateBits&GLS_ATEST_BITS) ||
+                   bundle.tcGen!=TCGEN_TEXTURE){
+                    out.flags|=64;return out;
+                }
+            }
+            // Unsupported water passes must never be presented as a complete lookup.
+            if(water && (bundle.tcGen!=TCGEN_TEXTURE || stage->rgbGen!=CGEN_IDENTITY)){
+                out.flags|=64;return out;
+            }
             const unsigned test=(stage->stateBits&GLS_ATEST_BITS)>>28;
             if(test){
                 out.flags|=16u|(test<<16);
@@ -2034,6 +2055,22 @@ static P04DImage RB_P04Image(unsigned id,float time){
                     switch(m.type){
                     case TMOD_SCROLL:
                         for(int k=0;k<2;k++){float v=time*m.scroll[k];q[k]+=v-floorf(v);}break;
+                    case TMOD_STRETCH:{
+                        const auto& wave=m.wave;
+                        const float* table=nullptr;
+                        switch(wave.func){
+                        case GF_SIN:table=tr.sinTable;break;
+                        case GF_SQUARE:table=tr.squareTable;break;
+                        case GF_TRIANGLE:table=tr.triangleTable;break;
+                        case GF_SAWTOOTH:table=tr.sawToothTable;break;
+                        case GF_INVERSE_SAWTOOTH:table=tr.inverseSawToothTable;break;
+                        default:out.flags|=64;return out;
+                        }
+                        int idx=myftol((wave.phase+time*wave.frequency)*FUNCTABLE_SIZE)&FUNCTABLE_MASK;
+                        if(!DW_P04E2::stretch(q,wave.base+table[idx]*wave.amplitude)){out.flags|=64;return out;}
+                        out.flags|=0x80000000u;
+                        break;
+                    }
                     case TMOD_ROTATE:{
                         const int a=int(-m.rotateSpeed*time*(FUNCTABLE_SIZE/360.f));
                         const float sn=tr.sinTable[a&FUNCTABLE_MASK],cs=tr.sinTable[(a+FUNCTABLE_SIZE/4)&FUNCTABLE_MASK];

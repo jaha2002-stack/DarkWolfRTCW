@@ -48,6 +48,18 @@ static void check(){
     assert(P04Policy(32,1,true)==0x40000u);
     assert(P04Policy(0x80020u,1,true)==0);
     assert(P04Policy(0,0,false)==0);
+    // P04E.1 used the game shadow toggles here. Both are off in the accepted profile.
+    const bool gameShadows=false,gameLightShadows=false;
+    assert(!(gameShadows && gameLightShadows) && P04ProbeAllowed(1,181));
+    assert(!P04ProbeAllowed(0,181) && !P04ProbeAllowed(1,0));
+    assert(P04Policy(0x40080000u,1,true)==0x240000u);
+    assert(P04Policy(0x40040010u,.2f,true)==0x10000u);
+    assert(P04Policy(0x40040010u,.8f,true)==0x100000u);
+    assert(P04Policy(0x40000008u,1,true)==0x20000u);
+    assert(P04ThroughWater(false,true,90,100));
+    assert(!P04ThroughWater(false,true,99.99f,100));
+    assert(P04ThroughWater(false,false,100,100));
+    assert(P04ThroughWater(true,true,100,100));
     for(unsigned id=1;id<=2048;id++){
         unsigned result=(id+1)|0x1f0000u;
         assert((result&4095u)==id+1);
@@ -55,6 +67,39 @@ static void check(){
 }
 }
 #endif
+static void testP04E2(){
+    using namespace DW_P04E2;
+    // Stretch is the reciprocal of the wave, about (0.5,0.5), after scale and scroll.
+    float center[]={.5f,.5f};
+    assert(stretch(center,.995f) && center[0]==.5f && center[1]==.5f);
+    float uv[]={.2f,.8f};
+    assert(stretch(uv,2.f) && std::abs(uv[0]-.35f)<1.e-6f && std::abs(uv[1]-.65f)<1.e-6f);
+    assert(stretch(uv,-1.f) && std::abs(uv[0]-.65f)<1.e-6f);
+    assert(!stretch(uv,0.f) && !stretch(uv,1.e-9f) && !stretch(uv,std::numeric_limits<float>::infinity()));
+    for(int i=-1000;i<=1000;++i){
+        float q[2]={.4f*.73f+.0035f,.3f*.21f+.9988f};
+        const float wave=1.f+.005f*float(i)/1000.f;
+        const float first=.5f+(q[0]-.5f)/wave,second=.5f+(q[1]-.5f)/wave;
+        assert(stretch(q,wave) && std::abs(q[0]-first)<2.e-6f && std::abs(q[1]-second)<2.e-6f);
+    }
+    assert(sizeof(Segment)==64 && segmentOffset(0)==84480 && segmentOffset(576)==121344);
+    Segment s{};assert(!s.complete(0));
+    s.serial=s.rawDone=15;s.alphaDone=14;assert(!s.complete(15));
+    s.alphaDone=15;assert(s.complete(15) && !s.complete(16));
+    s.rawDone=0;assert(!s.complete(15));
+    assert(sameFramePair(2,2,4,3,145,129));
+    assert(!sameFramePair(3,2,4,3,145,129) && !sameFramePair(2,2,4,3,161,129));
+    assert(!sameFramePair(2,2,5,3,145,129) && !sameFramePair(2,2,4,3,128,129));
+    for(unsigned count=0;count<=257;++count){
+        unsigned cursor=0;
+        while(cursor<count){
+            unsigned end=batchEnd(cursor,count);
+            assert(end>cursor && end<=count && end-cursor<=4);cursor=end;
+        }
+        assert(cursor==count && batchEnd(cursor,count)==count);
+    }
+    puts("P04E.2 water UV, independent visibility, segment validity and light log pacing PASS");
+}
 static void testP04D(){
     struct Vertex { float xyz[3]; };
     struct Mesh { std::vector<Vertex> verticesCpu; std::vector<unsigned> indicesCpu; };
@@ -191,6 +236,7 @@ static void testViewport(){
 int main(){
     testP04B();
     testP04D();
+    testP04E2();
 #if __has_include("p04e_policy.inc")
     PolicyTest::check();
 #endif
