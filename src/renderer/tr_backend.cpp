@@ -33,7 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "dw_p03b3_offscreen_contract.h"
 #include "dw_p03c_identity_contract.h"
 #include <map>
-#include "dw_p04b.h"
+#include "dw_p04f.h"
 static unsigned RB_P04Material(shader_t* sh);
 #include <cstring>
 #include "../opengl/gl_d3d12profile.h"
@@ -1563,7 +1563,7 @@ static unsigned RB_P04Material(shader_t* sh){
     Signature sig;
     sig.path(sh->name);sig.word(sh->surfaceFlags);sig.word(sh->contentFlags);
     sig.word(sh->numUnfoggedPasses);
-    const char* base=nullptr;
+    const char* base=nullptr;unsigned firstBlend=0;int lightHint=0;
     for(int i=0;i<sh->numUnfoggedPasses && i<MAX_SHADER_STAGES;i++){
         const auto* s=sh->stages[i];
         if(!s){sig.word(~0u);continue;}
@@ -1578,13 +1578,16 @@ static unsigned RB_P04Material(shader_t* sh){
             if(!b.image[0]){sig.word(0);continue;}
             sig.word(1);sig.word(b.tcGen);sig.word(b.numTexMods);sig.word(b.numImageAnimations);
             sig.word(b.light);sig.word(b.isVideoMap);
-            if(b.light>0)bits|=Emission;
+            if(b.light>0){bits|=Emission;if(b.light>lightHint)lightHint=b.light;}
             if(b.isVideoMap)bits|=Video;
             if(b.tcGen==TCGEN_ENVIRONMENT_MAPPED)bits|=Environment;
             if(b.numTexMods)bits|=Transformed;
             if(b.numImageAnimations>1)bits|=Animated;
             if(b.isLightmap){bits|=Baked;sig.path("$lightmap");continue;}
-            if(!base && b.tcGen!=TCGEN_ENVIRONMENT_MAPPED && b.image[0]->imgName[0]!='*')base=b.image[0]->imgName;
+            if(!base && b.tcGen!=TCGEN_ENVIRONMENT_MAPPED && b.image[0]->imgName[0]!='*'){
+                base=b.image[0]->imgName;
+                firstBlend=s->stateBits&(GLS_SRCBLEND_BITS|GLS_DSTBLEND_BITS);
+            }
             for(int k=0;k<MAX_IMAGE_ANIMATIONS && (!k||k<b.numImageAnimations);k++)
                 sig.path(b.image[k]?b.image[k]->imgName:"");
         }
@@ -1593,11 +1596,18 @@ static unsigned RB_P04Material(shader_t* sh){
     unsigned explicitClass=(f&SURF_GLASS)?11u:(f&SURF_METAL)?5u:(f&SURF_WOOD)?4u:
         (f&SURF_CARPET)?6u:(f&SURF_GRASS)?10u:(f&SURF_SNOW)&&optical!=12?9u:0u;
     sh->p04Class=classify(optical,explicitClass,bits,sh->name,base?base:"");
+    const bool plus=firstBlend==(GLS_SRCBLEND_ONE|GLS_DSTBLEND_ONE) ||
+        firstBlend==(GLS_SRCBLEND_SRC_ALPHA|GLS_DSTBLEND_ONE);
+    const bool blended=firstBlend && firstBlend!=(GLS_SRCBLEND_ONE|GLS_DSTBLEND_ZERO) &&
+        !((bits&Baked) && (firstBlend==(GLS_SRCBLEND_DST_COLOR|GLS_DSTBLEND_ZERO) ||
+                           firstBlend==(GLS_SRCBLEND_ZERO|GLS_DSTBLEND_SRC_COLOR)));
+    sh->p04Channels=DW_P04F::describe(sh->p04Class,bits,(sh->contentFlags&CONTENTS_WATER)!=0,
+        sh->polygonOffset!=0,blended,plus,sh->name,base?base:"");
     sh->p04Signature=sig.value;sh->p04Features=bits;
     if(QD3D12_P01Enabled() && ri.Cvar_Get("dw_p04Audit","0",0)->integer)
-        ri.Printf(PRINT_ALL,"P04B_MAT id=%u key=%08x%08x class=%u optical=%u features=%x flags=%x lm=%d passes=%d shader=%s base=%s\n",
+        ri.Printf(PRINT_ALL,"P04B_MAT id=%u key=%08x%08x class=%u optical=%u features=%x flags=%x lm=%d passes=%d channels=%08x blend=%x lightHint=%d shader=%s base=%s\n",
             id,unsigned(sig.value>>32),unsigned(sig.value),sh->p04Class,optical,bits,f,sh->lightmapIndex,
-            sh->numUnfoggedPasses,sh->name,base?base:"-");
+            sh->numUnfoggedPasses,sh->p04Channels,firstBlend,lightHint,sh->name,base?base:"-");
     return id;
 }
 
@@ -1617,7 +1627,7 @@ void RB_UpdateDrawSurfFlags(drawSurf_t* surf, shader_t *shader, bool firstPerson
     unsigned flags=DW_VisualDefects::pack(unsigned(geometryBits),unsigned(material),firstPersonViewModel);
     unsigned id=RB_P04Material(tess.shader);
     unsigned semantic=id?tess.shader->p04Class:0;
-    if(id)QD3D12_P04Bind(id,semantic);
+    if(id)QD3D12_P04Bind(id,semantic,tess.shader->p04Channels);
     glGeometryFlagf(float(id?DW_P04B::draw(flags,id-1,semantic):flags));
 }
 
@@ -1978,6 +1988,8 @@ static P04DImage RB_P04Image(unsigned id,float time,unsigned ordinal){
     if(!id || id>unsigned(tr.numShaders) || id>MAX_SHADERS)return out;
     auto* sh=tr.shaders[id-1];
     if(!sh || unsigned(sh->index)+1!=id)return out;
+    if(!sh->p04Class)RB_P04Material(sh);
+    out.channels=sh->p04Channels;
     time-=sh->timeOffset;
     if(sh->clampTime && time>sh->clampTime)time=sh->clampTime;
     char path[MAX_QPATH]{};

@@ -233,7 +233,41 @@ static void testViewport(){
     assert(raw.missing==64 && raw.xyBad==512);
     assert(fixed.outside==64 && fixed.identified==512 && fixed.hits[0]==512 && !fixed.missing && !fixed.xyBad);
 }
+static void testChannels(){
+    using namespace DW_P04F;
+    auto group=[](const char* name,bool liquid=false,bool decal=false){
+        return route(describe(1,2,liquid,decal,true,false,name,""));
+    };
+    assert(group("textures/sfx/tramglass2")==Glass && group("smokeParticle")==Smoke);
+    assert(group("blacksmokeanim1")==Smoke && group("sfx/xflame2")==Flame);
+    assert(group("fireplace")==Layer && group("models/players/x/acc/glass")==Layer);
+    assert(group("river",true)==Water && group("water_stain",false,true)==Decal);
+    const float base[]={.2f,.5f,1,1},bake[]={3,1,0,1},n[]={0,0,2},empty[4]{};
+    for(unsigned c=1;c<=15;c++)for(unsigned f=0;f<4096;f++){
+        auto w=describe(c,f,false,false,false,false,"","");
+        auto a=resolve(w,base,bake,n);
+        assert(valid(w) && (w&15)==c && ((w>>17)&4095)==f);
+        assert(a.normal[2]==1 && a.roughness>0 && a.roughness<=1 && a.baseOK && a.mode==1);
+        assert(a.albedo[0]==base[0] && a.bakedCode[0]==3 && !a.emissionOK);
+        assert(a.metallic==float((c==5||c==14)&&route(w)<=Mask));
+    }
+    auto w=describe(14,129,false,false,false,false,"","");
+    auto a=resolve(w,base,bake,n);
+    assert(a.emissionHint && !a.emissionOK && !a.opacityOK);
+    a=resolve(w,base,bake,n,.25f,bake);
+    assert(a.opacityOK && a.opacity==.25f && a.emissionOK && a.emissive[0]==3);
+    float malformed[]={std::numeric_limits<float>::infinity(),0,0,1},plain[]={0,0,0,2};
+    a=resolve(w,malformed,plain,empty);
+    assert(!a.normalOK && !a.baseOK && a.mode==2);
+    Audit m{};
+    m.add(w,14,0,base,bake,n,base);m.add(w,14,0,base,plain,n,base);
+    m.add(w,14,0,base,empty,n,base);m.add(w,14,0,empty,bake,n,base);
+    m.add(w,14,2,base,bake,n,base);m.add(w,5,0,base,bake,n,base);
+    assert(m.baked==1 && m.unbaked==1 && m.noBase==1 && m.noBake==1 && m.unlit==1 && m.bad==1);
+    puts("P04F channels, stage routing, linear base and fallback partitions PASS");
+}
 int main(){
+    testChannels();
     testP04B();
     testP04D();
     testP04E2();
@@ -299,7 +333,7 @@ int main(){
         s[0]=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     win.depthState=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     win.profileFrame=0;QD3D12_P04View(matrix,true);win.profileFrame=1;
-    QD3D12_P04Bind(2048,5);
+    QD3D12_P04Bind(2048,5,DW_P04F::describe(5,0,false,false,false,false,"",""));
     record(win,cl.Get(),true);assert(a.slots[0].pending && values.at("p04a_frame_rebind")==1);
     record(win,cl.Get(),true);assert(!values.count("p04a_busy"));
     assert(win.velocityBufferState[0]==D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -307,12 +341,13 @@ int main(){
     OK(cl->Close());ID3D12CommandList* list=cl.Get();q->ExecuteCommandLists(1,&list);OK(q->Signal(g_gl.fence.Get(),1));
     HANDLE event=CreateEvent(nullptr,FALSE,FALSE,nullptr);OK(g_gl.fence->SetEventOnCompletion(1,event));
     assert(WaitForSingleObject(event,30000)==WAIT_OBJECT_0);CloseHandle(event);
-    win.profileFrame=3;QD3D12_P04View(matrix,true);QD3D12_P04Bind(2048,11);
+    win.profileFrame=3;QD3D12_P04View(matrix,true);QD3D12_P04Bind(2048,11,DW_P04F::describe(11,0,false,false,false,false,"",""));
     collect(win);
     assert(values.at("p04b1_id_2048")==576 && values.at("p04b1_rect_valid")==1);
     assert(values.at("p04b_identified")==576 && values.at("p04b_unique")==1);
     assert(values.at("p04b_mismatch")==0 && values.at("p04b_missing")==0);
     assert(values.at("p04b_semantic_05")==576);
+    assert(values.at("p04f_metal")==576 && values.at("p04f_baked")==576 && !values.at("p04f_bad"));
     puts("P04B slot/class/fog roundtrip and cross-frame registry snapshot PASS");
     for(auto key:{"p04a_samples","p04a_foreground","p04a_moving","p04a_base_valid","p04a_hdr","p04a_class_05","p04a_fog","p04a_projected"})
         assert(values.at(key)==576);

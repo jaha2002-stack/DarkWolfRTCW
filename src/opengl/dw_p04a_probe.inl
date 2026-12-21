@@ -64,7 +64,7 @@ static void collect(QD3D12Window& w){
         Pixel pixel;
         memcpy(&pixel,static_cast<const unsigned char*>(data)+i*sizeof(Pixel),sizeof(Pixel));
         if(partial)full.add(pixel,slot.matrix,slot.width,slot.height,slot.expected);
-        m.add(pixel,slot.matrix,slot.width,slot.height,slot.expected,partial?&r:nullptr);
+        m.add(pixel,slot.matrix,slot.width,slot.height,slot.expected,partial?&r:nullptr,slot.channels);
     }
     D3D12_RANGE empty{0,0};slot.cpu->Unmap(0,&empty);
     log("p04b1_outside",m.outside);log("p04b1_inside",count-m.outside);
@@ -73,8 +73,22 @@ static void collect(QD3D12Window& w){
     log("p04b1_stone_to_grass",m.rockToGrass);
     for(unsigned id=1;id<=2048;++id)if(m.hits[id-1]){
         char key[32];snprintf(key,sizeof(key),"p04b1_id_%04u",id);log(key,m.hits[id-1]);
+        if(m.noSource[id-1]){snprintf(key,sizeof(key),"p04f_noBase_%04u",id);log(key,m.noSource[id-1]);}
+        if(m.noResponse[id-1]){snprintf(key,sizeof(key),"p04f_noBake_%04u",id);log(key,m.noResponse[id-1]);}
     }
-    log("p04b_identified",m.identified);log("p04b_missing",m.missing);
+    log("p04b_identified",m.identified);
+    log("p04f_bad",m.channels.bad);
+    log("p04f_noBase",m.channels.noBase);
+    log("p04f_noBake",m.channels.noBake);
+    log("p04f_baked",m.channels.baked);
+    log("p04f_unbaked",m.channels.unbaked);
+    log("p04f_unlit",m.channels.unlit);
+    log("p04f_metal",m.channels.metal);
+    log("p04f_unknownAlpha",m.channels.unknownAlpha);
+    log("p04f_normalFallback",m.channels.normalFallback);
+    log("p04f_emissionHint",m.channels.emissionHint);
+    log("p04f_overlay",m.channels.overlay);
+    log("p04f_invalidTransmission",m.channels.invalidTransmission);log("p04b_missing",m.missing);
     log("p04b_mismatch",m.mismatch);log("p04b_unique",m.unique);
     log("p04b_unknown",m.unknown);log("p04b_refined",m.refined);
     for(unsigned c=0;c<16;c++){
@@ -149,21 +163,25 @@ static void record(QD3D12Window& w,ID3D12GraphicsCommandList* cl,bool valid){
     slot.width=w.renderWidth;slot.height=w.renderHeight;slot.stamp=QD3D12_CurrentProfileStamp();
     slot.rect=a.rect;
     memcpy(slot.matrix,a.matrix,sizeof(slot.matrix));
+    memcpy(slot.channels,a.channels,sizeof(slot.channels));
     memcpy(slot.expected,a.expected,sizeof(slot.expected));
     slot.fenceTarget=QD3D12_CurrentSubmissionFenceValue();slot.pending=true;
     QD3D12_P01Sample("p04a_issued",1);
 }
 }
-void QD3D12_P04Bind(unsigned id,unsigned semantic){
-    if(g_currentWindow && g_currentWindow->audit.view && id>0 && id<=2048)
+void QD3D12_P04Bind(unsigned id,unsigned semantic,unsigned channels){
+    if(g_currentWindow && g_currentWindow->audit.view && id>0 && id<=2048){
         g_currentWindow->audit.expected[id-1]=static_cast<unsigned char>(semantic);
+        g_currentWindow->audit.channels[id-1]=channels;
+    }
 }
 void QD3D12_P04View(const float* matrix,bool active){
     if(!g_currentWindow || !g_currentWindow->audit.requested)return;
     auto& a=g_currentWindow->audit;
-    a.view=active;a.frame=g_currentWindow->profileFrame;
+    a.track=active; a.view=active;a.frame=g_currentWindow->profileFrame;
     if(active){
         const auto& vp=g_currentWindow->viewport;
         a.rect={vp.TopLeftX,vp.TopLeftY,vp.Width,vp.Height};
+        memset(a.channels,0,sizeof(a.channels));
         memcpy(a.matrix,matrix,sizeof(a.matrix));memset(a.expected,0,sizeof(a.expected));}
 }

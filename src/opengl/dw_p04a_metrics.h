@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include "../renderer/dw_p04f.h"
 #include <cstring>
 namespace DW_P04A {
 constexpr unsigned count=32*18;
@@ -14,7 +15,8 @@ struct ViewRect {
     }
 };
 struct Metrics {
-    unsigned short hits[2048]{};
+    DW_P04F::Audit channels{};
+    unsigned short hits[2048]{},noSource[2048]{},noResponse[2048]{};
     unsigned outside=0,rockToGrass=0;
     unsigned identified=0,missing=0,mismatch=0,unknown=0,refined=0,unique=0;
     unsigned semanticCounts[16]{},seen[64]{};
@@ -27,7 +29,7 @@ struct Metrics {
         for(int i=0;i<4;++i)if(!std::isfinite(a[i]))return false;
         return true;
     }
-    void add(const Pixel& v,const float* m,unsigned width,unsigned height,const unsigned char* expected=nullptr,const ViewRect* rect=nullptr){
+    void add(const Pixel& v,const float* m,unsigned width,unsigned height,const unsigned char* expected=nullptr,const ViewRect* rect=nullptr,const unsigned* descriptors=nullptr){
         if(!finite4(v.screen)){++invalid;return;}
         if(rect && (v.screen[0]<rect->x || v.screen[1]<rect->y ||
                     v.screen[0]>=rect->x+rect->w || v.screen[1]>=rect->y+rect->h)){
@@ -53,6 +55,12 @@ struct Metrics {
             ++hits[slot];rockToGrass+=optical==2 && c==10;
             refined+=optical==1 && c>1;
             flags=float(((payload>>8)&127u)|((payload&255u)<<8));
+            if(descriptors){
+                const unsigned x=channels.noBase,y=channels.noBake;
+                channels.add(descriptors[slot],c,unsigned(flags),v.base,v.baked,v.normal,v.atmos);
+                if(x!=channels.noBase)++noSource[slot];
+                if(y!=channels.noBake)++noResponse[slot];
+            }
         }else ++missing;
         if(flags<0 || flags>65535){++flagError;++outOfRange;return;}
         if(flags!=std::floor(flags)){++flagError;++fraction;return;}

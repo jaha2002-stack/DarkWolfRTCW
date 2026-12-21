@@ -1830,7 +1830,7 @@ void glRaytracingP04Alpha(unsigned handle,const unsigned char* alpha,unsigned st
 void glRaytracingP04Bsp(unsigned handle,unsigned material);
 void glRaytracingP04Instance(unsigned handle,unsigned material,float time);
 struct P04DImage {
-    unsigned texture,flags;
+    unsigned texture,flags,channels;
     float affine[6],constantAlpha,vectors[2][3];
 };
 using P04DLookup=P04DImage (*)(unsigned,float,unsigned);
@@ -1838,7 +1838,7 @@ void glRaytracingP04ViewData(P04DLookup lookup,float time,const float* axes,floa
 ID3D12Resource* QD3D12_P04Texture(unsigned id,unsigned* mapping,unsigned* clampAxes);
 void QD3D12_P04Finish();
 void QD3D12_P04Motion(const float* previous,bool mainView);
-void QD3D12_P04Bind(unsigned id,unsigned semantic);
+void QD3D12_P04Bind(unsigned id,unsigned semantic,unsigned channels);
 void QD3D12_P04View(const float* matrix,bool active);
 void                       glRaytracingLightingSetInvViewProjMatrix(const float* m16);
 void                       glRaytracingLightingSetInvViewMatrix(const float* m16);

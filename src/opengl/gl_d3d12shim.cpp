@@ -5468,7 +5468,9 @@ void QD3D12_BeginFrame()
 	g_gl.cmdList->ClearRenderTargetView(CurrentP02BaseRTV(),baseClear,0,nullptr);
 	g_gl.cmdList->ClearRenderTargetView(CurrentP02BakedRTV(),baseClear,0,nullptr);
 	const float atmosClear[4]={0,0,0,1};g_gl.cmdList->ClearRenderTargetView(CurrentP02AtmosRTV(),atmosClear,0,nullptr);
-	g_gl.p02BaseDraws=g_gl.p02UnknownDraws=g_gl.p02ARBDraws=0;
+	w.audit.afterDXR=w.audit.track=false;
+    for(auto& stage:w.audit.stages)stage={};
+    g_gl.p02BaseDraws=g_gl.p02UnknownDraws=g_gl.p02ARBDraws=0;
 	g_gl.p02TerrainBaseDraws=g_gl.p02TerrainOverlayDraws=g_gl.p02TerrainRejected=0;
 	g_gl.p02CutoutDraws=0;
 	g_gl.p02GlossBasePrepared=g_gl.p02GlossEnvPrepared=g_gl.p02GlossFallback=0;
@@ -5689,6 +5691,21 @@ void QD3D12_Present()
 			QD3D12_P01Sample("p02b_lightmap_mode", double(g_p02BLightmapAuditMode));
 			QD3D12_P01Sample("present_sync_interval", double(interval));
             // Record the focus state together with the present, including background caps.
+            if(w.profileFrame%31==1){
+                static const char* names[]={"solid","mask","water","glass","smoke","flame","plus","layer","sky","decal","movie"};
+                static_assert(sizeof(names)/sizeof(names[0])==DW_P04F::Routes,"composition names");
+                for(unsigned i=0;i<DW_P04F::Routes;i++){
+                    const auto& d=w.audit.stages[i];
+                    if(!d.pre && !d.post)continue;
+                    auto sampleStage=[&](const char* kind,unsigned value){
+                        char label[64];snprintf(label,sizeof(label),"p04f_%s_%s",names[i],kind);
+                        QD3D12_P01Sample(label,double(value));
+                    };
+                    sampleStage("pre",d.pre);sampleStage("post",d.post);sampleStage("depth",d.depth);
+                    sampleStage("alpha",d.alpha);sampleStage("plus",d.plus);sampleStage("other",d.other);
+                    sampleStage("invalidated",d.rejected);
+                }
+            }
             QD3D12_P01Sample("p04e1_foreground",GetForegroundWindow()==w.hwnd?1.0:0.0);
             QD3D12_P01Sample("p04e1_minimized",IsIconic(w.hwnd)?1.0:0.0);
             if((QD3D12_CurrentProfileStamp().frame%120)==0){
@@ -7482,6 +7499,21 @@ static void QD3D12_FlushQueuedBatches()
 
 		g_gl.cmdList->IASetVertexBuffers(0, 1, &vbv);
 		g_gl.cmdList->DrawInstanced((UINT)count, 1, 0, 0);
+        if(!nativeColorOnly && g_currentWindow->audit.track && batch.key.geometryFlag>=128 && batch.key.geometryFlag<4194304){
+            auto& a=g_currentWindow->audit;
+            unsigned tag=unsigned(batch.key.geometryFlag),word=a.channels[tag>>11];
+            if(DW_P04F::valid(word) && (word&15)==((tag>>7)&15)){
+                auto& d=a.stages[DW_P04F::route(word)];
+                if(a.afterDXR)++d.post;else ++d.pre;
+                d.depth+=batch.key.depthWrite;
+                d.rejected+=batch.key.p02BaseSemantic==12;
+                if(batch.key.pipeline==PIPE_BLEND_TEX || batch.key.pipeline==PIPE_BLEND_UNTEX){
+                    if(batch.key.blendSrc==GL_SRC_ALPHA && batch.key.blendDst==GL_ONE_MINUS_SRC_ALPHA)++d.alpha;
+                    else if(batch.key.blendDst==GL_ONE && (batch.key.blendSrc==GL_ONE || batch.key.blendSrc==GL_SRC_ALPHA))++d.plus;
+                    else ++d.other;
+                }
+            }
+        }
 		if(!nativeColorOnly && batch.key.p02BaseSemantic==4)++g_gl.p02TerrainBaseDraws;
 		if(!nativeColorOnly && batch.key.p02BaseSemantic==3)++g_gl.p02TerrainOverlayDraws;
 		if(!nativeColorOnly && batch.key.p02BaseSemantic==10)++g_gl.p02FogDraws;
@@ -11460,6 +11492,7 @@ void glLightScene(const glP02LightCapture_t* capture)
 		return;
 	}
 
+	g_currentWindow->audit.afterDXR=true;
 	// glRaytracingLightingExecute leaves the output texture in SRV state.
 	lightingTex.state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 	if (capture)

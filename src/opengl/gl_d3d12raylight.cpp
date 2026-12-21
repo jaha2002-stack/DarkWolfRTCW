@@ -1,5 +1,5 @@
 #include "opengl.h"
-#include "../renderer/dw_p04b.h"
+#include "../renderer/dw_p04f.h"
 
 #if defined(_MSC_VER)
 extern void __cdecl Com_Printf(const char* fmt, ...);
@@ -2190,7 +2190,7 @@ static_assert(sizeof(glRaytracingLightingConstants_t) == 512, "DXR Lab lighting 
 static const uint32_t GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY = GL_RAYTRACING_MAX_LIGHTS + 1;
 static_assert(GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY == 257, "DXR light buffer must match the shader loop limit");
 
-struct P04Row {unsigned word,primitives,mesh,instance,kind;};
+struct P04Row {unsigned word,primitives,mesh,instance,kind,channels;};
 struct P04Sample {unsigned state,raster;float distance;unsigned serial,index,primitive,word;float hit;
     float uv[2],lod;unsigned flags;
     float normal[3],positionError;
@@ -2408,6 +2408,9 @@ static bool P04DUpload(P04Capture& a){
             memcpy(rec.u,image.affine,12);memcpy(rec.v,image.affine+3,12);
             rec.flags=image.flags;
             rec.u[3]=image.constantAlpha;
+            row.channels=image.channels;
+            static_assert(offsetof(P04DHeader,v)==48 && offsetof(P04Segment,reserved)==60,"channel ABI");
+            memcpy(&rec.v[3],&row.channels,4);
             if(image.flags&(1u<<29)){
                 for(unsigned k=0;k<rec.numV;++k){
                     const auto* v=m->verticesCpu[k].xyz;
@@ -2510,6 +2513,7 @@ static void P04Collect(){
     unsigned vertex=0,vertexMissing=0,vertexReject=0,trees=0,treeRead=0,treeLost=0,treeGained=0,unsupportedNotes=0;
     unsigned tested=0,opened=0,unexpected=0,shadowUnknown=0,shadowInvalid=0;
     unsigned lit[3]{},openedByGroup[3]{},comparable[3]{},rawFlip[3]{},filteredFlip[3]{},lightChanged[3]{};
+    unsigned records=0,transferBad=0,classBad=0,paired=0,maskRead=0,alphaEdge=0,maskMissing=0,waterRouteBad=0;
     unsigned cold=0,placeholder=0,actorCold=0,actorUnsupported=0;
     unsigned stable[3]{},rawSwitch[3]{},baseSwitch[3]{},seen[3]{},notes=0;
     const bool fixedView=DW_P04E2::sameFramePair(a.epoch,a.lastEpoch,a.serial,a.lastSerial,a.stamp.frame,a.lastFrame)
@@ -2567,6 +2571,8 @@ static void P04Collect(){
         memcpy(&q,static_cast<const char*>(data)+640*sizeof(P04Sample)+i*sizeof(q),sizeof(q));
         P04Segment seg{};
         memcpy(&seg,static_cast<const char*>(data)+DW_P04E2::segmentOffset(i),sizeof(seg));
+        const unsigned rasterClass=seg.waterStatus>>8;
+        seg.waterStatus&=255;
         const bool done=seg.complete(a.serial);
         const bool validPair=done && q.serial==a.serial && !(q.filtered&0xff800000u) && q.blocked<=1 &&
             std::isfinite(seg.spec) && std::isfinite(q.energy) && std::isfinite(seg.totalEnergy) &&
@@ -2611,6 +2617,19 @@ static void P04Collect(){
         else {
             ++kinds[row.kind];
             bool sampled=surface(s,nearSurface && s.raster==id,false);
+            ++records;
+            if(!DW_P04F::valid(seg.reserved) || seg.reserved!=row.channels)++transferBad;
+            else{
+                if(nearSurface && s.raster==id){++paired;classBad+=(seg.reserved&15)!=rasterClass;}
+                if(s.flags&0x40000000u)waterRouteBad+=DW_P04F::route(seg.reserved)!=DW_P04F::Water;
+                if(DW_P04F::route(seg.reserved)==DW_P04F::Mask){
+                    const float none[4]{};
+                    const bool known=sampled && (s.flags&16u) && !(s.flags&(64u|(1u<<23)|(1u<<24)));
+                    auto mat=DW_P04F::resolve(seg.reserved,none,none,s.normal,known?s.rgba[3]:-1.f);
+                    maskRead+=mat.opacityOK;maskMissing+=!mat.opacityOK;
+                    alphaEdge+=mat.opacityOK && fabsf(mat.opacity-.5f)<.002f;
+                }
+            }
             if(s.flags&0x80000000u)++stretched;
             if(s.flags&0x40000000u){
                 ++water;waterRead+=sampled;waterFull+=sampled && seg.waterStatus==3;
@@ -2635,6 +2654,7 @@ static void P04Collect(){
                     vertexReject+=!!(q.result&0x10000);
                 }
                 if(s.flags&(1u<<28)){
+                    if(before && !match && !treeLost)Com_Printf("P04F_EDGE epoch=%u id=%u alpha=%.6f lod=%.3f flags=%x delta=%.5f\n",a.epoch,id,s.rgba[3],s.lod,s.flags,s.hit-s.distance);
                     ++trees;treeRead+=sampled;treeLost+=before && !match;treeGained+=!before && match;
                 }
                 if(!sampled && unsupportedNotes++<2)
@@ -2709,6 +2729,14 @@ static void P04Collect(){
     }
     D3D12_RANGE none{0,0};a.cpu.resource->Unmap(0,&none);
     memcpy(a.lastCamera,a.camera,sizeof(a.camera));a.lastEpoch=a.epoch;a.lastSerial=a.serial;
+    log("p04f_rt_records",records);
+    log("p04f_rt_transferBad",transferBad);
+    log("p04f_rt_paired",paired);
+    log("p04f_rt_classBad",classBad);
+    log("p04f_rt_maskRead",maskRead);
+    log("p04f_rt_maskMissing",maskMissing);
+    log("p04f_rt_alphaEdge",alphaEdge);
+    log("p04f_rt_waterRouteBad",waterRouteBad);
     log("p04e2_water_two_layers",waterTwo);log("p04e2_water_needs_destination",waterDest);
     log("p04e2_water_kept",waterKept);log("p04e2_water_lost",waterLost);log("p04e2_water_skipped",waterSkipped);
     log("p04e2_shadow_cut",shadowCut);log("p04e2_shadow_water",shadowWater);
@@ -2782,7 +2810,7 @@ static void P04Snapshot(P04Capture& a){
         unbound+=!id || id>2048 || !n;
         drift+=!inst.alive || inst.p03Inactive || a.rows.size()>=scene.cpuInstanceDescs.size() ||
             scene.cpuInstanceDescs[a.rows.size()].InstanceID!=word;
-        a.rows.push_back({word,n,inst.descCpu.meshHandle,inst.handle,kind});
+        a.rows.push_back({word,n,inst.descCpu.meshHandle,inst.handle,kind,0});
     }
     QD3D12_P01Sample("p04c_active",double(a.rows.size()));
     QD3D12_P01Sample("p04c_unbound",unbound);QD3D12_P01Sample("p04c_cache_drift",drift);
@@ -3002,7 +3030,7 @@ float2 P04Grad(float3 shift,float3 ray,float3 geo,float3 gu,float3 gv){
     float3 delta=shift-adjacent*(dot(geo,shift)/((d<0?-1.0:1.0)*max(abs(d),1.e-6)));
     return float2(dot(gu,delta),dot(gv,delta));
 }
-struct SurfaceData { float2 uv; float lod; uint flags; float4 normalError; float4 tangentAgreement; float4 color; uint waterStatus; };
+struct SurfaceData { float2 uv; float lod; uint flags; float4 normalError; float4 tangentAgreement; float4 color; uint waterStatus; uint channels; };
 SurfaceData P04Surface(float2 bary,bool targeted){
     SurfaceData result=(SurfaceData)0;
     uint ii=InstanceIndex(),prim=PrimitiveIndex();
@@ -3118,7 +3146,7 @@ R"DXRHLSL(        float3 ray=targeted?pos-gCameraPos.xyz:WorldRayDirection()*Ray
     }
     result.uv=uv;result.lod=lod;result.flags=flags;
     result.normalError=float4(n,err);result.tangentAgreement=float4(tangent,agreement);
-    result.waterStatus=waterStatus;
+    result.waterStatus=waterStatus;result.channels=p04Data.Load(entry+60u);
     result.color=color;
     return result;
 }
@@ -3194,7 +3222,12 @@ void ShadowClosestHit(inout ShadowPayload payload, in BuiltInTriangleIntersectio
         bool targeted=payload.hit!=0xffffffffu;
         uint off=targeted?(576u+(payload.hit&63u))*96u:P04Offset(DispatchRaysIndex().xy);
         SurfaceData v=P04Surface(attr.barycentrics,targeted);
-        if(!targeted)p04Result.Store(84480u+64u*(off/96u)+48u,v.waterStatus);
+        if(!targeted){
+            uint addr=84480u+64u*(off/96u);
+            uint tag=asuint(gPositionTex.Load(int3(DispatchRaysIndex().xy,0)).w)-0x90000000u;
+            p04Result.Store(addr+48u,v.waterStatus|(((tag>>15u)&15u)<<8u));
+            p04Result.Store(addr+60u,v.channels);
+        }
         p04Result.Store4(off+32,uint4(asuint(v.uv),asuint(v.lod),v.flags));
         p04Result.Store4(off+48,asuint(v.normalError));
         p04Result.Store4(off+64,asuint(v.tangentAgreement));

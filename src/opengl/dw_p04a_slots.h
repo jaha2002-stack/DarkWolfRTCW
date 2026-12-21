@@ -1,7 +1,12 @@
 #pragma once
 struct P04Audit {
+    unsigned channels[2048]{};
+    struct Stage { unsigned pre=0,post=0,alpha=0,plus=0,other=0,depth=0,rejected=0; };
+    Stage stages[DW_P04F::Routes]{};
+    bool afterDXR=false,track=false;
     unsigned char expected[2048]{};
     struct Slot {
+        unsigned channels[2048]{};
         unsigned char expected[2048]{};
         ComPtr<ID3D12DescriptorHeap> heap;
         ComPtr<ID3D12Resource> gpu,cpu;
