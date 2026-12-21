@@ -175,6 +175,32 @@ inline bool range(int first,int count,int size){return first>=0 && count>=0 && f
 struct Piece {
     int owner,face;Text material;V lo,hi,normal;int parent;
 };
+// Two independently indexed vertical cards can describe one flame. Require
+// matching ownership and material plus a unique geometric cross, never distance.
+struct Card { int part; V a,b; float top; };
+inline bool crosses(const Card& a,const Card& b){
+    if(a.top!=b.top || a.a[2]!=b.a[2])return false;
+    const double x=a.b[0]-a.a[0],y=a.b[1]-a.a[1];
+    const double u=b.b[0]-b.a[0],v=b.b[1]-b.a[1];
+    const double m=x*x+y*y,n=u*u+v*v,d=x*v-y*u,dot=x*u+y*v;
+    if(m==0 || n==0 || m>1.21*n || n>1.21*m || dot*dot>.0625*m*n || d==0)return false;
+    const double dx=b.a[0]-a.a[0],dy=b.a[1]-a.a[1];
+    return std::abs((dx*v-dy*u)/d-.5)<=.14 && std::abs((dx*y-dy*x)/d-.5)<=.14;
+}
+inline void pairCards(std::vector<Piece>& parts,const std::vector<Card>& cards){
+    if(cards.size()>512)return; // preserve ambiguous candidates under load
+    std::vector<int> mate(cards.size(),-1);
+    for(int i=0;i<int(cards.size());++i)for(int j=i+1;j<int(cards.size());++j){
+        if(!crosses(cards[i],cards[j]))continue;
+        mate[i]=mate[i]==-1?j:-2;mate[j]=mate[j]==-1?i:-2;
+    }
+    for(int i=0;i<int(cards.size());++i){
+        int j=mate[i];if(j<=i || mate[j]!=i)continue;
+        int x=cards[i].part,y=cards[j].part;
+        if(parts[x].owner==parts[y].owner && parts[x].material==parts[y].material &&
+           parts[x].parent==x && parts[y].parent==y)parts[y].parent=x;
+    }
+}
 using Edge=std::pair<V,V>;
 inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,std::ostream& out){
     if(b.size()<152 || b.size()>128u*1024*1024 || b.compare(0,4,"IBSP") || get(b,4)!=47)return false;
@@ -221,6 +247,7 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
         for(int i=first;i<first+n;++i){if(owners[i]!=-1)return false;owners[i]=j;}
     }
     std::vector<Piece> parts;
+    std::map<std::pair<int,int>,std::vector<Card>> cards;
     std::map<std::pair<std::pair<int,int>,Edge>,int> edges;
     std::set<Text> skies,seen;
     auto root=[&](int a){
@@ -264,6 +291,13 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
         }
         const int first=get(b,f+20),count=get(b,f+24);
         if(!range(first,count,len[11]/4) || count>indices || count%3)return false;
+        if(get(b,f+8)==1 && n==4 && count==6 && classify(mat,r)==Fire){
+            V q[4]={vertex(0),vertex(1),vertex(2),vertex(3)};
+            std::sort(q,q+4,[](const V& a,const V& b){return a[2]==b[2]?a<b:a[2]<b[2];});
+            if(q[0][2]==q[1][2] && q[2][2]==q[3][2] && q[0][2]<q[2][2] &&
+               q[0][0]==q[2][0] && q[0][1]==q[2][1] && q[1][0]==q[3][0] && q[1][1]==q[3][1])
+                cards[{owners[i],id}].push_back(Card{idx,q[0],q[1],q[2][2]});
+        }
         indices-=count;
         for(int j=0;j<count;j+=3){
             V triangle[3];
@@ -279,6 +313,7 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
             }
         }
     }
+    for(const auto& batch:cards)pairCards(parts,batch.second);
     std::map<int,Candidate> groups;
     for(int i=0;i<int(parts.size());++i){
         const auto& p=parts[i];auto& g=groups[root(i)];

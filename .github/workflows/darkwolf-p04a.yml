@@ -381,7 +381,7 @@ jobs:
           }
           Confirm-Source 'src/opengl/gl_d3d12raylight.cpp' '6da2a303f2744066e4ee880319b8ed069818f4696eaae206a8c9369790a868ae'
           Confirm-Source 'src/opengl/gl_d3d12shim.cpp' '239face537eb2fd18f5bf1b33dcf880370f3eb3ebb82e4e71b5e0b62c7fd28c1'
-          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~1) -ne '6aac0cefea56cbf292990498d710415ba8d4d5d9') { throw 'ULA parent or checkout mismatch' }
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~2) -ne '6aac0cefea56cbf292990498d710415ba8d4d5d9') { throw 'ULA parent or checkout mismatch' }
           Confirm-Source 'test-cfgs/p04b.cfg' 'ffb9960d13a0ffd989a3f0985f3bb78ce292ad6732c5707a4168c0c2c9db1c10'
           Confirm-Source 'src/renderer/tr_backend.cpp' '645a6e0c977f23f9e2fbf9aa5be746485ffdd174e8ff4d5e6afc892b4270065d'
           Confirm-Source 'src/renderer/tr_shader.cpp' '5107079a031609db3b91bfbe52b7ab16d678f65e395eb58ddabedc2686acda92'
@@ -390,7 +390,7 @@ jobs:
           Confirm-Source 'src/renderer/dw_p04f.h' '2970261287dc08f798657ebc8e46cef3efff6e5a7441e78e12f92163ff3047a7'
           Confirm-Source 'src/renderer/tr_local.h' '6308b2cf67c7f8df8fd56047be46b9bb3a300975b693f13bbea7cdfebc04be72'
           Confirm-Source 'src/renderer/dw_p04f2.h' '1e9864b18e76686e60645be877f1b32e737e674ef481092c0369853e78a2a93f'
-          $delta=@(git diff --name-only HEAD~1 HEAD)
+          $delta=@(git diff --name-only HEAD~2 HEAD)
           $scope=@('.github/workflows/darkwolf-p04a.yml','docs/ula/ULA02A.md','docs/ula/coverage02.csv','scripts/RUN_ULA02.bat','scripts/run-ula02.ps1','scripts/test-ula02.cmd','scripts/test-ula02.cpp','src/client/cl_cgame.cpp','src/client/dw_ula02.h','src/client/dw_ula02.inl','test-cfgs/ula02.cfg')
           if ($LASTEXITCODE -ne 0 -or @(Compare-Object ($scope | Sort-Object) ($delta | Sort-Object)).Count) { throw 'ULA scope mismatch' }
           Confirm-Source 'scripts/run-p04b-windows.ps1' '8415c235f11aa478ab4bdeacabb60dad0ba5026c9f0a028af7ddf043bddae367'
@@ -406,14 +406,14 @@ jobs:
           Confirm-Source 'scripts/test-ula01.cmd' '9c13cd3c5660cb488a7a5a30f26332297e54d3ba773b98a48a55824897d08063'
           Confirm-Source 'scripts/test-ula01.cpp' '7fcd622e62c5cb71a5f83f5a75d6096acdea06c1b5bc36d8a924eb3def1dfb7d'
           Confirm-Source 'scripts/ula_inventory.py' '5d777735e1fe129bc1694fba192ea524f7366cfadac1eb26163018f93e0c01a2'
-          Confirm-Source 'docs/ula/ULA02A.md' 'f307d565649fb19e464540aeb40ec821281734514aecffce9a88b3d8ef7a684b'
-          Confirm-Source 'docs/ula/coverage02.csv' '96c17cfcc9de16e043fb91776ca78efe47bee400b24d0002db9c783cbfa0a1e1'
+          Confirm-Source 'docs/ula/ULA02A.md' 'a026d5956f6429755f3841f8dae92a197ca1bd024d9bd591f17e241c9c4f6487'
+          Confirm-Source 'docs/ula/coverage02.csv' '11129561854fc679b14b635906075a6c3e734e7cc5af98871a4360a88397188f'
           Confirm-Source 'scripts/RUN_ULA02.bat' '4004b6f265ec0417a67f1b643c7531be632c3becf1f28f06e306110b1987455d'
           Confirm-Source 'scripts/run-ula02.ps1' '7dfc57c56f0a764583e5c6fa03db0ad2ef62fa39efe6e5e2b931a1eb537b16c7'
           Confirm-Source 'scripts/test-ula02.cmd' 'c9ab008be9447befec755c57f4132c82a731834ec258dcd213162d9124089b53'
-          Confirm-Source 'scripts/test-ula02.cpp' 'c090296237b635dca1a92a180a311b2e47786740e8bc5d996dc84325a0ccbe17'
+          Confirm-Source 'scripts/test-ula02.cpp' '97a05fba3cfd789b62d3cbf938bce4192ac885144bf0924e081c07f1ca5b4b52'
           Confirm-Source 'src/client/cl_cgame.cpp' '8e4ab514e4895a97a05eba675d0d84f14538d4fa2629be1338337a8e39fe4f43'
-          Confirm-Source 'src/client/dw_ula02.h' 'c8b7a1d3914946761d7d230c1a3ab6203d92dfd7c12df0d1e2a3fa6ae05ae33d'
+          Confirm-Source 'src/client/dw_ula02.h' '9f59a0b8c695b9b27477850bfbf4338d2daebb73981261d90b252e141ee087e0'
           Confirm-Source 'src/client/dw_ula02.inl' '0e27d2c4621baadb366f520c82bf0c0906e1c9a500f02795e0d57e0d827491b7'
           Confirm-Source 'test-cfgs/ula02.cfg' 'afc9a730b91e19ea2a8a741bc4894592170802d26c3ed1d76c21a22a96adde92'
           Confirm-Source 'src/client/dw_ula01.h' '620d91923fb8df11a8b0577380de342751bc93c655891c066a8feafd18e91037'

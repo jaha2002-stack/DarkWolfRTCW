@@ -39,5 +39,14 @@ int main(){
     cage.image="textures/lightimage/cage_lightn.tga";cage.stages=2;cage.add=true;
     assert(classify("models/mapobjects/light/cage_lightn",cage)==Cage);
     cage.power=0;assert(classify("models/mapobjects/light/cage_lightn",cage)!=Cage);
+    Card a{0,{-1189,-3318,-564},{-1178,-3330,-564},-532};
+    Card b2{1,{-1190,-3330,-564},{-1179,-3318,-564},-532};
+    Card nearby{2,{-1189,-3330,-564},{-1178,-3318,-564},-532};
+    assert(crosses(a,b2) && !crosses(b2,nearby));
+    std::vector<Piece> pieces(3);for(int i=0;i<3;++i)pieces[i].parent=i;
+    pairCards(pieces,{a,b2,nearby});assert(pieces[1].parent==1 && pieces[2].parent==2);
+    pieces[1].owner=1;pairCards(pieces,{a,b2});assert(pieces[1].parent==1);
+    pieces[1].owner=0;pairCards(pieces,{a,b2});assert(pieces[1].parent==0);
+    Card separate=b2;separate.a[0]+=20;separate.b[0]+=20;assert(!crosses(a,separate));
     puts("ULA.02A VFS payload, profiles, conflicting sky, invalid fade, alias and bounds PASS");
 }
