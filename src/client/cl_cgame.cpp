@@ -28,6 +28,8 @@ If you have questions concerning this license or the applicable additional terms
 
 // cl_cgame.c  -- client system interaction with client game
 
+#include <chrono>
+#include "dw_ula01.h"
 #include "client.h"
 #include "../game/botlib.h"
 #include "../game/dw_p02_static_light.h"
@@ -79,8 +81,88 @@ static void CL_P03DStageBrushes(const refdef_t* fd)
 static DW_StaticLight::Record dwStaticLights[DW_StaticLight::Capacity];
 static int dwStaticLightCount=0,dwLightProbeMode=0,dwStaticSuppressed=0;
 static bool dwLightProbeReady=false;
+extern bool QD3D12_P01Enabled();
+extern void QD3D12_P01Sample(const char*,double);
+namespace {
+using UClock=std::chrono::steady_clock;
+DW_ULA::Registry<MAX_GENTITIES> ulaRegistry;
+DW_ULA::Frame ulaFrame;
+bool ulaCollected=false,ulaActive=false;
+int ulaPhase=-1;
+unsigned ulaStart=0;
+void ULAStop(){
+    if(ulaPhase>=0){
+        Cvar_Set("com_maxfps","75");
+        Cvar_Set("r_swapInterval","1");
+        if(Cvar_VariableIntegerValue("dw_ula")==4)Cvar_Set("dw_ula","2");
+        Com_Printf("ULA01_END 75 FPS VSync ON\n");
+        ulaPhase=-1;
+    }
+}
+void ULAReset(){
+    ULAStop();
+    ulaRegistry.reset();
+    ulaCollected=ulaActive=false;
+}
+const DW_ULA::Frame* ULAScene(const refdef_t* fd){
+    if(!ulaCollected || !fd || (fd->rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)))return nullptr;
+    ulaCollected=false;
+    int mode=Cvar_VariableIntegerValue("dw_ula");
+    if(mode!=4)ULAStop();
+    if(!mode || !QD3D12_P01Enabled())return nullptr;
+    const unsigned now=unsigned(Sys_Milliseconds());
+    if(mode==4){
+        if(ulaPhase<0)ulaStart=now;
+        const unsigned phase=(now-ulaStart)/6000u;
+        if(phase>=8){ULAStop();mode=2;}
+        else{
+            if(int(phase)!=ulaPhase){
+                ulaPhase=int(phase);
+                Cvar_Set("com_maxfps",phase>=6?"0":"75");
+                Cvar_Set("r_swapInterval",phase>=6?"0":"1");
+                Com_Printf("ULA01_PAIR phase=%u enabled=%u uncapped=%u\n",phase,phase&1u,unsigned(phase>=6));
+            }
+            mode=1+int(phase&1u);
+        }
+    }
+    QD3D12_P01Sample("ula_phase",ulaPhase);
+    QD3D12_P01Sample("ula_enabled",mode==2);
+    QD3D12_P01Sample("ula_sources",dwStaticLightCount);
+    QD3D12_P01Sample("ula_overflow",dwStaticLightCount<0);
+    if(mode!=2){
+        if(ulaActive)ulaRegistry.reset();
+        ulaActive=false;
+        return nullptr;
+    }
+    auto start=UClock::now();
+    ulaActive=true;
+    const bool ok=ulaRegistry.publish(dwStaticLights,dwStaticLightCount,cl.serverId,fd->time,ulaFrame);
+    const auto& snap=ulaFrame;
+    const bool parity=ok && snap.matches(dwStaticLights,dwStaticLightCount);
+    auto receivers=parity?snap.select(DW_ULA::Pass::Direct,fd->vieworg):DW_ULA::Selection{};
+    const auto elapsed=std::chrono::duration<double,std::milli>(UClock::now()-start).count();
+    QD3D12_P01Sample("ula_cpu_ms",elapsed);
+    QD3D12_P01Sample("ula_rejected",!ok);
+    QD3D12_P01Sample("ula_mismatch",ok && !parity);
+    if(!parity){ulaRegistry.reset();return nullptr;}
+    QD3D12_P01Sample("ula_eye_candidates",receivers.count);
+    QD3D12_P01Sample("ula_registered",snap.count);
+    QD3D12_P01Sample("ula_born",snap.born);
+    QD3D12_P01Sample("ula_changed",snap.changed);
+    QD3D12_P01Sample("ula_retired",snap.retired);
+    QD3D12_P01Sample("ula_epoch",double(snap.epoch));
+    QD3D12_P01Sample("ula_serial",double(snap.serial));
+    if(snap.count && (snap.born || snap.serial%300==0)){
+        const auto& l=snap.lights[0];const auto& s=l.state;
+        Com_Printf("ULA01_ROUTE map=%s count=%d epoch=%llu owner=%d gen=%llu xyz=%.2f,%.2f,%.2f radius=%.2f physical=%llu transform=%llu parity=1\n",
+            cl.mapname,snap.count,snap.epoch,s.entity,l.id.generation,s.origin[0],s.origin[1],s.origin[2],s.radius,l.physical,l.transform);
+    }
+    return &snap;
+}
+}
 static void CL_DWBeginLightProbe()
 {
+    ulaCollected=false;
     dwStaticLightCount=0;dwStaticSuppressed=0;dwLightProbeReady=false;
     dwLightProbeMode=0;
     if(!com_sv_running || !com_sv_running->integer || cls.state!=CA_ACTIVE ||
@@ -91,6 +173,7 @@ static void CL_DWBeginLightProbe()
     dwLightProbeMode=Cvar_VariableIntegerValue("dw_p02LightSource");
     if(dwLightProbeMode!=1)return;
     dwStaticLightCount=SV_DWCollectStationaryLights(dwStaticLights,DW_StaticLight::Capacity,cl.snap.ps.clientNum);
+    ulaCollected=true;
     dwLightProbeReady=DW_StaticLight::canUse(dwStaticLightCount);
 }
 static bool CL_DWHasStationaryLight(int entity)
@@ -454,6 +537,7 @@ Just adds default parameters that cgame doesn't need to know about
 ====================
 */
 void CL_CM_LoadMap( const char *mapname ) {
+    ULAReset();
 	int checksum;
 
 	CM_LoadMap( mapname, qtrue, &checksum );
@@ -466,6 +550,7 @@ CL_ShutdonwCGame
 ====================
 */
 void CL_ShutdownCGame( void ) {
+    ULAReset();
 	cls.keyCatchers &= ~KEYCATCH_CGAME;
 	cls.cgameStarted = qfalse;
 
@@ -905,11 +990,12 @@ public:
 
     virtual void R_RenderScene(const refdef_t* fd) override
 	{
+		const auto* ula=ULAScene(fd);
 		if(dwLightProbeReady && fd && !(fd->rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL))){
 			// Authoritative stationary reference; moving/transient sources use
 			// their original route. No PVS or snapshot capacity changes.
 			for(int i=0;i<dwStaticLightCount;++i){
-				const auto& light=dwStaticLights[i];
+				const auto& light=ula ? ula->lights[i].state : dwStaticLights[i];
 				re.AddLightToScene(light.origin,light.radius,light.color[0],light.color[1],light.color[2],0);
 			}
 			static int lastLog=-1000;
