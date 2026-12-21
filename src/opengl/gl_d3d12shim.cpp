@@ -1992,17 +1992,21 @@ R"HLSL(        outColor = ApplyTexCombine(outColor, tex0, primary, gTexEnvMode0,
     // negative tags to SRC_ALPHA. Record uncertainty on the initial layer.
     if(gFogReservedARB[0].x>0.5){
         if(abs(gMotionPad.w-12.0)<0.1)bakedRadiance.a=-3.0;
-        if(abs(gMotionPad.w-4.0)<0.1 && bakedRadiance.a<0)bakedRadiance.a=-6.0;
+        if(abs(gMotionPad.w-4.0)<0.1 && bakedRadiance.a==-1.0)bakedRadiance.a=-6.0;
     }
     // Auxiliary RGB is scene-linear under the source sRGB assumption; preserve legacy alpha weight.
     if(gMotionPad.w > 2.5 && gMotionPad.w < 3.5){
         sourceColor.a=outColor.a;
-        bakedRadiance.a=bakedRadiance.a==1.0?outColor.a:0.0;
+        bakedRadiance.a=abs(bakedRadiance.a)==1.0?outColor.a:0.0;
     }
     // A validated separate lightmap or terrain cloud stage multiplies only
     // the baked-radiance target, leaving independent reflectance untouched.
     if(abs(gMotionPad.w-7.0)<0.1)
-        bakedRadiance=float4(outColor.rgb,ComputeFogFactor(i.fogCoord)>=0.999?1.0:0.0);
+        // DEST_ALPHA is multiplied by SRC_ALPHA. Zero erased the
+        // pre-fog tag for every fogged terrain cloud pass. In audit mode
+        // retain the invalid-for-HDR state (-6 * 1/8 = -0.75).
+        bakedRadiance=float4(outColor.rgb,ComputeFogFactor(i.fogCoord)>=0.999?1.0:
+            (gFogReservedARB[0].y>0.5?0.125:0.0));
     outColor.xyz = ApplySoftwareRendererLook(outColor.xyz);
     outColor = ApplyFog(outColor, i.fogCoord);
 
@@ -7388,7 +7392,12 @@ static void QD3D12_FlushQueuedBatches()
 		dc->roughness = batch.key.roughness;
         // Fixed function only. ARB draws own this storage and never read the tags.
         if(!batch.key.useARBPrograms && !nativeColorOnly && batch.key.auditWord)
-            dc->arbEnv[0][0]=batch.key.rayAudit?2.f:1.f;
+            {
+                dc->arbEnv[0][0]=batch.key.rayAudit?2.f:1.f;
+                unsigned features=(batch.key.auditWord>>17)&4095;
+                dc->arbEnv[0][1]=batch.key.p02BaseSemantic==7 && (features&DW_P04B::Vertex) &&
+                    !(features&DW_P04B::Baked)?1.f:0.f;
+            }
 		dc->materialType = batch.key.materialType;
 		dc->alphaFunc = batch.key.alphaFunc;
 		dc->modelMatrix = batch.key.modelMatrix;

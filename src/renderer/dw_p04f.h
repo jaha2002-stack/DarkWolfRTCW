@@ -54,7 +54,7 @@ inline Channels resolve(unsigned w,const float* base,const float* bake,const flo
     a.normalOK=std::isfinite(len) && len>1e-8;
     a.mode=b?unsigned(bake[3]):0;
     // Separate pre-fog response in legacy code units, not scene-linear albedo.
-    a.preFog=bake[3]==-1 || bake[3]==-2;
+    a.preFog=bake[3]==-1 || bake[3]==-2 || bake[3]==-.75f;
     for(int i=0;i<3;i++)a.preFog &= std::isfinite(bake[i]) && bake[i]>=0;
     for(int i=0;i<3;i++){
         if(a.normalOK)a.normal[i]=float(n[i]/std::sqrt(len));
@@ -75,7 +75,7 @@ inline Response response(const float* v){
     if(v[3]==0)return Response::Absent;
     if(v[3]==-3)return Response::Overlay;
     if(v[3]==-4 || v[3]==-5)return Response::Combine;
-    if(v[3]==-6)return Response::Terrain;
+    if(v[3]==-6 || v[3]==-.75f || v[3]==.125f)return Response::Terrain;
     for(unsigned i=0;i<3;i++)if(!std::isfinite(v[i]) || v[i]<0)return Response::Invalid;
     if(v[3]==-1 || v[3]==-2)return Response::PreFog;
     if(v[3]==1 || v[3]==2)return Response::Ready;
@@ -103,7 +103,7 @@ struct DrawStats {
     }
 };
 struct Audit {
-    unsigned preFog=0,preFogUnlit=0,blocked=0,combine=0,terrain=0,absent=0,malformed=0,coverage=0;
+    unsigned terrainStack=0,terrainInvalid=0,preFog=0,preFogUnlit=0,blocked=0,combine=0,terrain=0,absent=0,malformed=0,coverage=0;
     unsigned bad=0,noBase=0,noBake=0,baked=0,unbaked=0,unlit=0,metal=0,unknownAlpha=0,
         normalFallback=0,emissionHint=0,overlay=0,invalidTransmission=0;
     void add(unsigned w,unsigned semantic,unsigned flags,const float* base,const float* bake,const float* n,const float* atmos){
@@ -123,7 +123,9 @@ struct Audit {
             case Response::PreFog:++preFog;preFogUnlit+=bake[3]==-2;break;
             case Response::Overlay:++blocked;break;
             case Response::Combine:++combine;break;
-            case Response::Terrain:++terrain;break;
+            case Response::Terrain:++terrain;
+                if(a.preFog)++terrainStack;else ++terrainInvalid;
+                break;
             case Response::Absent:++absent;break;
             default:++malformed;break;
             }

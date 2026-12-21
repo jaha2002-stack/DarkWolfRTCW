@@ -12,6 +12,7 @@
 #include <memory>
 #include "../src/opengl/dw_p04a_metrics.h"
 #include "../src/renderer/dw_p04b.h"
+#include "../src/renderer/dw_p04f2.h"
 #include "../src/opengl/dw_p04a_metrics.h"
 #include <cassert>
 #include <vector>
@@ -21,6 +22,13 @@ namespace PolicyTest {
 using uint=unsigned;
 #include "p04e_policy.inc"
 static void check(){
+    for(float a:{.498054f,.498634f,.499794f}){
+        assert(P04PrimaryBoundary(0x100cc410,a,.5f,-.0004f,true,false));
+        assert(!P04PrimaryBoundary(0x100cc410,a,.5f,-.0004f,true,true));
+        assert(!P04PrimaryBoundary(0x100cc410,a,.5f,-.0004f,false,false));
+        assert(!P04PrimaryBoundary(0x100cc410,a,.5f,.002f,true,false));
+    }
+    assert(!P04PrimaryBoundary(0x100cc410,.4f,.5f,0,true,false));
     assert(P04Interpolate(0,1,1,.25f,.25f,false)==.5f);
     assert(P04Interpolate(0,1,0,.25f,.25f,true)==.75f);
     assert(P04Interpolate(1,0,0,0,0,false)==1.f);
@@ -234,6 +242,21 @@ static void testViewport(){
     assert(fixed.outside==64 && fixed.identified==512 && fixed.hits[0]==512 && !fixed.missing && !fixed.xyBad);
 }
 static void testChannels(){
+    {
+        using namespace DW_P04F2;
+        float n[]={-1,0,0};
+        float wall[][3]={{0,192,-424},{0,192,0},{0,0,0},{0,0,-424},{0,0,-448},{0,192,-448}};
+        float strip[][3]={{0,192,-448},{0,192,-424},{0,0,-424},{0,0,-448},{0,0,-464},{0,192,-464}};
+        int ix[]={5,0,4,4,0,1,4,1,3,3,1,2},out[4]{};
+        Rect a{},b{};
+        assert(rectangle(a,n,strip,6,ix,12) && rectangle(b,n,wall,6,ix,12));
+        assert(trim(a,b,1,out) && !trim(b,a,1,out));
+        for(int k:out)assert(strip[k][2]<=-448);
+        b.plane=.0001f;assert(!trim(a,b,1,out));
+        b.plane=0;b.sign=-a.sign;assert(!trim(a,b,1,out));
+        ix[2]=9;assert(!rectangle(a,n,strip,6,ix,12));
+        puts("P04F.2 overlapping strips, adjacency, winding and bounds PASS");
+    }
     using namespace DW_P04F;
     auto group=[](const char* name,bool liquid=false,bool decal=false){
         return route(describe(1,2,liquid,decal,true,false,name,""));
@@ -277,6 +300,10 @@ static void testChannels(){
         assert(responseValue.preFog==(i==1 || i==2));
         assert(responseValue.bakedCode[0]==(responseValue.preFog?3.f:0.f));
     }
+    float stack[]={.25f,.5f,2,-6.f*.125f};
+    auto terrain=resolve(w,base,stack,n);
+    assert(terrain.preFog && !terrain.mode && terrain.bakedCode[2]==2);
+    assert(response(stack)==Response::Terrain);
     assert(bucket.noBake==8 && bucket.preFog==2 && bucket.preFogUnlit==1 && bucket.blocked==1 &&
         bucket.combine==2 && bucket.terrain==1 && bucket.absent==1 && bucket.malformed==1);
     for(int i=0;i<=1024;i++)assert(rasterAlpha(-1.f-i/1024.f)==i/1024.f);

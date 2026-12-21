@@ -34,6 +34,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "dw_p03_brush_contract.h"
 #include "dw_p03c_identity_contract.h"
 #include <map>
+#include <tuple>
+#include <string>
+#include "dw_p04f2.h"
 #include <cstring>
 
 /*
@@ -1683,6 +1686,82 @@ static bool R_P02FaceBoundary(const srfSurfaceFace_t* f,DW_Coplanar::Boundary& b
     return DW_Coplanar::build(points,std::vector<int>(idx,idx+f->numIndices),R_P02FaceNormal(f),boundary);
 }
 // Only the immutable world model. No changes to BSP, collision, RTAS or materials.
+// Resolve proven partial duplicates before either raster or BLAS consumes
+// the world. Never touch collision, brush submodels, decals or cutouts.
+static void R_P04F2ResolveDepth(){
+    using namespace DW_P04F2;
+    auto& world=s_worldData;
+    if(!world.bmodels || !world.bmodels[0].firstSurface)return;
+    auto& model=world.bmodels[0];
+    struct Item {msurface_t* surf; srfSurfaceFace_t* face; Rect rect;};
+    using Key=std::tuple<std::string,int,float,float,float,float>;
+    std::map<Key,std::vector<int>> groups;
+    std::vector<Item> items;
+    for(int i=0;i<model.numSurfaces;i++){
+        auto* s=model.firstSurface+i;
+        if(!s->data || *s->data!=SF_FACE || !R_P02CoplanarOpaque(s->shader) ||
+            s->shader->lightmapIndex<0 || s->shader->numUnfoggedPasses!=1 ||
+            (s->shader->surfaceFlags&SURF_NODRAW))continue;
+        auto* face=(srfSurfaceFace_t*)s->data;
+        Rect q{};
+        auto* idx=(const int*)((const byte*)face+face->ofsIndices);
+        if(!rectangle(q,face->plane.normal,face->points,face->numPoints,idx,face->numIndices))continue;
+        int index=int(items.size());
+        items.push_back({s,face,q});
+        for(int k=0;k<2;k++)groups[Key(s->shader->name,q.axis*2+k,face->plane.normal[q.axis],
+            q.plane,q.lo[k],q.hi[k])].push_back(index);
+    }
+    struct Pair {int strip,wall,corners[4];};
+    std::vector<Pair> pairs;
+    std::vector<int> use(items.size());
+    for(const auto& group:groups){
+        if(group.second.size()<2 || group.second.size()>64)continue;
+        for(int i:group.second)for(int j:group.second){
+            if(i==j || items[i].surf->fogIndex!=items[j].surf->fogIndex)continue;
+            Pair pair{i,j,{}};
+            if(!trim(items[i].rect,items[j].rect,1-std::get<1>(group.first)%2,pair.corners))continue;
+            ++use[i];++use[j];pairs.push_back(pair);
+        }
+    }
+    unsigned fixed=0,linked=0;
+    for(const auto& pair:pairs){
+        if(use[pair.strip]!=1 || use[pair.wall]!=1)continue;
+        const auto& a=items[pair.strip];const auto& b=items[pair.wall];
+        // Both pieces must be co-visible in a leaf. Preserve visibility
+        // when only the smaller piece would be submitted from another leaf.
+        bool shared=false;
+        std::vector<mnode_t*> extra;
+        for(int i=world.numDecisionNodes;i<world.numnodes;i++){
+            auto* leaf=world.nodes+i;bool strip=false,wall=false;
+            for(int j=0;j<leaf->nummarksurfaces;j++){
+                strip|=leaf->firstmarksurface[j]==a.surf;
+                wall|=leaf->firstmarksurface[j]==b.surf;
+            }
+            if(strip && wall)shared=true;
+            if(strip && !wall)extra.push_back(leaf);
+        }
+        if(!shared || extra.size()>16)continue;
+        for(auto* leaf:extra){
+            int n=leaf->nummarksurfaces;
+            auto** marks=(msurface_t**)ri.Hunk_Alloc(int(sizeof(msurface_t*)*(n+1)),h_low);
+            memcpy(marks,leaf->firstmarksurface,n*sizeof(msurface_t*));marks[n]=b.surf;
+            leaf->firstmarksurface=marks;leaf->nummarksurfaces=n+1;++linked;
+        }
+        auto* face=a.face;
+        float kept[4][VERTEXSIZE];
+        for(int k=0;k<4;k++)memcpy(kept[k],face->points[pair.corners[k]],sizeof(kept[k]));
+        const int triangles[6]={0,1,2,0,2,3};
+        memcpy(face->points,kept,sizeof(kept));
+        memcpy((byte*)face+face->ofsIndices,triangles,sizeof(triangles));
+        face->numPoints=4;face->numIndices=6;++fixed;
+        if(QD3D12_P01Enabled())ri.Printf(PRINT_ALL,"P04F2_DEPTH strip=%d wall=%d shader=%s lm=%d/%d axis=%d plane=%.3f\n",
+            int(a.surf-world.surfaces),int(b.surf-world.surfaces),a.surf->shader->name,
+            a.surf->shader->lightmapIndex,b.surf->shader->lightmapIndex,a.rect.axis,a.rect.plane);
+    }
+    if(QD3D12_P01Enabled())ri.Printf(PRINT_ALL,"P04F2_MAP name=%s candidates=%u fixed=%u links=%u\n",
+        world.name,unsigned(pairs.size()),fixed,linked);
+}
+
 static void R_P02FindCoplanarOppositeFaces(){
     const auto& world=s_worldData.bmodels[0];
     std::map<DW_Coplanar::Boundary,std::vector<msurface_t*>> candidates;
@@ -2996,6 +3075,7 @@ void RE_LoadWorldMap( const char *name ) {
 	R_LoadVisibility( &header->lumps[LUMP_VISIBILITY] );
 	ri.Cmd_ExecuteText( EXEC_NOW, "updatescreen\n" );
 	R_LoadEntities( &header->lumps[LUMP_ENTITIES] );
+    R_P04F2ResolveDepth();
 	ri.Cmd_ExecuteText( EXEC_NOW, "updatescreen\n" );
 	R_LoadLightGrid( &header->lumps[LUMP_LIGHTGRID] );
 	ri.Cmd_ExecuteText( EXEC_NOW, "updatescreen\n" );

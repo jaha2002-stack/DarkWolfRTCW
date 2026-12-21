@@ -1002,6 +1002,19 @@ struct P03NPCScratch {
 };
 static P03NPCScratch s_p03NPCScratch;
 static unsigned s_p03StableNPCSurfaces;
+static unsigned s_p04WaveSurfaces=0,s_p04WaveVertices=0;
+// Raster applies these stages later in RB_StageIteratorGeneric. Mirror only
+// pure sine-wave cutouts into the private RT copy. Never deform tess twice.
+static bool RB_P04WaveCutout(const shader_t* sh){
+    if(!sh || sh->numDeforms<=0 || sh->numUnfoggedPasses!=1 || !sh->stages[0] ||
+        !(sh->stages[0]->stateBits&GLS_ATEST_BITS) || sh->polygonOffset)return false;
+    for(int j=0;j<sh->numDeforms;j++){
+        const auto& d=sh->deforms[j];
+        if(d.deformation!=DEFORM_WAVE || d.deformationWave.func!=GF_SIN ||
+            !(d.deformationWave.frequency>0))return false;
+    }
+    return true;
+}
 bool RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int startVertex, int endVertex, int startIndex, int endIndex, bool comparePose = false, bool validateGeometry = false, bool npcScratch = false)
 {
 	trDXRSurface_t* surf = mesh ? mesh->Surface(surfaceId) : nullptr;
@@ -1052,8 +1065,10 @@ bool RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
     auto& indices=scratch.indices;
     vertices.resize(vertexCount);
     indices.resize(indexCount);
+    const bool wave=comparePose && RB_P04WaveCutout(tess.shader);
+    if(wave){++s_p04WaveSurfaces;s_p04WaveVertices+=unsigned(vertexCount);}
 
-	for (int i = 0; i < vertexCount; ++i)
+    for (int i = 0; i < vertexCount; ++i)
 	{
 		const int srcVert = startVertex + i;
 		vertices[i].xyz[0] = tess.xyz[srcVert][0];
@@ -1066,6 +1081,17 @@ bool RB_UpdateDXRMesh(trDXRMesh_t* mesh, int currentFrame, int surfaceId, int st
 
 		vertices[i].st[0] = tess.texCoords[srcVert][0][0];
 		vertices[i].st[1] = tess.texCoords[srcVert][0][1];
+        if(wave){
+            float* pos=vertices[i].xyz;
+            for(int j=0;j<tess.shader->numDeforms;j++){
+                const auto& d=tess.shader->deforms[j];
+                const auto& w=d.deformationWave;
+                float off=(pos[0]+pos[1]+pos[2])*d.deformationSpread;
+                int sample=myftol(((w.phase+off)+tess.shaderTime*w.frequency)*FUNCTABLE_SIZE);
+                float scale=w.base+tr.sinTable[sample&FUNCTABLE_MASK]*w.amplitude;
+                for(int k=0;k<3;k++)pos[k]+=vertices[i].normal[k]*scale;
+            }
+        }
 	}
 
 	for (int i = 0; i < indexCount; ++i)
@@ -1274,6 +1300,11 @@ static void RB_P03BFinish()
     QD3D12_P01Sample("p03b_mds",double(s_p03bFormats[2]));
     QD3D12_P01Sample("p03b_mdr",double(s_p03bFormats[3]));
     QD3D12_P01Sample("p03b_extract_failures",double(s_p03bFailures));
+    if(s_p04WaveSurfaces){
+        QD3D12_P01Sample("p04f2_wave_surfaces",s_p04WaveSurfaces);
+        QD3D12_P01Sample("p04f2_wave_vertices",s_p04WaveVertices);
+    }
+    s_p04WaveSurfaces=s_p04WaveVertices=0;
     s_p03bOpen=false;
 }
 

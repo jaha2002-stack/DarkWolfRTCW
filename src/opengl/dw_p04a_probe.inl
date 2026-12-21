@@ -85,6 +85,8 @@ static void collect(QD3D12Window& w){
     log("p04f1_blocked",m.channels.blocked);
     log("p04f1_combine",m.channels.combine);
     log("p04f1_terrain",m.channels.terrain);
+    log("p04f2_terrain_stack",m.channels.terrainStack);
+    log("p04f2_terrain_invalid",m.channels.terrainInvalid);
     log("p04f1_absent",m.channels.absent);
     log("p04f1_malformed",m.channels.malformed);
     log("p04f1_coverage",m.channels.coverage);

@@ -2513,6 +2513,7 @@ static void P04Collect(){
     unsigned vertex=0,vertexMissing=0,vertexReject=0,trees=0,treeRead=0,treeLost=0,treeGained=0,unsupportedNotes=0;
     unsigned tested=0,opened=0,unexpected=0,shadowUnknown=0,shadowInvalid=0;
     unsigned lit[3]{},openedByGroup[3]{},comparable[3]{},rawFlip[3]{},filteredFlip[3]{},lightChanged[3]{};
+    unsigned primaryBoundary=0,rawDisagree=0,depthTie=0;
     unsigned witnessed=0,noWitness=0,edgeLoss=0,depthLoss=0,otherLoss=0,alphaNotes=0,alphaFar=0;
     double alphaSum=0;
     unsigned records=0,transferBad=0,classBad=0,channelPairs=0,maskRead=0,alphaEdge=0,maskMissing=0,waterRouteBad=0;
@@ -2605,6 +2606,7 @@ static void P04Collect(){
         const bool match=accepted && nearBase && baseId==s.raster;
         if(!accepted)++invalid;
         else{
+            primaryBoundary+=!!(q.result&0x400000u);
             ++paired;waterSkipped+=!!(q.result&0x200000u);
             if(!code)++newMiss;else if(!nearBase)++gaps;else if(match)++resolved;else ++different;
             cut+=!!(q.result&0x10000);overlay+=!!(q.result&0x20000);layers+=!!(q.result&0x40000);
@@ -2620,6 +2622,7 @@ static void P04Collect(){
         if(!valid)++bad;
         else {
             ++kinds[row.kind];
+            depthTie+=s.raster!=id && fabsf(s.hit-s.distance)<.002f;
             bool sampled=surface(s,nearSurface && s.raster==id,false);
             ++records;
             if(!DW_P04F::valid(seg.reserved) || seg.reserved!=row.channels)++transferBad;
@@ -2654,6 +2657,7 @@ static void P04Collect(){
                     if(primaryAlpha<0)++noWitness;
                     else if(sampled){
                         ++witnessed;
+                        rawDisagree+=((s.flags>>16)&7)==4 && primaryAlpha>=.5f && s.rgba[3]<.5f-.00001f;
                         const float err=fabsf(primaryAlpha-s.rgba[3]);
                         alphaSum+=err;alphaFar+=err>1.f/255.f;
                     }
@@ -2748,6 +2752,9 @@ static void P04Collect(){
     D3D12_RANGE none{0,0};a.cpu.resource->Unmap(0,&none);
     memcpy(a.lastCamera,a.camera,sizeof(a.camera));a.lastEpoch=a.epoch;a.lastSerial=a.serial;
     log("p04f_rt_records",records);
+    log("p04f2_boundary_used",primaryBoundary);
+    log("p04f2_raw_disagree",rawDisagree);
+    log("p04f2_depth_tie",depthTie);
     log("p04f1_witnessed",witnessed);
     log("p04f1_noWitness",noWitness);
     QD3D12_P01SampleAt("p04f1_alphaSum",alphaSum,a.stamp);
@@ -3188,8 +3195,7 @@ R"DXRHLSL(        float3 ray=targeted?pos-gCameraPos.xyz:WorldRayDirection()*Ray
 }
 // The second probe keeps traversal events in bits 16..23. OR is insensitive
 // to candidate order and duplicate any-hit calls. Bits 0..11 hold the final ID + 1.
-)DXRHLSL",
-R"DXRHLSL(// P04E_POLICY_BEGIN
+// P04E_POLICY_BEGIN
 bool P04ProbeAllowed(uint enabled,uint count){
     return enabled!=0u && count!=0u;
 }
@@ -3212,8 +3218,14 @@ uint P04Policy(uint f,float a,bool known){
     if((f&32u)!=0u && (f&0x80000u)==0u)events|=0x40000u;
     return events;
 }
+bool P04PrimaryBoundary(uint f,float ray,float raster,float dz,bool same,bool shadow){
+    const float step8=1.0f/255.0f;
+    return !shadow && same && (f&0x870018u)==0x40010u && dz>=-.001f && dz<=.001f &&
+        ray>=.5f-step8 && ray<.5f-.00001f && raster>=.5f && raster<=.5f+step8;
+}
 // P04E_POLICY_END
-[shader("anyhit")]
+)DXRHLSL",
+R"DXRHLSL([shader("anyhit")]
 void P04Any(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttributes attr){
     if((payload.hit&0xe0000000u)!=0xc0000000u || !p04Probe)return;
     uint ii=InstanceIndex();
@@ -3228,6 +3240,15 @@ void P04Any(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttribute
         alpha=v.color.a;known=(v.flags&16384u)!=0u && isfinite(alpha);
     }
     uint events=P04Policy(f,alpha,known);
+    if(events==0x10000u && alpha>=.5-1.0/255.0 && (payload.hit&0x10000000u)==0u){
+        int3 pixel=int3(DispatchRaysIndex().xy,0);
+        float4 receiver=gPositionTex.Load(pixel);
+        uint raw=asuint(receiver.w)-0x90000000u;
+        bool same=raw<0x40000000u && 1u+(raw>>19u)==((img.z>>6u)&4095u);
+        float dz=RayTCurrent()-length(receiver.xyz-gCameraPos.xyz);
+        float rasterAlpha=-1.0-gNormalTex.Load(pixel).w;
+        if(P04PrimaryBoundary(f,alpha,rasterAlpha,dz,same,false))events=0x500000u;
+    }
     if((events&0x200000u)!=0u && (payload.hit&0x10000000u)==0u){
         float3 receiver=gPositionTex.Load(int3(DispatchRaysIndex().xy,0)).xyz;
         if(!P04ThroughWater(false,(f&0x80000u)!=0u,RayTCurrent(),length(receiver-gCameraPos.xyz)))events=0u;
