@@ -22,8 +22,8 @@ struct Profile { unsigned revision; const char *key,*shape,*units,*policy; };
 constexpr Profile library[]={
     {1,"stationary","point","legacy_rgb_radius","runtime_wins"},
     {1,"sky","directional","q3map_sun","preserve_bake"},
-    {1,"cage","area","q3map_surfacelight","preserve_bake"},
-    {1,"fire","area","uncalibrated","review_animation"},
+    {2,"cage","area","q3map_surfacelight","preserve_bake"},
+    {2,"fire","area","uncalibrated","review_animation"},
     {1,"visual","none","none","emission_only"},
     {1,"unknown","none","none","review"},
     {1,"baked","none","none","preserve_bake"},
@@ -91,7 +91,7 @@ struct Tokens {
 struct Rule {
     U fingerprint=0;
     int definitions=0,stages=0,suns=0;
-    bool sky=false,add=false,bad=false,hasRGB=false;
+    bool flameSequence=false,sky=false,add=false,bad=false,hasRGB=false;
     float power=0,solar=0;
     V rgb{},sunRGB{},dir{};
     Text image;
@@ -120,6 +120,9 @@ inline void parse(Rules& rules,const Text& script){
                 else if(x=="q3map_lightimage")t.next(r.image);
                 else if(x=="q3map_lightrgb"){color(r.rgb);r.hasRGB=true;}
                 else if(x=="q3map_surfacelight")scalar(r.power);
+            }else if(x=="animmap"){
+                Text hz,first;
+                if(t.next(hz) && t.next(first) && hz=="10" && first=="textures/sfx/flame1.tga")r.flameSequence=true;
             }else if(x=="blendfunc" && t.next(x)){
                 if(x=="add" || ((x=="gl_one" || x=="gl_src_alpha") && t.next(x) && x=="gl_one"))r.add=true;
             }
@@ -136,6 +139,14 @@ inline Family classify(const Text& name,const Rule& r){
     if(r.sky)return Sun;
     if(name=="models/mapobjects/light/cage_lightn" && r.image=="textures/lightimage/cage_lightn.tga" &&
        r.hasRGB && r.power==7000 && r.stages && r.add && r.rgb==V{.80f,.72f,.60f})return Cage;
+    if(r.add && r.stages>=2){
+        if(r.hasRGB && r.rgb==V{.80f,.72f,.60f} && r.image=="textures/lightimage/cagelight_a.tga" &&
+           ((name=="models/mapobjects/light/cage_light5k" && r.power==5000) ||
+            (name=="models/mapobjects/light/cage_light9k" && r.power==9000)))return Cage;
+        if(name=="models/mapobjects/light/cagelight_r" && r.hasRGB && r.rgb==V{1,.1f,.1f} &&
+           r.image=="textures/lightimage/cagelight_r.tga" && r.power==7000)return Cage;
+        if(name=="textures/sfx/flame2" && r.flameSequence && r.power==5500)return Fire;
+    }
     if(r.image=="textures/lightimage/flame_color.tga" && r.power>0 && r.add)return Fire;
     if(r.power>0)return Baked;
     if(r.add)return Decoration;
@@ -150,7 +161,7 @@ struct Candidate {
     bool verified=false;
 };
 struct Evidence {
-    V p{},rgb{};float radius=0;int index=0;bool valid=false;
+    V p{},rgb{};float radius=0;int index=0;bool valid=false,legacyComma=false;
     bool agrees(const DW_ULA::Source& s)const{
         if(!valid || std::abs(s.radius-radius)>.01f)return false;
         for(int k=0;k<3;++k)if(std::abs(p[k]-s.origin[k])>.001f || std::abs(rgb[k]-s.color[k])>.0001f)return false;
@@ -228,16 +239,30 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
         Evidence a;a.index=index-1;
         float fade=1,p=0;
         Text color=e.count("_color")?e["_color"]:e["color"];
+        // G_SpawnFloat uses atof, SP_light clamps fade then assigns to int.
+        // Accept one decimal comma only for the legacy join. Preserve raw evidence.
+        bool fadeOK=!e.count("fade") || number(e["fade"],fade);
+        if(!fadeOK){
+            const Text& raw=e["fade"];const auto comma=raw.find(',');
+            if(comma!=Text::npos && comma>0 && comma+1<raw.size() &&
+               raw.find_first_not_of("0123456789",comma+1)==Text::npos &&
+               raw.substr(0,comma).find_first_not_of("0123456789")==Text::npos &&
+               number(raw.substr(0,comma),fade))a.legacyComma=true;
+        }
         a.valid=e["classname"]=="light" && triple(e["origin"],a.p) &&
             number(e["light"],p) && p>0 && p==std::floor(p) &&
-            (!e.count("fade") || number(e["fade"],fade)) && fade>=.001f &&
+            (fadeOK || a.legacyComma) &&
             (color.empty() || triple(color,a.rgb));
         if(a.rgb==V{})a.rgb={1,1,1};
-        if(a.valid)a.radius=p/fade;
+        if(a.valid){
+            const float raw=p/(std::max)(.001f,fade);
+            a.valid=raw>=1.f && raw<2147483648.f;
+            if(a.valid)a.radius=float(int(raw));
+        }
         w.entities.push_back(a);
         out<<"ENTITY "<<name<<' '<<a.index<<' '<<e["classname"]<<" xyz="<<xyz(a.p)<<" rgb="<<xyz(a.rgb)
            <<" light="<<e["light"]<<" fade="<<e["fade"]<<" range="<<a.radius<<" target="<<e["target"]
-           <<" state="<<(a.valid?"AUTHORED":"REVIEW_REQUIRED")<<" activated=0\n";
+           <<" state="<<(a.legacyComma?"REVIEW_COMMA":a.valid?"AUTHORED":"REVIEW_REQUIRED")<<" activated=0\n";
     }
     const int nf=len[13]/104;
     std::vector<int> owners(nf,-1);

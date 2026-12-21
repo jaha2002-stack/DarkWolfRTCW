@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "server.h"
 #include "../game/dw_p02_static_light.h"
+#include "../game/dw_ula02b.h"
 #include "../game/dw_p03d_offscreen_brush.h"
 #include "../game/dw_p03d2.h"
 #include <cmath>
@@ -76,7 +77,7 @@ sharedEntity_t *SV_GentityNum( int num ) {
 
 // Read-only authoritative stationary light state for the local SP renderer.
 // Never expand gameplay snapshots or infer an unseen entity's state.
-int SV_DWCollectStationaryLights(DW_StaticLight::Record* out,int capacity,int clientNum)
+int SV_DWCollectStationaryLights(DW_StaticLight::Record* out,int capacity,int clientNum,DW_Events::Batch* events)
 {
     if(!out || capacity<=0 || !sv_gametype || sv_gametype->integer!=GT_SINGLE_PLAYER ||
        sv.state!=SS_GAME || !sv.gentities || sv.num_entities<0 || sv.num_entities>MAX_GENTITIES)
@@ -85,15 +86,28 @@ int SV_DWCollectStationaryLights(DW_StaticLight::Record* out,int capacity,int cl
     for(int i=0;i<sv.num_entities;++i){
         const sharedEntity_t* ent=SV_GentityNum(i);
         const auto& state=ent->s;
-        if(!ent->r.linked || state.number!=i || state.eType!=ET_LIGHT ||
-           state.pos.trType!=TR_STATIONARY || (state.eFlags&EF_NODRAW) ||
+        if(!ent->r.linked || state.number!=i || (state.eFlags&EF_NODRAW) ||
            (ent->r.svFlags&SVF_NOCLIENT))continue;
         if((ent->r.svFlags&SVF_SINGLECLIENT) && ent->r.singleClient!=clientNum)continue;
         if((ent->r.svFlags&SVF_NOTSINGLECLIENT) && ent->r.singleClient==clientNum)continue;
         // Attached/moving emitters stay on the original CGame route.
         const int ground=state.groundEntityNum;
-        if(ground>=0 && ground<sv.num_entities &&
-           SV_GentityNum(ground)->s.eType==ET_MOVER)continue;
+        const bool attached=ground>=0 && ground<sv.num_entities && SV_GentityNum(ground)->s.eType==ET_MOVER;
+        if(events){
+            if(state.eType==ET_LIGHT && (attached || state.pos.trType!=TR_STATIONARY) && state.light.lightRadius>0){
+                events->add(DW_Events::Mobile,i,0,0,ent->r.currentOrigin,float(state.light.lightRadius),state.light.lightColor);
+            }else if(state.eType==ET_MISSILE && state.weapon==WP_PANZERFAUST){
+                // Verified CG_RegisterWeapon profile. Track authoritative origin even outside PVS.
+                const float rocket[3]={.75f,.3f,0};
+                events->add(DW_Events::Projectile,i,state.pos.trTime,0,ent->r.currentOrigin,200,rocket);
+            }else if(state.eType!=ET_LIGHT && state.eType!=ET_LIGHTJUNIOR && state.constantLight){
+                // Unstyled base only. Do not replace CG_AddLightstyle or infer its phase.
+                unsigned packed=unsigned(state.constantLight);
+                const float rgb[3]={float(packed&255)/255,float((packed>>8)&255)/255,float((packed>>16)&255)/255};
+                if(packed>>24)events->add(DW_Events::Constant,i,0,0,ent->r.currentOrigin,float((packed>>24)*4),rgb);
+            }
+        }
+        if(state.eType!=ET_LIGHT || state.pos.trType!=TR_STATIONARY || attached)continue;
         const float radius=state.light.lightRadius;
         if(!std::isfinite(radius)||radius<=0.0f)continue;
         bool finite=true;
