@@ -16,8 +16,8 @@ namespace DW_ALDR {
 using Text=std::string;
 using V=std::array<float,3>;
 using U=DW_ULA::Counter;
-constexpr unsigned schema=1;
-enum Family { Runtime, Sun, Cage, Fire, Decoration, Unknown, Baked, Spot, Attached, Flash, Families };
+constexpr unsigned schema=2;
+enum Family { Runtime, Sun, Cage, Fire, Decoration, Unknown, Baked, Spot, Attached, Flash, ImpactProfile, RocketProfile, JuniorProfile, Families };
 struct Profile { unsigned revision; const char *key,*shape,*units,*policy; };
 constexpr Profile library[]={
     {1,"stationary","point","legacy_rgb_radius","runtime_wins"},
@@ -29,7 +29,10 @@ constexpr Profile library[]={
     {1,"baked","none","none","preserve_bake"},
     {1,"spot","cone","target_required","review"},
     {1,"attached","owner","legacy","owner_required"},
-    {1,"transient","event","game_ms","event_required"}
+    {1,"transient","event","game_ms","event_required"},
+    {1,"impact","event","legacy_rgb_radius","evidence_only"},
+    {1,"rocket","point","legacy_rgb_radius","server_then_client"},
+    {1,"junior","point","model_only","preserve_legacy"}
 };
 static_assert(sizeof(library)/sizeof(Profile)==Families,"profile count");
 inline bool catalogOK(){
@@ -91,7 +94,7 @@ struct Tokens {
 struct Rule {
     U fingerprint=0;
     int definitions=0,stages=0,suns=0;
-    bool flameSequence=false,sky=false,add=false,bad=false,hasRGB=false;
+    bool equivalentBake=true,flameSequence=false,sky=false,add=false,bad=false,hasRGB=false;
     float power=0,solar=0;
     V rgb{},sunRGB{},dir{};
     Text image;
@@ -131,10 +134,14 @@ inline void parse(Rules& rules,const Text& script){
         r.fingerprint=hash(script.substr(start,t.pos-start));
         auto& old=rules[name];
         if(!old.definitions)old=r;
+        else old.equivalentBake &= !r.bad && !r.sky && !old.sky && r.power>0 &&
+            r.power==old.power && r.hasRGB==old.hasRGB && r.rgb==old.rgb && r.image==old.image;
         ++old.definitions;
     }
 }
 inline Family classify(const Text& name,const Rule& r){
+    // Agreement only on compile-time energy permits preservation, never a new emitter.
+    if(!r.bad && r.definitions>1 && r.equivalentBake && r.power>0)return Baked;
     if(r.bad || r.definitions!=1)return Unknown;
     if(r.sky)return Sun;
     if(name=="models/mapobjects/light/cage_lightn" && r.image=="textures/lightimage/cage_lightn.tga" &&
@@ -161,6 +168,8 @@ struct Candidate {
     bool verified=false;
 };
 struct Evidence {
+    Text target;
+    V axis{},end{};float width=64;bool aimed=false,located=false;
     V p{},rgb{};float radius=0;int index=0;bool valid=false,legacyComma=false;
     bool agrees(const DW_ULA::Source& s)const{
         if(!valid || std::abs(s.radius-radius)>.01f)return false;
@@ -224,6 +233,7 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
     World w;w.name=name;w.fingerprint=hash(b);
     Text entities=b.substr(at[0],len[0]);Tokens tokens{entities};Text k,v;
     int index=0;
+    std::map<Text,std::pair<int,V>> targets;
     while(tokens.next(k)){
         if(k!="{")return false;
         std::map<Text,Text> e;
@@ -233,6 +243,11 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
         }
         if(k!="}")return false;
         ++index;
+        if(e.count("targetname") && !e["targetname"].empty()){
+            auto& t=targets[e["targetname"]];
+            ++t.first;
+            if(!triple(e["origin"],t.second))++t.first;
+        }
         for(const char* field:{"model","model2"})if(e.count(field) && !e[field].empty())
             out<<"MODEL "<<name<<' '<<index-1<<' '<<e[field]<<" owner="<<e["classname"]<<"\n";
         if(e["classname"]!="light" && e["classname"]!="lightjunior")continue;
@@ -249,7 +264,8 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
                raw.substr(0,comma).find_first_not_of("0123456789")==Text::npos &&
                number(raw.substr(0,comma),fade))a.legacyComma=true;
         }
-        a.valid=e["classname"]=="light" && triple(e["origin"],a.p) &&
+        a.located=triple(e["origin"],a.p);
+        a.valid=e["classname"]=="light" && a.located &&
             number(e["light"],p) && p>0 && p==std::floor(p) &&
             (fadeOK || a.legacyComma) &&
             (color.empty() || triple(color,a.rgb));
@@ -259,11 +275,30 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
             a.valid=raw>=1.f && raw<2147483648.f;
             if(a.valid)a.radius=float(int(raw));
         }
+        a.target=e["target"];
+        if(e.count("radius") && !number(e["radius"],a.width))a.width=0;
         w.entities.push_back(a);
         out<<"ENTITY "<<name<<' '<<a.index<<' '<<e["classname"]<<" xyz="<<xyz(a.p)<<" rgb="<<xyz(a.rgb)
            <<" light="<<e["light"]<<" fade="<<e["fade"]<<" range="<<a.radius<<" target="<<e["target"]
-           <<" state="<<(a.legacyComma?"REVIEW_COMMA":a.valid?"AUTHORED":"REVIEW_REQUIRED")<<" activated=0\n";
+           <<" profile="<<(e["classname"]=="lightjunior"?"junior@1":"stationary@1")
+           <<" state="<<(e["classname"]=="lightjunior"?"MODEL_ONLY":a.legacyComma?"REVIEW_COMMA":a.valid?"AUTHORED":"REVIEW_REQUIRED")<<" activated=0\n";
     }
+    int directed=0,unresolved=0;
+    for(auto& a:w.entities)if(!a.target.empty()){
+        const auto it=targets.find(a.target);
+        if(a.located && a.width>0 && it!=targets.end() && it->second.first==1){
+            a.end=it->second.second;
+            for(int k=0;k<3;++k)a.axis[k]=a.end[k]-a.p[k];
+            a.aimed=unit(a.axis);
+        }
+        if(a.aimed)++directed;else ++unresolved;
+        out<<"AIM "<<name<<" entity="<<a.index<<" profile=spot@1 target="<<a.target
+           <<" axis="<<xyz(a.axis)<<" end="<<xyz(a.end)<<" radius="<<a.width
+           <<" rangeEvidence="<<(a.valid?"authored":"review")<<" status="<<(a.aimed?"AUTHORED_GEOMETRY":"REVIEW_REQUIRED")
+           <<" reason="<<(a.aimed?"unique_target":"missing_ambiguous_or_invalid")
+           <<" policy=preserve_bake activated=0\n";
+    }
+    out<<"AIM_SUM "<<name<<" resolved="<<directed<<" review="<<unresolved<<"\n";
     const int nf=len[13]/104;
     std::vector<int> owners(nf,-1);
     for(int j=0;j<len[7]/40;++j){
@@ -361,13 +396,27 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
         g.verified=skies.size()==1 && r.solarOK();
         w.suns+=g.verified;w.groups.push_back(g);
     }
+    std::set<Text> ids;
     for(const auto& g:w.groups){
+        const auto rule=rules.find(g.material);
+        const Rule empty{};
+        const auto& evidence=rule==rules.end()?empty:rule->second;
+        const Text id=std::to_string(w.fingerprint)+":"+(g.family==Sun?"sky:"+g.material:
+                "surface:"+std::to_string(g.owner)+":"+std::to_string(g.first));
+        if(!ids.insert(id).second)return false;
+        const char* reason=g.verified?"unique_sky":g.family==Sun?"sky_conflict_or_incomplete":
+            evidence.definitions>1 && g.family==Baked?"shared_bake_only":
+            evidence.definitions!=1?"shader_conflict":evidence.bad?"invalid_rule":
+            g.family==Decoration?"visual_only":g.family==Baked?"bake_only":
+            g.family==Unknown?"no_exact_profile":g.owner?"requires_owner":"profile_needs_runtime_proof";
         const Profile& p=library[g.family];
         const char* status=g.verified?"CONFIRMED_RECONSTRUCTED":g.family==Decoration?"EMISSIVE_ONLY":
             g.family==Baked?"BAKED_ONLY":"REVIEW_REQUIRED";
         out<<"GROUP "<<name<<' '<<(g.family==Sun?"sky:":"surface:")<<g.owner<<':'<<g.first<<' '<<g.material<<" profile="<<p.key<<'@'<<p.revision
            <<" faces="<<g.faces<<" anchor="<<xyz(g.anchor)<<" direction="<<xyz(g.direction)<<" rgb="<<xyz(g.rgb)
-           <<" strength="<<g.strength<<" units="<<p.units<<" policy="<<p.policy<<" status="<<status<<" activated=0\n";
+           <<" strength="<<g.strength<<" units="<<p.units<<" policy="<<p.policy<<" status="<<status<<" id="<<id
+           <<" reason="<<reason<<" shader_hash="<<evidence.fingerprint<<" definitions="<<evidence.definitions
+           <<" merged_faces="<<(g.faces?g.faces-1:0)<<" baked=preserve activated=0\n";
     }
     out<<"WORLD "<<name<<" hash="<<w.fingerprint<<" entities="<<index<<" authoredRows="<<w.entities.size()
        <<" models="<<len[7]/40<<" lightmaps="<<len[14]/49152<<" gridBytes="<<len[15]<<" groups="<<w.groups.size()
