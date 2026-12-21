@@ -3,12 +3,20 @@
 #include <cstdio>
 #include <limits>
 #include <utility>
+#include <initializer_list>
 using namespace DW_ULA;
 int main(){
-    Registry<1024> r{};
-    Frame f{},previous{};
-    Source v[Capacity]{};
+    static Registry<Capacity> r{};
+    static Frame f{},previous{};
+    static Source v[Capacity]{};
     for(int i=0;i<Capacity;++i)v[i]={i,{float(i),0,0},1,{1,.25f,.5f}};
+    static_assert(Capacity==2048 && DW_StaticLight::Capacity==256,"independent budgets");
+    for(int n:{0,1,255,256,257,571,1024,2047,2048}){
+        assert(r.publish(v,n,1,99,f) && f.matches(v,n));
+        assert(DW_StaticLight::canUse(n)==(n>0 && n<=256));
+        assert(legacyRoute(n)==(n>256));
+    }
+    r.reset();
     assert(r.publish(v,Capacity,1,100,f) && f.born==Capacity && f.matches(v,Capacity));
     auto id=f.lights[0].id;
     previous=f;
@@ -37,5 +45,5 @@ int main(){
         assert(i==0 || (!f.born && !f.retired));
     }
     r.reset();assert(!r.current(f.lights[0].id));
-    puts("ULA.01 lifecycle, isolation, capacity, selection and 10000 exact batches PASS");
+    puts("ULA.02C dense map, lifecycle, isolation, capacity, selection and 10000 exact batches PASS");
 }

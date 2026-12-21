@@ -9,7 +9,9 @@
 namespace DW_ULA {
 using Source = DW_StaticLight::Record;
 using Counter = std::uint64_t;
-constexpr int Capacity = DW_StaticLight::Capacity;
+// SP has 11-bit entity numbers. Keep the renderer adapter's all-or-none policy.
+constexpr int Capacity = 2048;
+constexpr bool legacyRoute(int count){return count>DW_StaticLight::Capacity && count<=Capacity;}
 struct LightID {
     Counter epoch, generation;
     int owner; // stationary ET_LIGHT, sub-emitter 0
@@ -25,7 +27,7 @@ struct Light {
 enum class Pass { Direct, Shadow, Volume };
 struct Selection { int index[Capacity], count; };
 struct Frame {
-    static constexpr unsigned ABI=1;
+    static constexpr unsigned ABI=2;
     Counter serial, epoch;
     int time, count, born, retired, changed;
     Light lights[Capacity];

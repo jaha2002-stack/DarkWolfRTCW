@@ -79,7 +79,8 @@ static void CL_P03DStageBrushes(const refdef_t* fd)
 }
 
 // Frame-local read-only light reference. No persistent game entity pointers.
-static DW_StaticLight::Record dwStaticLights[DW_StaticLight::Capacity];
+static_assert(DW_ULA::Capacity==MAX_GENTITIES && DW_Events::owners==MAX_GENTITIES,"SP owner range");
+static DW_StaticLight::Record dwStaticLights[DW_ULA::Capacity];
 static int dwStaticLightCount=0,dwLightProbeMode=0,dwStaticSuppressed=0;
 static bool dwLightProbeReady=false;
 extern bool QD3D12_P01Enabled();
@@ -131,6 +132,10 @@ const DW_ULA::Frame* ULAScene(const refdef_t* fd){
     QD3D12_P01Sample("ula_phase",ulaPhase);
     QD3D12_P01Sample("ula_enabled",mode==2);
     QD3D12_P01Sample("ula_sources",dwStaticLightCount);
+    QD3D12_P01Sample("ula02c_dense_fallback",DW_ULA::legacyRoute(dwStaticLightCount));
+    QD3D12_P01Sample("ula02c_adapter_count",dwLightProbeReady?dwStaticLightCount:0);
+    QD3D12_P01Sample("ula02c_suppressed",dwStaticSuppressed);
+    QD3D12_P01Sample("ula02c_gpu_requested",Cvar_VariableIntegerValue("r_dxrMaxLights"));
     QD3D12_P01Sample("ula_overflow",dwStaticLightCount<0);
     if(mode!=2){
         if(ulaActive)ulaRegistry.reset();
@@ -180,9 +185,11 @@ static void CL_DWBeginLightProbe()
     if(dwLightProbeMode!=1)return;
     DW_ALDR::observing=!DW_ALDR::active.name.empty() && Cvar_VariableIntegerValue("dw_ula")==2;
     DW_ALDR::pending.clear();
-    dwStaticLightCount=SV_DWCollectStationaryLights(dwStaticLights,DW_StaticLight::Capacity,cl.snap.ps.clientNum,
+    dwStaticLightCount=SV_DWCollectStationaryLights(dwStaticLights,DW_ALDR::observing?DW_ULA::Capacity:DW_StaticLight::Capacity,cl.snap.ps.clientNum,
         DW_ALDR::observing?&DW_ALDR::pending:nullptr);
     ulaCollected=true;
+    // Dense maps still submit the original CGame lights. Never suppress a
+    // tagged light if the complete replacement would exceed the adapter budget.
     dwLightProbeReady=DW_StaticLight::canUse(dwStaticLightCount);
 }
 static bool CL_DWHasStationaryLight(int entity)
@@ -998,6 +1005,18 @@ public:
     bool P03D2Submit(const refEntity_t* part) override {return R_P03D2Submit(part);}
     void P03D2Stats(const DW_P03D2::Stats& stats) override {R_P03D2Stats(stats);}
 
+    void ULA02Impact(bool panzer,bool spawned) override {
+        if(DW_ALDR::watch){
+            ++DW_ALDR::impacts;
+            if(panzer)++DW_ALDR::panzerHits;
+            if(!spawned)++DW_ALDR::noLocalLight;
+        }
+    }
+    void ULA02Rocket(int owner,int birth,float radius,const float* rgb) override {
+        if(!DW_ALDR::watch)return;
+        ++DW_ALDR::submitted;
+        if(!DW_ALDR::pending.witness(owner,birth,radius,rgb))++DW_ALDR::unpaired;
+    }
     void ULA02Emission(DW_Events::Kind kind,int owner,int birth,int until,const float* origin,float radius,const float* rgb) override {
         if(ulaCollected && DW_ALDR::observing)
             DW_ALDR::pending.add(kind,owner,birth,until,origin,radius,rgb);
@@ -1472,7 +1491,18 @@ CL_CGameRendering
 =====================
 */
 void CL_CGameRendering( stereoFrame_t stereo ) {
-	cgvm->DrawActiveFrame( cl.serverTime, stereo, clc.demoplaying );
+    // Impact events can precede R_ClearScene. Count over the entire CGame call.
+    DW_ALDR::watch=!DW_ALDR::active.name.empty() && Cvar_VariableIntegerValue("dw_ula")==2 && QD3D12_P01Enabled();
+    DW_ALDR::impacts=DW_ALDR::panzerHits=DW_ALDR::noLocalLight=DW_ALDR::submitted=DW_ALDR::unpaired=0;
+    cgvm->DrawActiveFrame( cl.serverTime, stereo, clc.demoplaying );
+    if(DW_ALDR::watch){
+        QD3D12_P01Sample("ula02c_impact",DW_ALDR::impacts);
+        QD3D12_P01Sample("ula02c_panzer_hit",DW_ALDR::panzerHits);
+        QD3D12_P01Sample("ula02c_no_local_light",DW_ALDR::noLocalLight);
+        QD3D12_P01Sample("ula02c_rocket_submit",DW_ALDR::submitted);
+        QD3D12_P01Sample("ula02c_rocket_unpaired",DW_ALDR::unpaired);
+        DW_ALDR::watch=false;
+    }
 }
 
 

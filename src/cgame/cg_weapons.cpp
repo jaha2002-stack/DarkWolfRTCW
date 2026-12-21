@@ -5648,6 +5648,8 @@ void CG_Shard(centity_t *cent, vec3_t origin, vec3_t dir)
 	//
 	// create the explosion
 	//
+    // A particle impact need not instantiate a luminous local entity.
+    if(light>0)sys->ULA02Impact(weapon==WP_PANZERFAUST,mod!=0);
 	if ( mod ) {
 		le = CG_MakeExplosion( origin, dir,
 							   mod, shader,
@@ -5737,6 +5739,8 @@ void CG_MissileHitWallSmall( int weapon, int clientNum, vec3_t origin, vec3_t di
 	//
 	// create the explosion
 	//
+    // A particle impact need not instantiate a luminous local entity.
+    if(light>0)sys->ULA02Impact(weapon==WP_PANZERFAUST,mod!=0);
 	if ( mod ) {
 		le = CG_MakeExplosion( origin, dir,
 							   mod, shader,
