@@ -30,7 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include <chrono>
 #include "dw_ula02.h"
-#include "../game/dw_ula02b.h"
+#include "../game/dw_ula02d.h"
 #include "client.h"
 #include "../game/botlib.h"
 #include "../game/dw_p02_static_light.h"
@@ -1005,17 +1005,18 @@ public:
     bool P03D2Submit(const refEntity_t* part) override {return R_P03D2Submit(part);}
     void P03D2Stats(const DW_P03D2::Stats& stats) override {R_P03D2Stats(stats);}
 
-    void ULA02Impact(bool panzer,bool spawned) override {
+    void ULA02Impact(int weapon,int start,int duration,const float* origin,float radius,const float* rgb,bool spawned) override {
         if(DW_ALDR::watch){
             ++DW_ALDR::impacts;
-            if(panzer)++DW_ALDR::panzerHits;
+            if(weapon==WP_PANZERFAUST)++DW_ALDR::panzerHits;
+            DW_ALDR::effects.add(weapon,start,duration,origin,radius,rgb,spawned);
             if(!spawned)++DW_ALDR::noLocalLight;
         }
     }
-    void ULA02Rocket(int owner,int birth,float radius,const float* rgb) override {
+    void ULA02Rocket(int owner,int birth,const float* origin,float radius,const float* rgb) override {
         if(!DW_ALDR::watch)return;
         ++DW_ALDR::submitted;
-        if(!DW_ALDR::pending.witness(owner,birth,radius,rgb))++DW_ALDR::unpaired;
+        DW_ALDR::presentation.observed.add(DW_Events::Projectile,owner,birth,0,origin,radius,rgb);
     }
     void ULA02Emission(DW_Events::Kind kind,int owner,int birth,int until,const float* origin,float radius,const float* rgb) override {
         if(ulaCollected && DW_ALDR::observing)
@@ -1493,14 +1494,21 @@ CL_CGameRendering
 void CL_CGameRendering( stereoFrame_t stereo ) {
     // Impact events can precede R_ClearScene. Count over the entire CGame call.
     DW_ALDR::watch=!DW_ALDR::active.name.empty() && Cvar_VariableIntegerValue("dw_ula")==2 && QD3D12_P01Enabled();
-    DW_ALDR::impacts=DW_ALDR::panzerHits=DW_ALDR::noLocalLight=DW_ALDR::submitted=DW_ALDR::unpaired=0;
+    DW_ALDR::impacts=DW_ALDR::panzerHits=DW_ALDR::noLocalLight=DW_ALDR::submitted=0;
+    DW_ALDR::presentation.begin();
+    if(!DW_ALDR::watch)DW_ALDR::effects.reset();
     cgvm->DrawActiveFrame( cl.serverTime, stereo, clc.demoplaying );
     if(DW_ALDR::watch){
         QD3D12_P01Sample("ula02c_impact",DW_ALDR::impacts);
         QD3D12_P01Sample("ula02c_panzer_hit",DW_ALDR::panzerHits);
         QD3D12_P01Sample("ula02c_no_local_light",DW_ALDR::noLocalLight);
         QD3D12_P01Sample("ula02c_rocket_submit",DW_ALDR::submitted);
-        QD3D12_P01Sample("ula02c_rocket_unpaired",DW_ALDR::unpaired);
+        const auto& audit=DW_ALDR::presentation;
+        QD3D12_P01Sample("ula02c_rocket_unpaired",DW_ALDR::submitted-audit.direct-audit.bridged);
+        QD3D12_P01Sample("ula02d_exact",audit.direct);
+        QD3D12_P01Sample("ula02d_bridged",audit.bridged);
+        QD3D12_P01Sample("ula02d_conflict",audit.conflicts);
+        QD3D12_P01Sample("ula02d_stale",audit.stale);
         DW_ALDR::watch=false;
     }
 }

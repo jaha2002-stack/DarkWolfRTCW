@@ -11,6 +11,7 @@ constexpr int owners=2048,locals=768,limit=owners*2+locals;
 struct Sample {
     Kind kind;int owner,birth,until;
     float pos[3],radius,rgb[3];
+    bool presentationOnly=false;
 };
 inline bool finite(const Sample& a){
     if(unsigned(a.kind)>=Kinds || unsigned(a.owner)>=unsigned(a.kind>=Blast?locals:owners) || !(a.radius>0) || !std::isfinite(a.radius))return false;
@@ -99,7 +100,7 @@ public:
                     if(s.kind==Projectile)++v.rocketMoved;
                 }
                 if(dst.value.radius!=s.radius || std::memcmp(dst.value.rgb,s.rgb,sizeof(s.rgb))){++dst.physical;++v.changed;}
-                dst.value=s;dst.seen=time;
+                dst.value=s;if(!s.presentationOnly)dst.seen=time;
             }
         }
         for(int j=0;j<n;++j){

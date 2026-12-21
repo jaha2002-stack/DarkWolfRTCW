@@ -11,12 +11,13 @@ static Text fixture(){
     lump(0,R"({"classname" "light" "origin" "1 2 3" "light" "35" "fade" "0,2"}
               {"classname" "light" "origin" "1 2 3" "light" "40" "fade" ".2"}
               {"classname" "light" "origin" "2 2 3" "light" "75" "fade" "2"}
-              {"classname" "light" "origin" "3 2 3" "light" "35" "fade" "0,2x"})");
+              {"classname" "light" "origin" "3 2 3" "light" "35" "fade" "0,2x" "target" "t1"}
+              {"classname" "info_null" "targetname" "t1" "origin" "3 2 103"})");
     Text shader(72,0);shader.replace(0,3,"sky");put(shader,64,4);lump(1,shader);
     Text model(40,0);put(model,28,2);lump(7,model);
     lump(13,Text(208,0));return b;
 }
-#include "../src/game/dw_ula02b.h"
+#include "../src/game/dw_ula02d.h"
 static void lifecycle(){
     using namespace DW_Events;
     static Registry r{};static Batch b{};float p[3]={1,2,3},c[3]={1,1,1};
@@ -66,7 +67,60 @@ static void lifecycle(){
     assert(recycled.born==1 && recycled.expired==1 && recycled.held==1);
     b.clear();assert(!r.publish(4,301,b).count);
 }
+static void replay(){
+    using namespace DW_Events;
+    static Registry r;static Presentation render;static Batch b;static Impacts impacts;
+    float p[3]={1,2,3},rgb[3]={.75f,.3f,0};
+    // ULA.02C frame boundaries. Owner and positions are synthetic.
+    int spans[][3]={{2984,3059,3062},{3423,3498,3501},{3959,4026,4029},{4326,4394,4397},
+        {11494,11551,11553},{11648,11723,11726},{14923,14964,14967},{15148,15155,15158},{15654,15725,15728}};
+    int direct=0,bridged=0;
+    for(auto& span:spans){
+        const int first=span[0],retire=span[1],hit=span[2];
+        for(int f=first;f<=hit;++f){
+            b.clear();render.begin();p[0]=float(f);
+            if(f<retire)b.add(Projectile,75,first,0,p,200,rgb);
+            if(f>=first+3 && f<hit)render.observed.add(Projectile,75,first,0,p,200,rgb);
+            render.reconcile(r.view(),1,f*1000/75,b);
+            direct+=render.direct;bridged+=render.bridged;
+            const auto& v=r.publish(1,f*1000/75,b);
+            assert(!render.missing && v.rocketBorn==(f==first) && v.rocketEnd==(f==hit));
+            assert(v.count==(f<hit));
+        }
+        impacts.add(7,hit,1000,p,600,rgb,false);impacts.advance(1,hit);
+        assert(impacts.born==1 && impacts.count==1 && !impacts.live[0].local);
+        impacts.advance(1,hit+750);assert(impacts.live[0].weight==.5f);
+        impacts.advance(1,hit+1000);assert(!impacts.count && impacts.ended==1);
+    }
+    assert(direct==509 && bridged==26);
+    b.clear();b.add(Projectile,75,500,0,p,200,rgb);r.publish(2,700,b);
+    b.clear();render.begin();render.observed.add(Projectile,75,500,0,p,200,rgb);
+    render.reconcile(r.view(),2,801,b);assert(render.stale && !b.count);
+    render.begin();render.observed.add(Projectile,75,501,0,p,200,rgb);
+    render.reconcile(r.view(),2,720,b);assert(render.conflicts && !b.count);
+    render.begin();render.observed.add(Projectile,75,500,0,p,200,rgb);
+    render.reconcile(r.view(),3,720,b);assert(render.missing && !b.count);
+    impacts.add(7,100,1000,p,600,rgb,false);impacts.add(7,100,1000,p,600,rgb,true);
+    impacts.advance(2,100);assert(impacts.count==2 && impacts.live[0].id!=impacts.live[1].id);
+    impacts.advance(2,100);assert(impacts.count==2 && !impacts.born && impacts.live[0].weight==1);
+    impacts.advance(2,99);assert(!impacts.count);
+    impacts.add(7,100,1000,p,600,rgb,false);impacts.advance(2,100);impacts.advance(3,101);
+    assert(!impacts.count);
+    for(int i=0;i<=locals;++i)impacts.add(7,300,1000,p,600,rgb,false);
+    impacts.advance(3,300);assert(impacts.count==locals && impacts.dropped==1);
+    impacts.reset();impacts.add(7,300,0,p,600,rgb,false);assert(impacts.invalid==1 && !impacts.queued);
+    b.clear();b.add(Projectile,75,500,0,p,200,rgb);r.publish(5,800,b);
+    render.begin();render.observed.add(Projectile,75,500,0,p,200,rgb);
+    b.clear();b.add(Projectile,75,501,0,p,200,rgb);
+    render.reconcile(r.view(),5,810,b);assert(render.conflicts==1 && b.count==1);
+    render.begin();render.observed.add(Projectile,75,500,0,p,200,rgb);
+    b.clear();render.reconcile(r.view(),5,890,b);assert(render.bridged==1);
+    r.publish(5,890,b);
+    b.clear();render.begin();render.observed.add(Projectile,75,500,0,p,200,rgb);
+    render.reconcile(r.view(),5,901,b);assert(render.stale==1 && !b.count);
+}
 int main(){
+    replay();
     lifecycle();
     assert(catalogOK());
     Rules r;Text src="SKY { surfaceparm sky // sun\n q3map_sun 1 1 0 150 90 30 }";
@@ -78,6 +132,12 @@ int main(){
     assert(w.suns==1 && w.groups.size()==1 && w.entities.size()==4);
     assert(w.entities[0].valid && w.entities[0].legacyComma && w.entities[0].radius==35000 && w.entities[1].valid);
     assert(w.entities[2].radius==37 && !w.entities[3].valid);
+    assert(w.entities[3].aimed && w.entities[3].axis[2]==1 && w.entities[3].width==64);
+    Rules aliases;
+    parse(aliases,"dup { q3map_surfacelight 10 } dup { q3map_surfacelight 10 }");
+    assert(classify("dup",aliases["dup"])==Baked);
+    parse(aliases,"dup { q3map_surfacelight 20 }");
+    assert(classify("dup",aliases["dup"])==Unknown);
     DW_ULA::Source s{2,{1,2,3},200,{1,1,1}};
     assert(w.match(s)==1);
     s.origin[0]+=.5f;assert(w.match(s)==-1);s.origin[0]-=.5f;
@@ -108,5 +168,5 @@ int main(){
     pieces[1].owner=1;pairCards(pieces,{a,b2});assert(pieces[1].parent==1);
     pieces[1].owner=0;pairCards(pieces,{a,b2});assert(pieces[1].parent==0);
     Card separate=b2;separate.a[0]+=20;separate.b[0]+=20;assert(!crosses(a,separate));
-    puts("ULA.02C rocket, explosions, lifecycle, VFS payload, profiles, conflicting sky, invalid fade, alias and bounds PASS");
+    puts("ULA.02D sync, impact, cone, coverage, rocket, explosions, lifecycle, VFS payload, profiles, conflicting sky, invalid fade, alias and bounds PASS");
 }
