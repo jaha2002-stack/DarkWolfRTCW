@@ -80,7 +80,7 @@ functions imported from the main executable
 #include "../game/dw_p03d2.h"
 #include "../game/dw_ula02b.h"
 // Matched SP executable and CGame only. No save or network format changes.
-#define CGAME_IMPORT_API_VERSION    8
+#define CGAME_IMPORT_API_VERSION    9
 class idCGSystemCalls
 {
 public:
@@ -283,6 +283,8 @@ public:
     virtual bool P03D2Read(const refdef_t* fd,DW_P03D2::Batch* out)=0;
     virtual bool P03D2Submit(const refEntity_t* part)=0;
     virtual void P03D2Stats(const DW_P03D2::Stats& stats)=0;
+    virtual void ULA02Impact(bool panzer,bool spawned)=0;
+    virtual void ULA02Rocket(int owner,int birth,float radius,const float* rgb)=0;
     virtual void ULA02Emission(DW_Events::Kind kind,int owner,int birth,int until,const float* origin,float radius,const float* rgb)=0;
 };
 

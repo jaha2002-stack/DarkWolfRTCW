@@ -38,6 +38,7 @@ If you have questions concerning this license or the applicable additional terms
 									// overwriting game entities
 // done.
 
+static_assert(MAX_LOCAL_ENTITIES==DW_Events::locals,"ULA local entity range");
 localEntity_t cg_localEntities[MAX_LOCAL_ENTITIES];
 localEntity_t cg_activeLocalEntities;       // double linked list
 localEntity_t   *cg_freeLocalEntities;      // single linked list

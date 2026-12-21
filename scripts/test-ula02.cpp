@@ -19,29 +19,52 @@ static Text fixture(){
 #include "../src/game/dw_ula02b.h"
 static void lifecycle(){
     using namespace DW_Events;
-    Registry r{};Batch b{};float p[3]={1,2,3},c[3]={1,1,1};
+    static Registry r{};static Batch b{};float p[3]={1,2,3},c[3]={1,1,1};
     b.add(Mobile,1,0,0,p,10,c);
     b.add(Muzzle,1,100,131,p,15,c);
     b.add(Muzzle,1,100,131,p,15,c);
-    const auto first=r.publish(1,100,b);
+    const auto& first=r.publish(1,100,b);
     assert(first.count==2 && first.born==2 && first.repeated==1);
+    const auto original=first.entries[0].generation;
     b.clear();p[0]=5;
     b.add(Muzzle,1,100,131,p,15,c);
     b.add(Mobile,1,0,0,p,20,c);
-    const auto second=r.publish(1,110,b);
+    const auto& second=r.publish(1,110,b);
     assert(second.entries[1].generation==first.entries[0].generation && !second.born);
     assert(second.moved==2 && second.changed==1 && second.entries[1].physical==2);
     b.clear();const auto& third=r.publish(1,130,b);
     assert(third.held==1 && third.expired==1 && third.count==1);
     assert(!r.publish(1,131,b).count);
     b.add(Mobile,1,0,0,p,20,c);
-    assert(r.publish(1,132,b).entries[0].generation!=first.entries[0].generation);
+    assert(r.publish(1,132,b).entries[0].generation!=original);
     assert(r.publish(2,133,b).born==1 && r.publish(2,99,b).born==1);
     r.reset();assert(!r.view().count);
     b.clear();b.add(Blast,1,20,20,p,12,c);b.add(Projectile,-1,0,0,p,12,c);
-    for(int i=0;i<=limit;++i)b.add(Constant,i,0,0,p,1,c);
+    for(int i=0;i<owners;++i){
+        b.add(Constant,i,0,0,p,1,c);
+        b.add(Muzzle,i,200,231,p,1,c);
+    }
+    for(int i=0;i<locals;++i)b.add(Sprite,i,200,800,p,1,c);
+    b.add(Mobile,0,0,0,p,1,c);
     const auto& full=r.publish(3,200,b);
     assert(full.count==limit && full.overflow==1 && full.invalid==2);
+    b.clear();assert(r.publish(3,231,b).held==locals);
+    assert(!r.publish(3,800,b).count);
+    float rgb[]={.75f,.3f,0};
+    b.add(Projectile,1800,120,0,p,200,rgb);
+    assert(b.witness(1800,120,200,rgb) && !b.witness(1800,121,200,rgb));
+    assert(!b.witness(1800,120,199,rgb) && !b.witness(1800,120,200,c));
+    assert(r.publish(4,130,b).rocketBorn==1);
+    p[2]+=20;b.clear();b.add(Projectile,1800,120,0,p,200,rgb);
+    assert(r.publish(4,155,b).rocketMoved==1);
+    b.clear();b.add(Blast,767,161,261,p,300,c);b.add(Sprite,766,161,261,p,600,c);
+    assert(r.publish(4,161,b).rocketEnd==1);
+    b.clear();c[1]=.4f;b.add(Blast,767,161,261,p,120,c);b.add(Sprite,766,161,261,p,600,c);
+    assert(r.publish(4,240,b).changed==2);
+    b.clear();b.add(Sprite,767,241,300,p,100,c);
+    const auto& recycled=r.publish(4,241,b);
+    assert(recycled.born==1 && recycled.expired==1 && recycled.held==1);
+    b.clear();assert(!r.publish(4,301,b).count);
 }
 int main(){
     lifecycle();
@@ -85,5 +108,5 @@ int main(){
     pieces[1].owner=1;pairCards(pieces,{a,b2});assert(pieces[1].parent==1);
     pieces[1].owner=0;pairCards(pieces,{a,b2});assert(pieces[1].parent==0);
     Card separate=b2;separate.a[0]+=20;separate.b[0]+=20;assert(!crosses(a,separate));
-    puts("ULA.02B lifecycle, VFS payload, profiles, conflicting sky, invalid fade, alias and bounds PASS");
+    puts("ULA.02C rocket, explosions, lifecycle, VFS payload, profiles, conflicting sky, invalid fade, alias and bounds PASS");
 }

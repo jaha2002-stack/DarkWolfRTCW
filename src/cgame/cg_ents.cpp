@@ -1220,6 +1220,8 @@ static void CG_Missile( centity_t *cent ) {
 
 	// add dynamic light
 	if ( weapon->missileDlight ) {
+        if(s1->eType==ET_MISSILE && s1->weapon==WP_PANZERFAUST)
+            sys->ULA02Rocket(s1->number,s1->pos.trTime,weapon->missileDlight,weapon->missileDlightColor);
 		sys->R_AddLightToScene( cent->lerpOrigin, weapon->missileDlight,
 								weapon->missileDlightColor[0], weapon->missileDlightColor[1], weapon->missileDlightColor[2], 0 );
 	}

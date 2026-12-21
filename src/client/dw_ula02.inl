@@ -3,14 +3,15 @@ namespace DW_ALDR {
 static World active;
 static DW_Events::Registry dynamicRegistry;
 static DW_Events::Batch pending;
-static bool observing=false;
+static bool observing=false,watch=false;
+static int impacts=0,panzerHits=0,noLocalLight=0,submitted=0,unpaired=0;
 static bool campaignDone=false;
 static U previousEpoch=0,previousSet=0;
 static int matched=0,ambiguous=0,nextID=0;
 static int linkHint[MAX_GENTITIES]{};
 static U generations[MAX_GENTITIES]{};
 static void clearWorld(){
-    dynamicRegistry.reset();pending.clear();observing=false;
+    dynamicRegistry.reset();pending.clear();observing=watch=false;
     active=World{};previousEpoch=previousSet=0;matched=ambiguous=0;
 }
 static Text readActive(const Text& path,int limit){
@@ -96,6 +97,8 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
     QD3D12_P01Sample("ula02_id_drift",!reset && !churn && (drift || signature!=previousSet));
     QD3D12_P01Sample("ula02_sun",active.suns);
     if(reset || churn || snapshot.changed){
+        if(reset)Com_Printf("ULA02C_ROUTE map=%s registry=%d adapter=%d dense=%d count=%d\n",
+            active.name.c_str(),DW_ULA::Capacity,DW_StaticLight::Capacity,int(DW_ULA::legacyRoute(snapshot.count)),snapshot.count);
         matched=ambiguous=0;
         std::map<int,int> multiplicity;
         auto& link=linkHint;
@@ -131,6 +134,9 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
     QD3D12_P01Sample("ula02b_rocket",counts[DW_Events::Projectile]);
     QD3D12_P01Sample("ula02b_flash",counts[DW_Events::Muzzle]);
     QD3D12_P01Sample("ula02b_explosion",counts[DW_Events::Blast]+counts[DW_Events::Sprite]);
+    QD3D12_P01Sample("ula02c_rocket_born",live.rocketBorn);
+    QD3D12_P01Sample("ula02c_rocket_end",live.rocketEnd);
+    QD3D12_P01Sample("ula02c_rocket_motion",live.rocketMoved);
     QD3D12_P01Sample("ula02b_birth",live.born);
     QD3D12_P01Sample("ula02b_end",live.expired);
     QD3D12_P01Sample("ula02b_motion",live.moved);
