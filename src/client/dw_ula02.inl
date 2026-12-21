@@ -1,0 +1,151 @@
+// Included once by cl_cgame.cpp. The VFS and registry live on the client thread.
+namespace DW_ALDR {
+static World active;
+static bool campaignDone=false;
+static U previousEpoch=0,previousSet=0;
+static int matched=0,ambiguous=0,nextID=0;
+static int linkHint[MAX_GENTITIES]{};
+static U generations[MAX_GENTITIES]{};
+static void clearWorld(){
+    active=World{};previousEpoch=previousSet=0;matched=ambiguous=0;
+}
+static Text readActive(const Text& path,int limit){
+    if(path.empty() || path.size()>=MAX_QPATH || path.find("..")!=Text::npos ||
+       path.find(':')!=Text::npos || path[0]=='/')return {};
+    fileHandle_t f=0;
+    int bytes=FS_FOpenFileRead(path.c_str(),&f,qtrue);
+    if(!f)return {};
+    Text data;
+    if(bytes>0 && bytes<=limit){
+        data.resize(bytes);
+        if(FS_Read(&data[0],bytes,f)!=bytes)data.clear();
+    }
+    FS_FCloseFile(f);
+    return data;
+}
+static void report(const char* path,const Text& data){
+    if(!data.empty() && data.size()<64000000)FS_WriteFile(path,data.data(),int(data.size()));
+    else Com_Printf("ULA02_REPORT_LIMIT size=%u\n",unsigned(data.size()));
+}
+static void load(const char* mapname){
+    clearWorld();
+    if(!mapname || !Cvar_VariableIntegerValue("dw_ald") || !QD3D12_P01Enabled() ||
+       !com_sv_running || !com_sv_running->integer || Cvar_VariableIntegerValue("g_gametype")!=GT_SINGLE_PLAYER)return;
+    if(!catalogOK()){Com_Printf("ULA02_INVALID_SCHEMA\n");return;}
+    const unsigned start=unsigned(Sys_Milliseconds());
+    const Text key=norm(mapname);
+    Rules rules;
+    std::ostringstream out;
+    out<<"ULA02 schema="<<schema<<" active="<<key<<"\n";
+    int n=0;
+    char** scripts=FS_ListFiles("scripts",".shader",&n);
+    if(!scripts){Com_Printf("ULA02_NO_SCRIPTS\n");return;}
+    for(int i=(std::min)(4096,n)-1;i>=0;--i){
+        Text path=Text("scripts/")+scripts[i];
+        Text src=readActive(path,8*1024*1024);
+        out<<"SCRIPT "<<path<<" bytes="<<src.size()<<" hash="<<hash(src)<<"\n";
+        if(!src.empty())parse(rules,src);
+        else {FS_FreeFileList(scripts);Com_Printf("ULA02_INCOMPLETE_SHADER_SET\n");return;}
+    }
+    FS_FreeFileList(scripts);
+    std::map<Text,Text> paths;
+    if(!campaignDone){
+        char** maps=FS_ListFiles("maps",".bsp",&n);
+        if(maps){
+            for(int i=0;i<n;++i){
+                Text path=Text("maps/")+maps[i];paths.emplace(norm(path),path);
+            }
+            FS_FreeFileList(maps);
+        }
+    }
+    paths[key]=mapname;
+    int ok=0,failed=0;
+    for(const auto& row:paths){
+        const Text data=readActive(row.second,128*1024*1024);
+        World w;
+        if(!scan(row.first,data,rules,w,out)){
+            out<<"REJECT "<<row.first<<" bytes="<<data.size()<<"\n";++failed;continue;
+        }
+        ++ok;
+        if(row.first==key)active=std::move(w);
+    }
+    report(campaignDone?"ula02/reload.txt":"ula02/campaign.txt",out.str());
+    campaignDone=campaignDone || (ok>0 && !failed);
+    Com_Printf("ULA02_LOAD map=%s valid=%d failed=%d rules=%u groups=%u solar=%d ms=%u\n",
+        mapname,ok,failed,unsigned(rules.size()),unsigned(active.groups.size()),active.suns,unsigned(Sys_Milliseconds())-start);
+}
+// Only a join hint. Never suppress a second owner because of a coincident position.
+static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
+    if(active.name.empty())return;
+    U signature=0;bool drift=false;
+    QD3D12_P01Sample("ula02_overlay",Cvar_VariableIntegerValue("dw_anchors"));
+    for(int i=0;i<snapshot.count;++i){
+        const auto& l=snapshot.lights[i];
+        signature+=((l.id.generation*1099511628211ull)^(U(l.id.owner)*2654435761ull));
+        if(unsigned(l.id.owner)<MAX_GENTITIES){
+            drift|=generations[l.id.owner]!=l.id.generation;
+            generations[l.id.owner]=l.id.generation;
+        }
+    }
+    const bool reset=snapshot.epoch!=previousEpoch;
+    const bool churn=snapshot.born || snapshot.retired;
+    QD3D12_P01Sample("ula02_id_drift",!reset && !churn && (drift || signature!=previousSet));
+    QD3D12_P01Sample("ula02_sun",active.suns);
+    if(reset || churn || snapshot.changed){
+        matched=ambiguous=0;
+        std::map<int,int> multiplicity;
+        auto& link=linkHint;
+        for(int i=0;i<snapshot.count;++i){
+            int owner=snapshot.lights[i].id.owner;
+            link[owner]=active.match(snapshot.lights[i].state);
+            if(link[owner]>=0)++multiplicity[link[owner]];
+        }
+        for(int i=0;i<snapshot.count;++i){
+            int owner=snapshot.lights[i].id.owner;
+            if(link[owner]>=0 && multiplicity[link[owner]]!=1)link[owner]=-2;
+            matched+=link[owner]>=0;ambiguous+=link[owner]==-2;
+        }
+        if(reset || churn){
+            Com_Printf("ULA02_JOIN map=%s epoch=%llu confirmed=%d matched=%d ambiguous=%d newDirect=0\n",
+                active.name.c_str(),static_cast<unsigned long long>(snapshot.epoch),snapshot.count,matched,ambiguous);
+            nextID=0;
+        }
+    }
+    // Bound console writes, including the first frame on a dense map.
+    for(int j=0;j<2 && nextID<snapshot.count;++j){
+        const auto& l=snapshot.lights[nextID++];const auto& s=l.state;
+        Com_Printf("ULA02_ID %llu:%d:%llu profile=stationary@1 bspHint=%d xyz=%.3f,%.3f,%.3f r=%.3f rgb=%.4f,%.4f,%.4f\n",
+            static_cast<unsigned long long>(l.id.epoch),l.id.owner,static_cast<unsigned long long>(l.id.generation),linkHint[l.id.owner],s.origin[0],s.origin[1],s.origin[2],s.radius,s.color[0],s.color[1],s.color[2]);
+    }
+    previousSet=signature;previousEpoch=snapshot.epoch;
+    if(reset || snapshot.serial%150==0){
+        Com_Printf("ULA02_VIEW epoch=%llu ids=%llu time=%d eye=%.1f,%.1f,%.1f forward=%.3f,%.3f,%.3f\n",
+            static_cast<unsigned long long>(snapshot.epoch),static_cast<unsigned long long>(signature),fd->time,fd->vieworg[0],fd->vieworg[1],fd->vieworg[2],
+            fd->viewaxis[0][0],fd->viewaxis[0][1],fd->viewaxis[0][2]);
+    }
+}
+// Non-occluding F3 markers. Never issue draws in F2.
+static void overlay(const DW_ULA::Frame& snap,const refdef_t* fd){
+    if(active.name.empty() || !Cvar_VariableIntegerValue("dw_anchors") || !cls.whiteShader)return;
+    float tx=std::tan(fd->fov_x*.00872664626f),ty=std::tan(fd->fov_y*.00872664626f);
+    if(!(tx>0 && ty>0))return;
+    const float green[4]={0,1,.2f,.85f},amber[4]={1,.55f,0,.95f},blue[4]={.2f,.7f,1,1};
+    auto draw=[&](const float* pos,float size,bool directional){
+        float view[3]={};
+        for(int i=0;i<3;++i)for(int j=0;j<3;++j)
+            view[i]+=fd->viewaxis[i][j]*(directional?pos[j]:pos[j]-fd->vieworg[j]);
+        if(view[0]<=.01f)return;
+        float x=view[1]/(tx*view[0]),y=view[2]/(ty*view[0]);
+        if(!(std::abs(x)<.99f && std::abs(y)<.99f))return;
+        re.DrawStretchPic(fd->x+.5f*(fd->width*(1-x)-size),fd->y+.5f*(fd->height*(1-y)-size),
+            size,size,0,0,1,1,cls.whiteShader);
+    };
+    re.SetColor(green);
+    for(int i=0;i<snap.count;++i)draw(snap.lights[i].state.origin,5,false);
+    re.SetColor(amber);
+    for(const auto& g:active.groups)if(!g.owner && (g.family==Cage || g.family==Fire))draw(g.anchor.data(),7,false);
+    re.SetColor(blue);
+    for(const auto& g:active.groups)if(g.verified && g.family==Sun)draw(g.direction.data(),10,true);
+    re.SetColor(nullptr);
+}
+}

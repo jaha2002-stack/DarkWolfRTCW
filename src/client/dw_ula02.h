@@ -1,0 +1,352 @@
+#pragma once
+#include "dw_ula01.h"
+#include <array>
+#include <map>
+#include <set>
+#include <vector>
+#include <string>
+#include <sstream>
+#include <algorithm>
+#include <cstdlib>
+#include <utility>
+
+// ULA.02A. Portable import shared by the engine and the campaign replay.
+// Metadata only. No inserted renderer lights, no inferred radiometric conversions.
+namespace DW_ALDR {
+using Text=std::string;
+using V=std::array<float,3>;
+using U=DW_ULA::Counter;
+constexpr unsigned schema=1;
+enum Family { Runtime, Sun, Cage, Fire, Decoration, Unknown, Baked, Spot, Attached, Flash, Families };
+struct Profile { unsigned revision; const char *key,*shape,*units,*policy; };
+constexpr Profile library[]={
+    {1,"stationary","point","legacy_rgb_radius","runtime_wins"},
+    {1,"sky","directional","q3map_sun","preserve_bake"},
+    {1,"cage","area","q3map_surfacelight","preserve_bake"},
+    {1,"fire","area","uncalibrated","review_animation"},
+    {1,"visual","none","none","emission_only"},
+    {1,"unknown","none","none","review"},
+    {1,"baked","none","none","preserve_bake"},
+    {1,"spot","cone","target_required","review"},
+    {1,"attached","owner","legacy","owner_required"},
+    {1,"transient","event","game_ms","event_required"}
+};
+static_assert(sizeof(library)/sizeof(Profile)==Families,"profile count");
+inline bool catalogOK(){
+    for(int i=0;i<Families;++i){
+        const auto& p=library[i];
+        if(!p.revision || !*p.key || !*p.shape || !*p.units || !*p.policy)return false;
+        for(int j=0;j<i;++j)if(!std::strcmp(p.key,library[j].key))return false;
+    }
+    return true;
+}
+inline Text norm(Text s){
+    for(char& c:s)if(c=='\\')c='/';else if(c>='A' && c<='Z')c+=32;
+    return s;
+}
+inline U hash(const Text& s,U h=14695981039346656037ull){
+    for(unsigned char c:s)h=(h^c)*1099511628211ull;
+    return h;
+}
+inline bool number(const Text& s,float& v){
+    char* end=nullptr;float n=std::strtof(s.c_str(),&end);
+    if(end==s.c_str() || *end || !std::isfinite(n) || std::abs(n)>1e7f)return false;
+    v=n;return true;
+}
+inline bool triple(const Text& s,V& v){
+    std::istringstream in(s);Text a,b,c,extra;
+    return (in>>a>>b>>c) && !(in>>extra) && number(a,v[0]) && number(b,v[1]) && number(c,v[2]);
+}
+inline Text xyz(V v){
+    std::ostringstream out;out.precision(9);out<<v[0]<<' '<<v[1]<<' '<<v[2];return out.str();
+}
+inline bool unit(V& a){
+    double n=0;for(float x:a)n+=double(x)*x;
+    if(!(n>0) || !std::isfinite(n))return false;
+    for(float& x:a)x=float(x/std::sqrt(n));
+    return true;
+}
+struct Tokens {
+    const Text& s;size_t pos=0;
+    bool next(Text& t){
+        for(;;){
+            while(pos<s.size() && (unsigned char)s[pos]<=32)++pos;
+            if(pos>=s.size())return false;
+            if(s.compare(pos,2,"//")==0){pos=s.find('\n',pos);continue;}
+            if(s.compare(pos,2,"/*")==0){pos=s.find("*/",pos+2);if(pos==Text::npos)return false;pos+=2;continue;}
+            break;
+        }
+        const size_t start=pos;
+        if(s[pos]=='"'){
+            size_t stop=s.find('"',pos+1);if(stop==Text::npos)return false;
+            t=s.substr(pos+1,stop-pos-1);pos=stop+1;
+        }else{
+            if(s[pos]=='{' || s[pos]=='}')++pos;
+            else while(pos<s.size() && (unsigned char)s[pos]>32 && s[pos]!='{' && s[pos]!='}')++pos;
+            t=s.substr(start,pos-start);
+        }
+        t=norm(t);return true;
+    }
+};
+struct Rule {
+    U fingerprint=0;
+    int definitions=0,stages=0,suns=0;
+    bool sky=false,add=false,bad=false,hasRGB=false;
+    float power=0,solar=0;
+    V rgb{},sunRGB{},dir{};
+    Text image;
+    bool solarOK()const{return definitions==1 && sky && !bad && suns==1 && solar>0;}
+};
+using Rules=std::map<Text,Rule>;
+inline void parse(Rules& rules,const Text& script){
+    Tokens t{script};Text name,x;
+    while(t.next(name)){
+        if(!t.next(x) || x!="{")break;
+        size_t start=t.pos-1;
+        Rule r;int depth=1;
+        auto scalar=[&](float& a){Text z;if(!t.next(z)||!number(z,a))r.bad=true;};
+        auto color=[&](V& v){for(float& a:v){scalar(a);if(a<0)r.bad=true;}};
+        while(depth && t.next(x)){
+            if(x=="{"){++depth;++r.stages;continue;}
+            if(x=="}"){--depth;continue;}
+            if(depth==1){
+                if(x=="q3map_sun"){
+                    ++r.suns;color(r.sunRGB);scalar(r.solar);float yaw=0,pitch=0;scalar(yaw);scalar(pitch);
+                    if(!unit(r.sunRGB) || std::abs(pitch)>90 || std::abs(yaw)>360)r.bad=true;
+                    yaw*=0.01745329252f;pitch*=0.01745329252f;
+                    r.dir={std::cos(yaw)*std::cos(pitch),std::sin(yaw)*std::cos(pitch),std::sin(pitch)};
+                }else if(x=="surfaceparm"){if(t.next(x) && x=="sky")r.sky=true;}
+                else if(x=="skyparms")r.sky=true;
+                else if(x=="q3map_lightimage")t.next(r.image);
+                else if(x=="q3map_lightrgb"){color(r.rgb);r.hasRGB=true;}
+                else if(x=="q3map_surfacelight")scalar(r.power);
+            }else if(x=="blendfunc" && t.next(x)){
+                if(x=="add" || ((x=="gl_one" || x=="gl_src_alpha") && t.next(x) && x=="gl_one"))r.add=true;
+            }
+        }
+        r.bad|=depth!=0;
+        r.fingerprint=hash(script.substr(start,t.pos-start));
+        auto& old=rules[name];
+        if(!old.definitions)old=r;
+        ++old.definitions;
+    }
+}
+inline Family classify(const Text& name,const Rule& r){
+    if(r.bad || r.definitions!=1)return Unknown;
+    if(r.sky)return Sun;
+    if(name=="models/mapobjects/light/cage_lightn" && r.image=="textures/lightimage/cage_lightn.tga" &&
+       r.hasRGB && r.power==7000 && r.stages && r.add && r.rgb==V{.80f,.72f,.60f})return Cage;
+    if(r.image=="textures/lightimage/flame_color.tga" && r.power>0 && r.add)return Fire;
+    if(r.power>0)return Baked;
+    if(r.add)return Decoration;
+    return Unknown;
+}
+struct Candidate {
+    int owner=0,first=0,faces=0;
+    Family family=Unknown;
+    Text material;
+    V lo{},hi{},anchor{},direction{},rgb{};
+    float strength=0;
+    bool verified=false;
+};
+struct Evidence {
+    V p{},rgb{};float radius=0;int index=0;bool valid=false;
+    bool agrees(const DW_ULA::Source& s)const{
+        if(!valid || std::abs(s.radius-radius)>.01f)return false;
+        for(int k=0;k<3;++k)if(std::abs(p[k]-s.origin[k])>.001f || std::abs(rgb[k]-s.color[k])>.0001f)return false;
+        return true;
+    }
+};
+struct World {
+    Text name; U fingerprint=0;
+    std::vector<Evidence> entities;
+    std::vector<Candidate> groups;
+    int suns=0;
+    int match(const DW_ULA::Source& s)const{
+        int found=-1;
+        for(const auto& e:entities)if(e.agrees(s)){if(found!=-1)return -2;found=e.index;}
+        return found;
+    }
+};
+inline int get(const Text& data,size_t offset){
+    int x;std::memcpy(&x,data.data()+offset,4);return x;
+}
+inline bool range(int first,int count,int size){return first>=0 && count>=0 && first<=size && count<=size-first;}
+struct Piece {
+    int owner,face;Text material;V lo,hi,normal;int parent;
+};
+// Two independently indexed vertical cards can describe one flame. Require
+// matching ownership and material plus a unique geometric cross, never distance.
+struct Card { int part; V a,b; float top; };
+inline bool crosses(const Card& a,const Card& b){
+    if(a.top!=b.top || a.a[2]!=b.a[2])return false;
+    const double x=a.b[0]-a.a[0],y=a.b[1]-a.a[1];
+    const double u=b.b[0]-b.a[0],v=b.b[1]-b.a[1];
+    const double m=x*x+y*y,n=u*u+v*v,d=x*v-y*u,dot=x*u+y*v;
+    if(m==0 || n==0 || m>1.21*n || n>1.21*m || dot*dot>.0625*m*n || d==0)return false;
+    const double dx=b.a[0]-a.a[0],dy=b.a[1]-a.a[1];
+    return std::abs((dx*v-dy*u)/d-.5)<=.14 && std::abs((dx*y-dy*x)/d-.5)<=.14;
+}
+inline void pairCards(std::vector<Piece>& parts,const std::vector<Card>& cards){
+    if(cards.size()>512)return; // preserve ambiguous candidates under load
+    std::vector<int> mate(cards.size(),-1);
+    for(int i=0;i<int(cards.size());++i)for(int j=i+1;j<int(cards.size());++j){
+        if(!crosses(cards[i],cards[j]))continue;
+        mate[i]=mate[i]==-1?j:-2;mate[j]=mate[j]==-1?i:-2;
+    }
+    for(int i=0;i<int(cards.size());++i){
+        int j=mate[i];if(j<=i || mate[j]!=i)continue;
+        int x=cards[i].part,y=cards[j].part;
+        if(parts[x].owner==parts[y].owner && parts[x].material==parts[y].material &&
+           parts[x].parent==x && parts[y].parent==y)parts[y].parent=x;
+    }
+}
+using Edge=std::pair<V,V>;
+inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,std::ostream& out){
+    if(b.size()<152 || b.size()>128u*1024*1024 || b.compare(0,4,"IBSP") || get(b,4)!=47)return false;
+    int at[17],len[17];
+    for(int i=0;i<17;++i){
+        at[i]=get(b,8+i*8);len[i]=get(b,12+i*8);
+        if(!range(at[i],len[i],int(b.size())))return false;
+    }
+    if(len[1]%72 || len[7]%40 || len[10]%44 || len[11]%4 || len[13]%104 || len[13]/104>200000 || len[0]>4194304)return false;
+    World w;w.name=name;w.fingerprint=hash(b);
+    Text entities=b.substr(at[0],len[0]);Tokens tokens{entities};Text k,v;
+    int index=0;
+    while(tokens.next(k)){
+        if(k!="{")return false;
+        std::map<Text,Text> e;
+        while(tokens.next(k) && k!="}"){
+            if(!tokens.next(v))return false;
+            e[k]=v;
+        }
+        if(k!="}")return false;
+        ++index;
+        for(const char* field:{"model","model2"})if(e.count(field) && !e[field].empty())
+            out<<"MODEL "<<name<<' '<<index-1<<' '<<e[field]<<" owner="<<e["classname"]<<"\n";
+        if(e["classname"]!="light" && e["classname"]!="lightjunior")continue;
+        Evidence a;a.index=index-1;
+        float fade=1,p=0;
+        Text color=e.count("_color")?e["_color"]:e["color"];
+        a.valid=e["classname"]=="light" && triple(e["origin"],a.p) &&
+            number(e["light"],p) && p>0 && p==std::floor(p) &&
+            (!e.count("fade") || number(e["fade"],fade)) && fade>=.001f &&
+            (color.empty() || triple(color,a.rgb));
+        if(a.rgb==V{})a.rgb={1,1,1};
+        if(a.valid)a.radius=p/fade;
+        w.entities.push_back(a);
+        out<<"ENTITY "<<name<<' '<<a.index<<' '<<e["classname"]<<" xyz="<<xyz(a.p)<<" rgb="<<xyz(a.rgb)
+           <<" light="<<e["light"]<<" fade="<<e["fade"]<<" range="<<a.radius<<" target="<<e["target"]
+           <<" state="<<(a.valid?"AUTHORED":"REVIEW_REQUIRED")<<" activated=0\n";
+    }
+    const int nf=len[13]/104;
+    std::vector<int> owners(nf,-1);
+    for(int j=0;j<len[7]/40;++j){
+        int a=at[7]+40*j,first=get(b,a+24),n=get(b,a+28);
+        if(!range(first,n,nf))return false;
+        for(int i=first;i<first+n;++i){if(owners[i]!=-1)return false;owners[i]=j;}
+    }
+    std::vector<Piece> parts;
+    std::map<std::pair<int,int>,std::vector<Card>> cards;
+    std::map<std::pair<std::pair<int,int>,Edge>,int> edges;
+    std::set<Text> skies,seen;
+    auto root=[&](int a){
+        while(parts[a].parent!=a){parts[a].parent=parts[parts[a].parent].parent;a=parts[a].parent;}
+        return a;
+    };
+    int budget=1000000,indices=2000000;
+    for(int i=0;i<nf;++i){
+        int f=at[13]+104*i,id=get(b,f),start=get(b,f+12),n=get(b,f+16);
+        if(id<0 || id>=len[1]/72 || !range(start,n,len[10]/44))return false;
+        int sh=at[1]+id*72;
+        Text mat=norm(b.substr(sh,64));mat.resize(mat.find(char(0))==Text::npos?64:mat.find(char(0)));
+        const auto it=rules.find(mat);
+        if(it==rules.end()){
+            if(get(b,sh+64)&4)skies.insert(mat);
+            if(seen.insert(mat).second)out<<"UNRESOLVED "<<name<<' '<<mat<<"\n";
+            continue;
+        }
+        const Rule& r=it->second;
+        if(seen.insert(mat).second)out<<"MATERIAL "<<name<<' '<<mat<<" hash="<<r.fingerprint<<" definitions="<<r.definitions<<" stages="<<r.stages<<" image="<<r.image<<"\n";
+        if((get(b,sh+64)&4) || r.sky){
+            skies.insert(mat);continue;
+        }
+        if(n<3 || (!r.add && r.power<=0 && r.image.empty()))continue;
+        if(n>budget)return false;
+        budget-=n;
+        int idx=int(parts.size());Piece part{owners[i],i,mat,{},{},{},idx};
+        std::memcpy(part.normal.data(),b.data()+f+84,12);
+        if(get(b,f+8)!=1 || !unit(part.normal))part.normal={};
+        parts.push_back(part);
+        auto vertex=[&](int j){
+            V p{};std::memcpy(p.data(),b.data()+at[10]+44*(start+j),12);return p;
+        };
+        for(int j=0;j<n;++j){
+            V p=vertex(j);
+            for(int c=0;c<3;++c){
+                if(!std::isfinite(p[c]) || std::abs(p[c])>1e7f)return false;
+                if(!j || p[c]<parts[idx].lo[c])parts[idx].lo[c]=p[c];
+                if(!j || p[c]>parts[idx].hi[c])parts[idx].hi[c]=p[c];
+            }
+        }
+        const int first=get(b,f+20),count=get(b,f+24);
+        if(!range(first,count,len[11]/4) || count>indices || count%3)return false;
+        if(get(b,f+8)==1 && n==4 && count==6 && classify(mat,r)==Fire){
+            V q[4]={vertex(0),vertex(1),vertex(2),vertex(3)};
+            std::sort(q,q+4,[](const V& a,const V& b){return a[2]==b[2]?a<b:a[2]<b[2];});
+            if(q[0][2]==q[1][2] && q[2][2]==q[3][2] && q[0][2]<q[2][2] &&
+               q[0][0]==q[2][0] && q[0][1]==q[2][1] && q[1][0]==q[3][0] && q[1][1]==q[3][1])
+                cards[{owners[i],id}].push_back(Card{idx,q[0],q[1],q[2][2]});
+        }
+        indices-=count;
+        for(int j=0;j<count;j+=3){
+            V triangle[3];
+            for(int c=0;c<3;++c){
+                int vi=get(b,at[11]+4*(first+j+c));if(vi<0 || vi>=n)return false;
+                triangle[c]=vertex(vi);
+            }
+            for(int c=0;c<3;++c){
+                V u=triangle[c],vtx=triangle[(c+1)%3];if(u==vtx)continue;
+                Edge edge=u<vtx?Edge{u,vtx}:Edge{vtx,u};
+                auto pair=edges.emplace(std::make_pair(std::make_pair(owners[i],id),edge),idx);
+                if(!pair.second)parts[root(idx)].parent=root(pair.first->second);
+            }
+        }
+    }
+    for(const auto& batch:cards)pairCards(parts,batch.second);
+    std::map<int,Candidate> groups;
+    for(int i=0;i<int(parts.size());++i){
+        const auto& p=parts[i];auto& g=groups[root(i)];
+        if(!g.faces){
+            g.first=p.face;g.material=p.material;g.owner=p.owner;g.lo=p.lo;g.hi=p.hi;g.direction=p.normal;
+        }else if(g.direction!=p.normal)g.direction={};
+        ++g.faces;
+        for(int j=0;j<3;++j){g.lo[j]=(std::min)(g.lo[j],p.lo[j]);g.hi[j]=(std::max)(g.hi[j],p.hi[j]);}
+    }
+    for(auto& item:groups){
+        auto& g=item.second;const Rule& r=rules.at(g.material);
+        for(int j=0;j<3;++j)g.anchor[j]=(g.lo[j]+g.hi[j])*.5f;
+        g.family=classify(g.material,r);g.strength=r.power;g.rgb=r.rgb;
+        // An area candidate describes geometry only. No invented radius or additive light.
+        w.groups.push_back(g);
+    }
+    for(const auto& mat:skies){
+        const Rule missing{};const Rule& r=rules.count(mat)?rules.at(mat):missing;Candidate g;g.material=mat;g.family=Sun;
+        g.direction=r.dir;g.rgb=r.sunRGB;g.strength=r.solar;
+        g.verified=skies.size()==1 && r.solarOK();
+        w.suns+=g.verified;w.groups.push_back(g);
+    }
+    for(const auto& g:w.groups){
+        const Profile& p=library[g.family];
+        const char* status=g.verified?"CONFIRMED_RECONSTRUCTED":g.family==Decoration?"EMISSIVE_ONLY":
+            g.family==Baked?"BAKED_ONLY":"REVIEW_REQUIRED";
+        out<<"GROUP "<<name<<' '<<(g.family==Sun?"sky:":"surface:")<<g.owner<<':'<<g.first<<' '<<g.material<<" profile="<<p.key<<'@'<<p.revision
+           <<" faces="<<g.faces<<" anchor="<<xyz(g.anchor)<<" direction="<<xyz(g.direction)<<" rgb="<<xyz(g.rgb)
+           <<" strength="<<g.strength<<" units="<<p.units<<" policy="<<p.policy<<" status="<<status<<" activated=0\n";
+    }
+    out<<"WORLD "<<name<<" hash="<<w.fingerprint<<" entities="<<index<<" authoredRows="<<w.entities.size()
+       <<" models="<<len[7]/40<<" lightmaps="<<len[14]/49152<<" gridBytes="<<len[15]<<" groups="<<w.groups.size()
+       <<" skies="<<skies.size()<<" sun="<<w.suns<<" activated=0\n";
+    world=std::move(w);return true;
+}
+}

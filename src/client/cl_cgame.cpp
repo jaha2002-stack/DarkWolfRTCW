@@ -29,7 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 // cl_cgame.c  -- client system interaction with client game
 
 #include <chrono>
-#include "dw_ula01.h"
+#include "dw_ula02.h"
 #include "client.h"
 #include "../game/botlib.h"
 #include "../game/dw_p02_static_light.h"
@@ -83,6 +83,7 @@ static int dwStaticLightCount=0,dwLightProbeMode=0,dwStaticSuppressed=0;
 static bool dwLightProbeReady=false;
 extern bool QD3D12_P01Enabled();
 extern void QD3D12_P01Sample(const char*,double);
+#include "dw_ula02.inl"
 namespace {
 using UClock=std::chrono::steady_clock;
 DW_ULA::Registry<MAX_GENTITIES> ulaRegistry;
@@ -100,6 +101,7 @@ void ULAStop(){
     }
 }
 void ULAReset(){
+    DW_ALDR::clearWorld();
     ULAStop();
     ulaRegistry.reset();
     ulaCollected=ulaActive=false;
@@ -157,6 +159,7 @@ const DW_ULA::Frame* ULAScene(const refdef_t* fd){
         Com_Printf("ULA01_ROUTE map=%s count=%d epoch=%llu owner=%d gen=%llu xyz=%.2f,%.2f,%.2f radius=%.2f physical=%llu transform=%llu parity=1\n",
             cl.mapname,snap.count,snap.epoch,s.entity,l.id.generation,s.origin[0],s.origin[1],s.origin[2],s.radius,l.physical,l.transform);
     }
+    DW_ALDR::consume(snap,fd);
     return &snap;
 }
 }
@@ -864,6 +867,7 @@ public:
 	virtual void R_LoadWorldMap(const char* mapname) override
 	{
 		re.LoadWorld(mapname);
+        DW_ALDR::load(mapname);
 	}
 
 	virtual qhandle_t R_RegisterModel(const char* name) override
@@ -1008,6 +1012,7 @@ public:
 		}
         CL_P03DStageBrushes(fd);
 		re.RenderScene(fd);
+        if(ula)DW_ALDR::overlay(*ula,fd);
 	}
 
 	virtual void R_SetColor(const float* rgba) override
