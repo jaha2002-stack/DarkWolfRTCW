@@ -80,6 +80,14 @@ static void collect(QD3D12Window& w){
     log("p04f_bad",m.channels.bad);
     log("p04f_noBase",m.channels.noBase);
     log("p04f_noBake",m.channels.noBake);
+    log("p04f1_preFog",m.channels.preFog);
+    log("p04f1_preFogUnlit",m.channels.preFogUnlit);
+    log("p04f1_blocked",m.channels.blocked);
+    log("p04f1_combine",m.channels.combine);
+    log("p04f1_terrain",m.channels.terrain);
+    log("p04f1_absent",m.channels.absent);
+    log("p04f1_malformed",m.channels.malformed);
+    log("p04f1_coverage",m.channels.coverage);
     log("p04f_baked",m.channels.baked);
     log("p04f_unbaked",m.channels.unbaked);
     log("p04f_unlit",m.channels.unlit);
@@ -175,10 +183,10 @@ void QD3D12_P04Bind(unsigned id,unsigned semantic,unsigned channels){
         g_currentWindow->audit.channels[id-1]=channels;
     }
 }
-void QD3D12_P04View(const float* matrix,bool active){
+void QD3D12_P04View(const float* matrix,bool active,bool rayAudit){
     if(!g_currentWindow || !g_currentWindow->audit.requested)return;
     auto& a=g_currentWindow->audit;
-    a.track=active; a.view=active;a.frame=g_currentWindow->profileFrame;
+    a.rayAudit=active && rayAudit; a.view=active;a.frame=g_currentWindow->profileFrame;
     if(active){
         const auto& vp=g_currentWindow->viewport;
         a.rect={vp.TopLeftX,vp.TopLeftY,vp.Width,vp.Height};

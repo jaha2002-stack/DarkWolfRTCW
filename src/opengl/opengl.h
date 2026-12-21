@@ -1839,7 +1839,7 @@ ID3D12Resource* QD3D12_P04Texture(unsigned id,unsigned* mapping,unsigned* clampA
 void QD3D12_P04Finish();
 void QD3D12_P04Motion(const float* previous,bool mainView);
 void QD3D12_P04Bind(unsigned id,unsigned semantic,unsigned channels);
-void QD3D12_P04View(const float* matrix,bool active);
+void QD3D12_P04View(const float* matrix,bool active,bool rayAudit);
 void                       glRaytracingLightingSetInvViewProjMatrix(const float* m16);
 void                       glRaytracingLightingSetInvViewMatrix(const float* m16);
 void                       glRaytracingLightingSetNormalReconstructSign(float signValue);

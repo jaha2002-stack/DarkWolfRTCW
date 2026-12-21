@@ -2513,6 +2513,8 @@ static void P04Collect(){
     unsigned vertex=0,vertexMissing=0,vertexReject=0,trees=0,treeRead=0,treeLost=0,treeGained=0,unsupportedNotes=0;
     unsigned tested=0,opened=0,unexpected=0,shadowUnknown=0,shadowInvalid=0;
     unsigned lit[3]{},openedByGroup[3]{},comparable[3]{},rawFlip[3]{},filteredFlip[3]{},lightChanged[3]{};
+    unsigned witnessed=0,noWitness=0,edgeLoss=0,depthLoss=0,otherLoss=0,alphaNotes=0,alphaFar=0;
+    double alphaSum=0;
     unsigned records=0,transferBad=0,classBad=0,channelPairs=0,maskRead=0,alphaEdge=0,maskMissing=0,waterRouteBad=0;
     unsigned cold=0,placeholder=0,actorCold=0,actorUnsupported=0;
     unsigned stable[3]{},rawSwitch[3]{},baseSwitch[3]{},seen[3]{},notes=0;
@@ -2571,7 +2573,9 @@ static void P04Collect(){
         memcpy(&q,static_cast<const char*>(data)+640*sizeof(P04Sample)+i*sizeof(q),sizeof(q));
         P04Segment seg{};
         memcpy(&seg,static_cast<const char*>(data)+DW_P04E2::segmentOffset(i),sizeof(seg));
-        const unsigned rasterClass=seg.waterStatus>>8;
+        const unsigned rasterClass=(seg.waterStatus>>8)&15u;
+        const unsigned witness=seg.waterStatus>>16;
+        const float primaryAlpha=witness?float(witness-1)/1024.f:-1.f;
         seg.waterStatus&=255;
         const bool done=seg.complete(a.serial);
         const bool validPair=done && q.serial==a.serial && !(q.filtered&0xff800000u) && q.blocked<=1 &&
@@ -2646,6 +2650,20 @@ static void P04Collect(){
             if((s.flags&(1u<<20)) && row.kind==2){++visible;visibleTex+=sampled;}
             if(accepted){
                 bool before=nearSurface && s.raster==id;
+                if(before && (s.flags&16)){
+                    if(primaryAlpha<0)++noWitness;
+                    else if(sampled){
+                        ++witnessed;
+                        const float err=fabsf(primaryAlpha-s.rgba[3]);
+                        alphaSum+=err;alphaFar+=err>1.f/255.f;
+                    }
+                    if(!match){
+                        auto cause=DW_P04F::loss(s.flags,primaryAlpha,s.rgba[3],s.hit-s.distance);
+                        if(cause==1)++edgeLoss;else if(cause==2)++depthLoss;else ++otherLoss;
+                        if(alphaNotes++<3)Com_Printf("P04F1_MASK epoch=%u frame=%llu cell=%u id=%u inst=%u prim=%u next=%u flags=%x event=%x raster=%.6f ray=%.6f dz=%.6f uv=%.5f,%.5f mip=%.3f normal=%.4f cause=%u\n",
+                            a.epoch,(unsigned long long)a.stamp.frame,i,id,s.index,s.primitive,baseId,s.flags,q.result>>16,primaryAlpha,s.rgba[3],s.hit-s.distance,s.uv[0],s.uv[1],s.lod,s.normalAgreement,cause);
+                    }
+                }
                 gained+=!before && match;lost+=before && !match;
                 int group=(s.flags&(1u<<21))?1:(s.flags&(1u<<22))?2:0;
                 ++seen[group];
@@ -2730,6 +2748,13 @@ static void P04Collect(){
     D3D12_RANGE none{0,0};a.cpu.resource->Unmap(0,&none);
     memcpy(a.lastCamera,a.camera,sizeof(a.camera));a.lastEpoch=a.epoch;a.lastSerial=a.serial;
     log("p04f_rt_records",records);
+    log("p04f1_witnessed",witnessed);
+    log("p04f1_noWitness",noWitness);
+    QD3D12_P01SampleAt("p04f1_alphaSum",alphaSum,a.stamp);
+    log("p04f1_alphaFar",alphaFar);
+    log("p04f1_edgeLoss",edgeLoss);
+    log("p04f1_depthLoss",depthLoss);
+    log("p04f1_otherLoss",otherLoss);
     log("p04f_rt_transferBad",transferBad);
     log("p04f_rt_paired",channelPairs);
     log("p04f_rt_classBad",classBad);
@@ -3097,12 +3122,23 @@ R"DXRHLSL(        float3 ray=targeted?pos-gCameraPos.xyz:WorldRayDirection()*Ray
         if(p04Pass!=0u)pix=((2u*pix+1u)*uint2(gScreenSize.xy))/uint2(64,36);
         float2 dx=P04Grad(side.xyz*(side.w*depth)*((pix.x&1u)?1.0:-1.0),ray,geo,gu,gv)*dims;
         float2 dy=P04Grad(up.xyz*(up.w*depth)*((pix.y&1u)?1.0:-1.0),ray,geo,gu,gv)*dims;
+        if(!targeted && (flags&16u) && any((pix&1u)!=0u)){
+            float3 sx=-side.xyz*(side.w*depth),sy=-up.xyz*(up.w*depth);
+            float3 corner=-sx*float(pix.x&1u)-sy*float(pix.y&1u);
+            float2 originUV=P04Grad(corner,ray,geo,gu,gv);
+            float2 qx=(P04Grad(corner+sx,ray,geo,gu,gv)-originUV)*dims;
+            float2 qy=(P04Grad(corner+sy,ray,geo,gu,gv)-originUV)*dims;
+            if(all(isfinite(qx)) && all(isfinite(qy))){dx=qx;dy=qy;}
+        }
         lod=clamp(.5*log2(max(1.0,max(dot(dx,dx),dot(dy,dy)))),0.0,max(float(levels)-1.0,0.0));
         if(width>0u && height>0u && levels>0u && isfinite(lod)){
             uint mode=flags&3u;
             // Match the raster base sampler for cutout alpha. The companion is premultiplied.
             if((flags&16u)!=0u){
                 if(flags&4u)color=p04Images[NonUniformResourceIndex(tex)].SampleGrad(p04AF,uv,dx/dims,dy/dims);
+                else if(mode==1u)color=p04Images[NonUniformResourceIndex(tex)].SampleGrad(p04ClampX,uv,dx/dims,dy/dims);
+                else if(mode==2u)color=p04Images[NonUniformResourceIndex(tex)].SampleGrad(p04ClampY,uv,dx/dims,dy/dims);
+                else if(mode==3u)color=p04Images[NonUniformResourceIndex(tex)].SampleGrad(p04Clamp,uv,dx/dims,dy/dims);
                 else color=p04Images[NonUniformResourceIndex(tex)].SampleGrad(p04Wrap,uv,dx/dims,dy/dims);
                 if((flags&0x2000000u) && img.w!=0u){
                     float av=P04Interpolate(P04VertexAlpha(img.w,idx.x),P04VertexAlpha(img.w,idx.y),
@@ -3225,7 +3261,9 @@ void ShadowClosestHit(inout ShadowPayload payload, in BuiltInTriangleIntersectio
         if(!targeted){
             uint addr=84480u+64u*(off/96u);
             uint tag=asuint(gPositionTex.Load(int3(DispatchRaysIndex().xy,0)).w)-0x90000000u;
-            p04Result.Store(addr+48u,v.waterStatus|(((tag>>15u)&15u)<<8u));
+            float aw=gNormalTex.Load(int3(DispatchRaysIndex().xy,0)).w;
+            uint witness=aw>=-2.0 && aw<=-1.0 ? 1u+(uint)round(saturate(-aw-1.0)*1024.0) : 0u;
+            p04Result.Store(addr+48u,v.waterStatus|(((tag>>15u)&15u)<<8u)|(witness<<16u));
             p04Result.Store(addr+60u,v.channels);
         }
         p04Result.Store4(off+32,uint4(asuint(v.uv),asuint(v.lod),v.flags));

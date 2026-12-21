@@ -1,9 +1,9 @@
 #pragma once
 struct P04Audit {
     unsigned channels[2048]{};
-    struct Stage { unsigned pre=0,post=0,alpha=0,plus=0,other=0,depth=0,rejected=0; };
+    using Stage=DW_P04F::DrawStats;
     Stage stages[DW_P04F::Routes]{};
-    bool afterDXR=false,track=false;
+    bool afterDXR=false,rayAudit=false;
     unsigned char expected[2048]{};
     struct Slot {
         unsigned channels[2048]{};

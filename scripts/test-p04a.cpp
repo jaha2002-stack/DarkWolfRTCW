@@ -264,10 +264,46 @@ static void testChannels(){
     m.add(w,14,0,base,empty,n,base);m.add(w,14,0,empty,bake,n,base);
     m.add(w,14,2,base,bake,n,base);m.add(w,5,0,base,bake,n,base);
     assert(m.baked==1 && m.unbaked==1 && m.noBase==1 && m.noBake==1 && m.unlit==1 && m.bad==1);
+    DrawStats draws{};
+    draws.record(false,false,true,true,12);
+    draws.record(true,true,true,false,12);
+    assert(draws.pre==1 && draws.post==1 && draws.native==1 && draws.rejected==1 && draws.depth==1 && draws.depthTest==2);
+    Audit bucket{};
+    for(int i=0;i<=7;i++){
+        float v[]={3,1,0,-float(i)};
+        bucket.add(w,14,0,base,v,n,base);
+        auto responseValue=resolve(w,base,v,n);
+        assert(!responseValue.mode && responseValue.baseOK);
+        assert(responseValue.preFog==(i==1 || i==2));
+        assert(responseValue.bakedCode[0]==(responseValue.preFog?3.f:0.f));
+    }
+    assert(bucket.noBake==8 && bucket.preFog==2 && bucket.preFogUnlit==1 && bucket.blocked==1 &&
+        bucket.combine==2 && bucket.terrain==1 && bucket.absent==1 && bucket.malformed==1);
+    for(int i=0;i<=1024;i++)assert(rasterAlpha(-1.f-i/1024.f)==i/1024.f);
+    assert(rasterAlpha(.5f)<0 && rasterAlpha(-2.01f)<0);
+    assert(loss(0x100cc410,.501f,.497704f,-.00002f)==1);
+    assert(loss(0x100c4510,.8f,.417975f,.10391f)==2);
+    assert(loss(0x100c4510,-1,.49999f,0)==3 && loss(0x100c4510,.8f,.121508f,0)==3);
+    puts("P04F.1 phase separation, provenance, alpha witnesses and observed foliage cases PASS");
     puts("P04F channels, stage routing, linear base and fallback partitions PASS");
 }
 int main(){
     testChannels();
+    const char* chunks[]={
+#include "p04f1_raster.inc"
+    };
+    std::string raster;
+    for(auto chunk:chunks)raster+=chunk;
+    for(const char* entry:{"VSMain","PSMain","PSMainAlphaTest","PSMainUntextured","PSMainColorOnly","PSMainAlphaTestColorOnly","PSMainUntexturedColorOnly"}){
+        ComPtr<ID3DBlob> bytecode,errors;
+        HRESULT hr=D3DCompile(raster.data(),raster.size(),nullptr,nullptr,nullptr,entry,
+            *entry=='V'?"vs_5_0":"ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&bytecode,&errors);
+        if(FAILED(hr)){
+            if(errors)fprintf(stderr,"%s",static_cast<const char*>(errors->GetBufferPointer()));
+            return 1;
+        }
+    }
+    puts("P04F.1 all seven fixed-function raster entry points PASS");
     testP04B();
     testP04D();
     testP04E2();
@@ -328,11 +364,11 @@ int main(){
         if(i==2)win.velocityBufferState[0]=state;
         else QD3D12_TransitionResource(cl.Get(),t.Get(),state,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
-    QD3D12_P04View(matrix,false);record(win,cl.Get(),true);assert(!a.slots[0].pending);
+    QD3D12_P04View(matrix,false,false);record(win,cl.Get(),true);assert(!a.slots[0].pending);
     for(auto s:{win.positionBufferState,win.normalBufferState,win.sceneColorState,win.p02BaseState,win.p02BakedState,win.p02AtmosState})
         s[0]=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     win.depthState=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    win.profileFrame=0;QD3D12_P04View(matrix,true);win.profileFrame=1;
+    win.profileFrame=0;QD3D12_P04View(matrix,true,true);assert(a.rayAudit);win.profileFrame=1;
     QD3D12_P04Bind(2048,5,DW_P04F::describe(5,0,false,false,false,false,"",""));
     record(win,cl.Get(),true);assert(a.slots[0].pending && values.at("p04a_frame_rebind")==1);
     record(win,cl.Get(),true);assert(!values.count("p04a_busy"));
@@ -341,7 +377,7 @@ int main(){
     OK(cl->Close());ID3D12CommandList* list=cl.Get();q->ExecuteCommandLists(1,&list);OK(q->Signal(g_gl.fence.Get(),1));
     HANDLE event=CreateEvent(nullptr,FALSE,FALSE,nullptr);OK(g_gl.fence->SetEventOnCompletion(1,event));
     assert(WaitForSingleObject(event,30000)==WAIT_OBJECT_0);CloseHandle(event);
-    win.profileFrame=3;QD3D12_P04View(matrix,true);QD3D12_P04Bind(2048,11,DW_P04F::describe(11,0,false,false,false,false,"",""));
+    win.profileFrame=3;QD3D12_P04View(matrix,true,false);assert(!a.rayAudit);QD3D12_P04Bind(2048,11,DW_P04F::describe(11,0,false,false,false,false,"",""));
     collect(win);
     assert(values.at("p04b1_id_2048")==576 && values.at("p04b1_rect_valid")==1);
     assert(values.at("p04b_identified")==576 && values.at("p04b_unique")==1);

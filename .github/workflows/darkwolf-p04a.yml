@@ -1,8 +1,8 @@
-name: DarkWolf P04F Unified Material Channels and Composition
+name: DarkWolf P04F.1 Material Composition and Channel Coverage
 
 on:
   push:
-    branches: [research/p04f-material-channels]
+    branches: [research/p04f1-channel-coverage]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -379,25 +379,25 @@ jobs:
             $actual=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($raw)))
             if ($actual -ne $hash) { throw "P04B source drift in $file" }
           }
-          Confirm-Source 'src/opengl/gl_d3d12raylight.cpp' 'b63b81461bad473569c12afd904c65eb8d311c392713db5c8f6cbb853012ed92'
-          Confirm-Source 'src/opengl/gl_d3d12shim.cpp' 'ed6d7672b5e57038b108f9be0e16d78fdbd13942afb13a46604aa5e24d813479'
-          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~2) -ne '0f5615fcaa81153312eafe6be1e7909dda6ae2af') { throw 'P04F parent or checkout mismatch' }
-          Confirm-Source 'test-cfgs/p04b.cfg' 'f4f0a608ae33c54ee1b16adab9bf7f88b07eb1ca59765ef8d79a8a91604375e6'
-          Confirm-Source 'src/renderer/tr_backend.cpp' '7e7f609b4a80e6145d525987013a0f99ce68f3d0b2b8cfabd38b662d5ecffc58'
+          Confirm-Source 'src/opengl/gl_d3d12raylight.cpp' 'be78c5ac780437e256c8a0353509c64f8c549cabfdffc44bd8be2ff714d39883'
+          Confirm-Source 'src/opengl/gl_d3d12shim.cpp' '1e982aa591d619ebeb9814d7c06ed2366a5996846a73f63bc5811c5cf9ca6f9a'
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~1) -ne '18396e37f2c227e4ffa8a9ee102005a0e2f1592f') { throw 'P04F parent or checkout mismatch' }
+          Confirm-Source 'test-cfgs/p04b.cfg' '5664dc596c4063b3cbf1ba84dbf1e1e35f74a7e1c3c3f7b890cf2ebe23344712'
+          Confirm-Source 'src/renderer/tr_backend.cpp' 'c5f3992a93b380b449ea9c61e2904462852d2e5c7d1f7343c591759b4e989f40'
           Confirm-Source 'src/renderer/tr_shader.cpp' '5107079a031609db3b91bfbe52b7ab16d678f65e395eb58ddabedc2686acda92'
           Confirm-Source 'src/renderer/tr_bsp.cpp' '9b19690e226b43375dc8996d42f58c7ee43c04a7dd7568fa08daf1c288052b2a'
-          Confirm-Source 'src/opengl/opengl.h' '58c5f28cf41e243b44b71b19244833ba2045fc9d8ed824387e9e10cd0b20b06b'
-          Confirm-Source 'src/renderer/dw_p04f.h' '1e22c3bc4499d16e10297ac46f7c7b7e56cf912dfc7ebed89ca6bc30a5a4bafb'
+          Confirm-Source 'src/opengl/opengl.h' '73442c106b596c540a547d93d05f6bcbf297f7de50b7a26aaf9a851e4fe3aade'
+          Confirm-Source 'src/renderer/dw_p04f.h' 'a8bda0ffe8ddcbb32f125d6f3e4f6b2bccfc75e8852d3a88a4f265b577d695c5'
           Confirm-Source 'src/renderer/tr_local.h' '6308b2cf67c7f8df8fd56047be46b9bb3a300975b693f13bbea7cdfebc04be72'
-          $delta=@(git diff --name-only HEAD~2 HEAD)
-          $scope=@('.github/workflows/darkwolf-p04a.yml','scripts/run-p04b-windows.ps1','scripts/test-p04a.cpp','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_probe.inl','src/opengl/dw_p04a_slots.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/gl_d3d12shim.cpp','src/opengl/opengl.h','src/renderer/dw_p04f.h','src/renderer/tr_backend.cpp','src/renderer/tr_local.h','test-cfgs/p04b.cfg')
+          $delta=@(git diff --name-only HEAD~1 HEAD)
+          $scope=@('.github/workflows/darkwolf-p04a.yml','scripts/run-p04b-windows.ps1','scripts/test-p04a.cpp','src/opengl/dw_p04a_probe.inl','src/opengl/dw_p04a_slots.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/gl_d3d12shim.cpp','src/opengl/opengl.h','src/renderer/dw_p04f.h','src/renderer/tr_backend.cpp','test-cfgs/p04b.cfg')
           if ($LASTEXITCODE -ne 0 -or @(Compare-Object ($scope | Sort-Object) ($delta | Sort-Object)).Count) { throw 'P04F scope mismatch' }
-          Confirm-Source 'scripts/run-p04b-windows.ps1' '0301587ea47bee5b49c6e28c13cfd712b8645480edbe4ecc8003cef97a2460de'
-          Confirm-Source 'scripts/test-p04a.cpp' '7540db6e23ee6f3a7c06d781213e2551661f3130080997fb31e60edd5628852a'
+          Confirm-Source 'scripts/run-p04b-windows.ps1' '72d6c22006e91caa8cd8c9df7efa25c75808a5eb0e76b3a548ef8836110b865c'
+          Confirm-Source 'scripts/test-p04a.cpp' '1586126550c718f78e130193c4bb38d1757e514f4b15b36ab57593e72a65901e'
           Confirm-Source 'src/renderer/dw_p04b.h' 'f614d9bdd5c823d7c20f9f93dcf4eb9f61286ad5ff3aafb478f6c96591e6f693'
-          Confirm-Source 'src/opengl/dw_p04a_probe.inl' 'b4b6ca0b653043821ad7491c2f55ec826608059157e11a372b53b9075f01a6cb'
+          Confirm-Source 'src/opengl/dw_p04a_probe.inl' '5562d21ae2a1fd5a81d2eb4e216f136b5919d17f01dca092515986985b649c07'
           Confirm-Source 'src/opengl/dw_p04a_metrics.h' 'e44542d8375334629bef91ed6bafb0a49e8a20013f7e5ea8d6f989e83266f385'
-          Confirm-Source 'src/opengl/dw_p04a_slots.h' '35895ad74fbf08141c2d3c0f76bcdcfd233eaa113fcb74748c99ae3d35d13a57'
+          Confirm-Source 'src/opengl/dw_p04a_slots.h' '56a5dbd2934ed039fad7e0f1b9c23b21fe2882236a3f227e92d44ec21f474b35'
           if (!$ray.Contains('inst->p03Inactive') -or !$ray.Contains('g_glRaytracingScene.tlasNeedsRebuild=1;')) { throw 'Inactive instance gate missing' }
           $bsp=Get-Content src/renderer/tr_bsp.cpp -Raw
           foreach ($needle in @('DW_P03::worldOwns','DW_P03::identityInstance','R_P03SyncBrushInstances','glRaytracingSetP03InstanceActive(handle,false)','s_p03BrushModels.clear()','R_RotateForEntity(ent,nullptr,&orientation)')) { if (!$bsp.Contains($needle)) { throw "Missing ownership contract: $needle" } }
@@ -496,8 +496,8 @@ jobs:
           $lightProbe=[regex]::Match($hlsl,'(?s)uint4 P04LightPair(.*?)void P04TraceSegment')
           if (!$lightProbe.Success -or $lightProbe.Value -match 'gShadowsEnabled|gDynamicLightShadows|gOutputTex') { throw 'F4 must run independently of the normal shadow setting' }
           if (!$source.Contains('batch.Width=32;batch.Height=18;') -or !$source.Contains('gpu_p04e2_anyhit_ms') -or !$source.Contains('gpu_p04e2_opaque_ms')) { throw 'Timed visibility passes missing' }
-          $oldSource=(git show '0f5615fcaa81153312eafe6be1e7909dda6ae2af:src/opengl/gl_d3d12raylight.cpp') -join [char]10
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot read P04E.2 reference shader' }
+          $oldSource=(git show '18396e37f2c227e4ffa8a9ee102005a0e2f1592f:src/opengl/gl_d3d12raylight.cpp') -join [char]10
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot read P04F reference shader' }
           $oldHlsl=([regex]::Matches($oldSource,'(?s)R"DXRHLSL\((.*?)\)DXRHLSL"') | ForEach-Object { $_.Groups[1].Value }) -join ''
           function Get-GameBody([string]$text) {
             $code=$text.Replace("`r","")
@@ -506,6 +506,10 @@ jobs:
             return $code.Substring($i)
           }
           if ((Get-GameBody $oldHlsl) -cne (Get-GameBody $hlsl)) { throw 'Normal rendering changed' }
+          $wrapper=Get-Content src/opengl/gl_d3d12shim.cpp -Raw
+          $chunks=[regex]::Matches($wrapper,'(?s)R"HLSL\((.*?)\)HLSL"')
+          if ($chunks.Count -lt 3 -or !$chunks[0].Value.Contains('cbuffer DrawCB') -or !$chunks[2].Value.Contains('PSMainAlphaTestColorOnly')) { throw 'Unexpected wrapper layout' }
+          Set-Content -LiteralPath scripts/p04f1_raster.inc -Encoding ascii -Value (($chunks[0].Value,$chunks[1].Value,$chunks[2].Value) -join ',')
           Set-Content -LiteralPath scripts/p04e_policy.inc -Value ($vertex.Groups[1].Value+$policy.Groups[1].Value) -Encoding ascii
       - name: P03A unit tests ownership transform and inactive slots
         shell: cmd
@@ -533,7 +537,7 @@ jobs:
             & $fxc.FullName /nologo /T $target /E $entry /Fo (Join-Path $env:RUNNER_TEMP "$entry.cso") $hlsl
             if ($LASTEXITCODE -ne 0) { throw "Fixed-function compile failed: $entry" }
           }
-      - name: P04F water, light, vertex alpha and policy tests and D3D12 WARP buffers
+      - name: P04F.1 raster, water, light, vertex alpha and policy tests and D3D12 WARP buffers
         shell: cmd
         run: scripts\test-p04a.cmd
       - name: Build x64 runtime
@@ -550,22 +554,22 @@ jobs:
             Remove-Item -LiteralPath (Join-Path $dist $file) -ErrorAction Stop
           }
           $readme = @'
-          DarkWolf IceBridge P04F Unified Material Channels and Composition
+          DarkWolf IceBridge P04F.1 Material Composition and Channel Coverage
           Baseline Run 50011833843. Install all matching binaries together.
           Start RUN_P04B.bat for telemetry. WolfSP.exe alone runs the candidate without telemetry.
           F2 audit by default. F1 sampling off. F3 material classes. F4 material IDs, RT channel validation, water, light and timed shadow audit, F2 back to normal. F5 unchanged.
-          Press F4 once and wait 8-10 seconds with the camera still on chairs, a bridge grate or the shoreline. Return to F2.
+          Use F4 for 10-15 seconds per view on Chateau plants and glass, Factory smoke and flames, Dig grate, Forest leaves and water. Return to F2.
           Keep F2 for about 30 seconds on Factory with smoke and flames. Check glass on Chateau, water and foliage on Forest. F4 measures diagnostic batches only.
           F6 Chateau, F7 Escape1, F8 Factory, F9 Dig, F10 Forest, F12 screenshot. Exit normally and send the ZIP from p04-results.
           '@
-          Set-Content -LiteralPath (Join-Path $dist 'README-P04F.txt') -Value $readme -Encoding UTF8
+          Set-Content -LiteralPath (Join-Path $dist 'README-P04F1.txt') -Value $readme -Encoding UTF8
           $manifestPath = Join-Path $dist 'BUILD-MANIFEST.json'
           $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
           $manifest['base'] = 'e5153ec8c97052bdd853b3a3167baad85383b56e'
-          $manifest['candidateSourceRun'] = '50632379511'
-          $manifest['candidateSourceCommit'] = '0f5615fcaa81153312eafe6be1e7909dda6ae2af'
-          $manifest['stage'] = 'P04F'
-          $manifest['profile'] = 'P04F linear base, separate baked response, stage routes, F4 hit channels, timed visibility, specular and water material probes, P04A.1 optical response'
+          $manifest['candidateSourceRun'] = '50726189557'
+          $manifest['candidateSourceCommit'] = '18396e37f2c227e4ffa8a9ee102005a0e2f1592f'
+          $manifest['stage'] = 'P04F.1'
+          $manifest['profile'] = 'P04F.1 native passes, pre-fog provenance and primary coverage, linear base, separate baked response, stage routes, F4 hit channels, timed visibility, specular and water material probes, P04A.1 optical response'
           $manifest['intermediateSourceRun'] = '49543693886'
           $manifest['intermediateSourceCommit'] = 'bbc6f2612ded2a0b64273b8407362e9b06159561'
           $manifest['acceptance'] = 'pending-owner-test'
@@ -574,16 +578,16 @@ jobs:
           Copy-Item scripts/RUN_P04B.bat -Destination $dist
           Copy-Item test-cfgs/p04b.cfg -Destination (Join-Path $dist 'main')
           Copy-Item scripts/run-p04b-windows.ps1 -Destination $dist
-          $expected = @('RUN_P04B.bat','main/p04b.cfg','run-p04b-windows.ps1','collect-test-windows.ps1','main/p01-common.cfg','main/dxr_lab_common.cfg','WolfSP.exe','main/cgamex64.dll','main/qagamex64.dll','main/uix64.dll','OpenAL32.dll','dxcompiler.dll','dxil.dll','sl.common.dll','sl.interposer.dll','licenses/streamline/3rd-party-licenses.md','licenses/streamline/license.txt','BUILD-MANIFEST.json','SHA256SUMS.txt','README-P04F.txt')
+          $expected = @('RUN_P04B.bat','main/p04b.cfg','run-p04b-windows.ps1','collect-test-windows.ps1','main/p01-common.cfg','main/dxr_lab_common.cfg','WolfSP.exe','main/cgamex64.dll','main/qagamex64.dll','main/uix64.dll','OpenAL32.dll','dxcompiler.dll','dxil.dll','sl.common.dll','sl.interposer.dll','licenses/streamline/3rd-party-licenses.md','licenses/streamline/license.txt','BUILD-MANIFEST.json','SHA256SUMS.txt','README-P04F1.txt')
           $actual = @(Get-ChildItem -LiteralPath $dist -File -Force -Recurse | ForEach-Object { $_.FullName.Substring($dist.Length+1).Replace('\','/') })
           if (@(Compare-Object ($expected | Sort-Object) ($actual | Sort-Object)).Count -ne 0) { throw 'Unexpected native production package files' }
           Get-ChildItem -LiteralPath $dist -File -Recurse |
             Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object FullName | ForEach-Object {
               '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant(), $_.FullName.Substring($dist.Length+1).Replace('\','/')
             } | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ASCII
-      - name: Upload P04F audit package
+      - name: Upload P04F.1 audit package
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P04F-Channels-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P04F1-Coverage-Windows-x64-${{ matrix.configuration }}
           path: dist/**
           if-no-files-found: error

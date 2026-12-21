@@ -742,6 +742,8 @@ struct BatchKey
 
 	DW_Fog::State fogState{};
 	float geometryFlag = 0.0f;
+    unsigned auditWord=0; // capture resolved shader before deferred native submission
+    bool rayAudit=false;
 	float roughness = 0.5f;
 	float materialType = 0.0f;
 	GLuint motionObjectId = 0;
@@ -832,7 +834,7 @@ static bool BatchKeyEquals(const BatchKey& a, const BatchKey& b)
 		DW_Fog::equal(a.fogState,b.fogState) &&
 		a.depthBias == b.depthBias &&
 		a.slopeScaledDepthBias == b.slopeScaledDepthBias &&
-		a.geometryFlag == b.geometryFlag &&
+		a.geometryFlag == b.geometryFlag && a.auditWord==b.auditWord && a.rayAudit==b.rayAudit &&
 		a.roughness == b.roughness &&
 		a.materialType == b.materialType &&
 		a.motionObjectId == b.motionObjectId &&
@@ -1958,10 +1960,13 @@ float4 BuildTexturedColor(VSOut i, out float4 sourceColor, out float4 bakedRadia
             // the original product in code units, then linearize the whole
             // response once in DXR. The material still comes from the
             // independent, linearly filtered companion, not sceneColor.
-            if(sourceColor.a==1.0 && gTexEnvMode0<1.5 && (gFogEnabled>1.5 || ComputeFogFactor(i.fogCoord)>=0.999)){
+            bool ready=gFogEnabled>1.5 || ComputeFogFactor(i.fogCoord)>=0.999;
+            if(sourceColor.a==1.0 && gTexEnvMode0<1.5 && (ready || gFogReservedARB[0].x>0.5)){
                 float3 code=P02BakeEncodeRGB(sourceColor.rgb);
                 if(gTexEnvMode0<0.5)code*=primary.rgb;
-                bakedRadiance=float4(code,gMotionPad.w>=7.5?2.0:1.0);
+                bakedRadiance=float4(code,(ready?1.0:-1.0)*(gMotionPad.w>=7.5?2.0:1.0));
+            }else if(gFogReservedARB[0].x>0.5 && sourceColor.a==1.0){
+                bakedRadiance.a=-4.0;
             }
         }
 )HLSL",
@@ -1974,14 +1979,21 @@ R"HLSL(        outColor = ApplyTexCombine(outColor, tex0, primary, gTexEnvMode0,
         float4 tex1 = gMotionPad.y >= 0.5
             ? gTex1.SampleGrad(gSamp1, uv1, ddx(i.uv1), ddy(i.uv1))
             : gTex1.Sample(gSamp1, uv1);
-        if(bakedRadiance.a==1.0){
+        if(abs(bakedRadiance.a)==1.0){
             if(gTexEnvMode1<0.5)bakedRadiance.rgb*=tex1.rgb;
-            else bakedRadiance=0.0;
+            else bakedRadiance=float4(0,0,0,gFogReservedARB[0].x>0.5?-5.0:0.0);
         }
         outColor = ApplyTexCombine(outColor, tex1, primary, gTexEnvMode1,
                                    gTexComb1RGB, gTexComb1Alpha, gTexComb1Operand, gTexEnvColor1);
     }
 
+    // Negative diagnostic tags cannot enter the production (1 or 2) HDR path.
+    // A separate terrain blend retains the destination alpha. Do not pass
+    // negative tags to SRC_ALPHA. Record uncertainty on the initial layer.
+    if(gFogReservedARB[0].x>0.5){
+        if(abs(gMotionPad.w-12.0)<0.1)bakedRadiance.a=-3.0;
+        if(abs(gMotionPad.w-4.0)<0.1 && bakedRadiance.a<0)bakedRadiance.a=-6.0;
+    }
     // Auxiliary RGB is scene-linear under the source sRGB assumption; preserve legacy alpha weight.
     if(gMotionPad.w > 2.5 && gMotionPad.w < 3.5){
         sourceColor.a=outColor.a;
@@ -2083,7 +2095,8 @@ PSOut PSMainAlphaTest(VSOut i)
     o.color = BuildTexturedColor(i,o.sourceColor,o.bakedRadiance);
     o.atmosphere=P02AtmosOutput(o.color,i.fogCoord);
     QD3D12_AlphaTest(o.color.a);
-    o.normal = float4(i.normal, i.attr.y);
+    // F4 only. Store post-modulation coverage in the auxiliary half, leaving XYZ untouched.
+    o.normal = float4(i.normal, gFogReservedARB[0].x>1.5 ? -1.0-saturate(o.color.a) : i.attr.y);
     o.position = float4(i.worldPos, P02FogGeometry(i));
     o.velocity = BuildVelocity(i);
     return o;
@@ -2791,6 +2804,14 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
         QD3D12_GetPreviousMVPForObject(key.motionObjectId, key.mvp);
 	key.modelMatrix = CurrentModelMatrix();
 	key.geometryFlag = g_gl.currentGeometryFlag;
+    if(g_currentWindow && g_currentWindow->audit.view && key.geometryFlag>=128 && key.geometryFlag<4194304){
+        const auto& audit=g_currentWindow->audit;
+        const unsigned tag=unsigned(key.geometryFlag),word=audit.channels[tag>>11];
+        if(DW_P04F::valid(word) && (word&15)==((tag>>7)&15)){
+            key.auditWord=word;
+            key.rayAudit=audit.rayAudit;
+        }
+    }
 	key.roughness = g_gl.currentSurfaceRoughness;
 	key.materialType = g_gl.currentMaterialType;
 	const UINT semantic=g_gl.p02BaseSemantic;
@@ -5468,7 +5489,7 @@ void QD3D12_BeginFrame()
 	g_gl.cmdList->ClearRenderTargetView(CurrentP02BaseRTV(),baseClear,0,nullptr);
 	g_gl.cmdList->ClearRenderTargetView(CurrentP02BakedRTV(),baseClear,0,nullptr);
 	const float atmosClear[4]={0,0,0,1};g_gl.cmdList->ClearRenderTargetView(CurrentP02AtmosRTV(),atmosClear,0,nullptr);
-	w.audit.afterDXR=w.audit.track=false;
+	w.audit.afterDXR=false;
     for(auto& stage:w.audit.stages)stage={};
     g_gl.p02BaseDraws=g_gl.p02UnknownDraws=g_gl.p02ARBDraws=0;
 	g_gl.p02TerrainBaseDraws=g_gl.p02TerrainOverlayDraws=g_gl.p02TerrainRejected=0;
@@ -5703,7 +5724,8 @@ void QD3D12_Present()
                     };
                     sampleStage("pre",d.pre);sampleStage("post",d.post);sampleStage("depth",d.depth);
                     sampleStage("alpha",d.alpha);sampleStage("plus",d.plus);sampleStage("other",d.other);
-                    sampleStage("invalidated",d.rejected);
+                    sampleStage("invalidated",d.rejected);sampleStage("native",d.native);
+                    sampleStage("test",d.depthTest);sampleStage("dstPlus",d.multiply);
                 }
             }
             QD3D12_P01Sample("p04e1_foreground",GetForegroundWindow()==w.hwnd?1.0:0.0);
@@ -7364,6 +7386,9 @@ static void QD3D12_FlushQueuedBatches()
 		dc->prevMvp = batch.key.prevMvp;
 		dc->geometryFlag = batch.key.geometryFlag;
 		dc->roughness = batch.key.roughness;
+        // Fixed function only. ARB draws own this storage and never read the tags.
+        if(!batch.key.useARBPrograms && !nativeColorOnly && batch.key.auditWord)
+            dc->arbEnv[0][0]=batch.key.rayAudit?2.f:1.f;
 		dc->materialType = batch.key.materialType;
 		dc->alphaFunc = batch.key.alphaFunc;
 		dc->modelMatrix = batch.key.modelMatrix;
@@ -7499,17 +7524,15 @@ static void QD3D12_FlushQueuedBatches()
 
 		g_gl.cmdList->IASetVertexBuffers(0, 1, &vbv);
 		g_gl.cmdList->DrawInstanced((UINT)count, 1, 0, 0);
-        if(!nativeColorOnly && g_currentWindow->audit.track && batch.key.geometryFlag>=128 && batch.key.geometryFlag<4194304){
+        if(batch.key.auditWord){
             auto& a=g_currentWindow->audit;
-            unsigned tag=unsigned(batch.key.geometryFlag),word=a.channels[tag>>11];
-            if(DW_P04F::valid(word) && (word&15)==((tag>>7)&15)){
-                auto& d=a.stages[DW_P04F::route(word)];
-                if(a.afterDXR)++d.post;else ++d.pre;
-                d.depth+=batch.key.depthWrite;
-                d.rejected+=batch.key.p02BaseSemantic==12;
+            {
+                auto& d=a.stages[DW_P04F::route(batch.key.auditWord)];
+                d.record(a.afterDXR,nativeColorOnly,batch.key.depthTest,batch.key.depthWrite,batch.key.p02BaseSemantic);
                 if(batch.key.pipeline==PIPE_BLEND_TEX || batch.key.pipeline==PIPE_BLEND_UNTEX){
                     if(batch.key.blendSrc==GL_SRC_ALPHA && batch.key.blendDst==GL_ONE_MINUS_SRC_ALPHA)++d.alpha;
                     else if(batch.key.blendDst==GL_ONE && (batch.key.blendSrc==GL_ONE || batch.key.blendSrc==GL_SRC_ALPHA))++d.plus;
+                    else if(batch.key.blendSrc==GL_DST_COLOR && batch.key.blendDst==GL_ONE)++d.multiply;
                     else ++d.other;
                 }
             }

@@ -2206,7 +2206,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
         Mat4 rasterView;
         memcpy(rasterView.m,backEnd.viewParms.world.modelMatrix,sizeof(rasterView.m));
         const Mat4 rasterVP=Mat4::Multiply(proj,rasterView);
-        QD3D12_P04View(rasterVP.m,audit);
+        QD3D12_P04View(rasterVP.m,audit,r_dxrDebugMode && r_dxrDebugMode->integer==6);
         if(audit && r_dxrDebugMode && r_dxrDebugMode->integer==6){
             const auto& vp=backEnd.viewParms;
             glRaytracingP04ViewData(RB_P04Image,originalTime,&backEnd.refdef.viewaxis[0][0],
