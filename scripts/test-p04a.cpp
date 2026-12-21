@@ -21,7 +21,30 @@
 namespace PolicyTest {
 using uint=unsigned;
 #include "p04e_policy.inc"
+// CPU replay of the IgnoreHit decision, with a second opaque blocker
+// behind a moving mask. This exercises policy, not traversal or shading.
+static void checkVisibility(){
+    auto passes=[](uint flags,float a,bool known){
+        return (P04Policy(flags,a,known)&0x70000u)!=0u;
+    };
+    for(unsigned i=0;i<256;++i){
+        const float a=float(i)/255.f;
+        for(bool doorClosed:{false,true}){
+            bool visible=passes(0x40010u,a,true) && (!doorClosed || passes(0,1,false));
+            assert(visible==(!doorClosed && i<128));
+        }
+        assert(!passes(0x40010u,a,false));
+        assert(!passes(0x840010u,a,true));
+    }
+    assert(passes(0x40000000u,1,false));
+    assert(!P04ThroughWater(false,true,32,32));
+    assert(P04ThroughWater(true,true,32,32));
+    assert(P04ThroughWater(false,true,16,32));
+    assert(passes(32u,1,false) && !passes(0x80020u,1,false));
+    puts("P04G T03/T06 policy replay PASS");
+}
 static void check(){
+    checkVisibility();
     for(float a:{.498054f,.498634f,.499794f}){
         assert(P04PrimaryBoundary(0x100cc410,a,.5f,-.0004f,true,false));
         assert(!P04PrimaryBoundary(0x100cc410,a,.5f,-.0004f,true,true));
