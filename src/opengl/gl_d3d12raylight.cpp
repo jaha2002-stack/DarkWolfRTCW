@@ -2513,7 +2513,7 @@ static void P04Collect(){
     unsigned vertex=0,vertexMissing=0,vertexReject=0,trees=0,treeRead=0,treeLost=0,treeGained=0,unsupportedNotes=0;
     unsigned tested=0,opened=0,unexpected=0,shadowUnknown=0,shadowInvalid=0;
     unsigned lit[3]{},openedByGroup[3]{},comparable[3]{},rawFlip[3]{},filteredFlip[3]{},lightChanged[3]{};
-    unsigned records=0,transferBad=0,classBad=0,paired=0,maskRead=0,alphaEdge=0,maskMissing=0,waterRouteBad=0;
+    unsigned records=0,transferBad=0,classBad=0,channelPairs=0,maskRead=0,alphaEdge=0,maskMissing=0,waterRouteBad=0;
     unsigned cold=0,placeholder=0,actorCold=0,actorUnsupported=0;
     unsigned stable[3]{},rawSwitch[3]{},baseSwitch[3]{},seen[3]{},notes=0;
     const bool fixedView=DW_P04E2::sameFramePair(a.epoch,a.lastEpoch,a.serial,a.lastSerial,a.stamp.frame,a.lastFrame)
@@ -2620,7 +2620,7 @@ static void P04Collect(){
             ++records;
             if(!DW_P04F::valid(seg.reserved) || seg.reserved!=row.channels)++transferBad;
             else{
-                if(nearSurface && s.raster==id){++paired;classBad+=(seg.reserved&15)!=rasterClass;}
+                if(nearSurface && s.raster==id){++channelPairs;classBad+=(seg.reserved&15)!=rasterClass;}
                 if(s.flags&0x40000000u)waterRouteBad+=DW_P04F::route(seg.reserved)!=DW_P04F::Water;
                 if(DW_P04F::route(seg.reserved)==DW_P04F::Mask){
                     const float none[4]{};
@@ -2731,7 +2731,7 @@ static void P04Collect(){
     memcpy(a.lastCamera,a.camera,sizeof(a.camera));a.lastEpoch=a.epoch;a.lastSerial=a.serial;
     log("p04f_rt_records",records);
     log("p04f_rt_transferBad",transferBad);
-    log("p04f_rt_paired",paired);
+    log("p04f_rt_paired",channelPairs);
     log("p04f_rt_classBad",classBad);
     log("p04f_rt_maskRead",maskRead);
     log("p04f_rt_maskMissing",maskMissing);
