@@ -1,12 +1,16 @@
 // Included once by cl_cgame.cpp. The VFS and registry live on the client thread.
 namespace DW_ALDR {
 static World active;
+static DW_Events::Registry dynamicRegistry;
+static DW_Events::Batch pending;
+static bool observing=false;
 static bool campaignDone=false;
 static U previousEpoch=0,previousSet=0;
 static int matched=0,ambiguous=0,nextID=0;
 static int linkHint[MAX_GENTITIES]{};
 static U generations[MAX_GENTITIES]{};
 static void clearWorld(){
+    dynamicRegistry.reset();pending.clear();observing=false;
     active=World{};previousEpoch=previousSet=0;matched=ambiguous=0;
 }
 static Text readActive(const Text& path,int limit){
@@ -117,6 +121,29 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
         Com_Printf("ULA02_ID %llu:%d:%llu profile=stationary@1 bspHint=%d xyz=%.3f,%.3f,%.3f r=%.3f rgb=%.4f,%.4f,%.4f\n",
             static_cast<unsigned long long>(l.id.epoch),l.id.owner,static_cast<unsigned long long>(l.id.generation),linkHint[l.id.owner],s.origin[0],s.origin[1],s.origin[2],s.radius,s.color[0],s.color[1],s.color[2]);
     }
+    QD3D12_P01Sample("ula02_matched",matched);
+    QD3D12_P01Sample("ula02_ambiguous",ambiguous);
+    const auto& live=dynamicRegistry.publish(snapshot.epoch,snapshot.time,pending);
+    int counts[DW_Events::Kinds]{};
+    for(int i=0;i<live.count;++i)++counts[live.entries[i].value.kind];
+    QD3D12_P01Sample("ula02b_mobile",counts[DW_Events::Mobile]);
+    QD3D12_P01Sample("ula02b_constant",counts[DW_Events::Constant]);
+    QD3D12_P01Sample("ula02b_rocket",counts[DW_Events::Projectile]);
+    QD3D12_P01Sample("ula02b_flash",counts[DW_Events::Muzzle]);
+    QD3D12_P01Sample("ula02b_explosion",counts[DW_Events::Blast]+counts[DW_Events::Sprite]);
+    QD3D12_P01Sample("ula02b_birth",live.born);
+    QD3D12_P01Sample("ula02b_end",live.expired);
+    QD3D12_P01Sample("ula02b_motion",live.moved);
+    QD3D12_P01Sample("ula02b_change",live.changed);
+    QD3D12_P01Sample("ula02b_duplicate",live.repeated);
+    QD3D12_P01Sample("ula02b_held",live.held);
+    QD3D12_P01Sample("ula02b_overflow",live.overflow);
+    QD3D12_P01Sample("ula02b_invalid",live.invalid);
+    if(live.born || live.expired || snapshot.serial%150==0){
+        Com_Printf("ULA02B_LIFE epoch=%llu time=%d active=%d born=%d end=%d motion=%d change=%d held=%d overflow=%d parentOnly=%d\n",
+            static_cast<unsigned long long>(snapshot.epoch),live.time,live.count,live.born,live.expired,live.moved,
+            live.changed,live.held,live.overflow,counts[DW_Events::Constant]);
+    }
     previousSet=signature;previousEpoch=snapshot.epoch;
     if(reset || snapshot.serial%150==0){
         Com_Printf("ULA02_VIEW epoch=%llu ids=%llu time=%d eye=%.1f,%.1f,%.1f forward=%.3f,%.3f,%.3f\n",
@@ -144,6 +171,10 @@ static void overlay(const DW_ULA::Frame& snap,const refdef_t* fd){
     for(int i=0;i<snap.count;++i)draw(snap.lights[i].state.origin,5,false);
     re.SetColor(amber);
     for(const auto& g:active.groups)if(!g.owner && (g.family==Cage || g.family==Fire))draw(g.anchor.data(),7,false);
+    const float pink[4]={1,.1f,.75f,1};
+    re.SetColor(pink);
+    const auto& live=dynamicRegistry.view();
+    for(int i=0;i<live.count;++i)draw(live.entries[i].value.pos,8,false);
     re.SetColor(blue);
     for(const auto& g:active.groups)if(g.verified && g.family==Sun)draw(g.direction.data(),10,true);
     re.SetColor(nullptr);

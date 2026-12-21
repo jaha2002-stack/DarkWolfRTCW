@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include <chrono>
 #include "dw_ula02.h"
+#include "../game/dw_ula02b.h"
 #include "client.h"
 #include "../game/botlib.h"
 #include "../game/dw_p02_static_light.h"
@@ -47,7 +48,7 @@ extern qboolean getCameraInfo(int camNum, int time, float* origin, float* angles
 // RF, this is only used when running a local server
 extern void SV_SendMoveSpeedsToGame( int entnum, char *text );
 extern qboolean SV_GetModelInfo( int clientNum, char *modelName, animModelInfo_t **modelInfo );
-extern int SV_DWCollectStationaryLights(DW_StaticLight::Record* out,int capacity,int clientNum);
+extern int SV_DWCollectStationaryLights(DW_StaticLight::Record* out,int capacity,int clientNum,DW_Events::Batch* events);
 extern void SV_DWCollectOffscreenBrushes(DW_P03D::Batch* out,const bool* present,int clientNum,const float* eye);
 extern void R_P03DStageBrushes(const DW_P03D::Batch& batch);
 extern int SV_P03D21Hidden(int,int,int,int);
@@ -159,7 +160,9 @@ const DW_ULA::Frame* ULAScene(const refdef_t* fd){
         Com_Printf("ULA01_ROUTE map=%s count=%d epoch=%llu owner=%d gen=%llu xyz=%.2f,%.2f,%.2f radius=%.2f physical=%llu transform=%llu parity=1\n",
             cl.mapname,snap.count,snap.epoch,s.entity,l.id.generation,s.origin[0],s.origin[1],s.origin[2],s.radius,l.physical,l.transform);
     }
+    auto importStart=UClock::now();
     DW_ALDR::consume(snap,fd);
+    QD3D12_P01Sample("ula02b_discovery_ms",std::chrono::duration<double,std::milli>(UClock::now()-importStart).count());
     return &snap;
 }
 }
@@ -175,7 +178,10 @@ static void CL_DWBeginLightProbe()
         return;
     dwLightProbeMode=Cvar_VariableIntegerValue("dw_p02LightSource");
     if(dwLightProbeMode!=1)return;
-    dwStaticLightCount=SV_DWCollectStationaryLights(dwStaticLights,DW_StaticLight::Capacity,cl.snap.ps.clientNum);
+    DW_ALDR::observing=!DW_ALDR::active.name.empty() && Cvar_VariableIntegerValue("dw_ula")==2;
+    DW_ALDR::pending.clear();
+    dwStaticLightCount=SV_DWCollectStationaryLights(dwStaticLights,DW_StaticLight::Capacity,cl.snap.ps.clientNum,
+        DW_ALDR::observing?&DW_ALDR::pending:nullptr);
     ulaCollected=true;
     dwLightProbeReady=DW_StaticLight::canUse(dwStaticLightCount);
 }
@@ -992,6 +998,10 @@ public:
     bool P03D2Submit(const refEntity_t* part) override {return R_P03D2Submit(part);}
     void P03D2Stats(const DW_P03D2::Stats& stats) override {R_P03D2Stats(stats);}
 
+    void ULA02Emission(DW_Events::Kind kind,int owner,int birth,int until,const float* origin,float radius,const float* rgb) override {
+        if(ulaCollected && DW_ALDR::observing)
+            DW_ALDR::pending.add(kind,owner,birth,until,origin,radius,rgb);
+    }
     virtual void R_RenderScene(const refdef_t* fd) override
 	{
 		const auto* ula=ULAScene(fd);

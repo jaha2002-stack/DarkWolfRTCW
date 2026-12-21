@@ -1616,7 +1616,8 @@ static void CG_AddExplosion( localEntity_t *ex ) {
 			light = 1.0 - ( light - 0.5 ) * 2;
 		}
 		light = ex->light * light;
-		sys->R_AddLightToScene( ent->origin, light, ex->lightColor[0], ex->lightColor[1], ex->lightColor[2], 0 );
+		sys->ULA02Emission(DW_Events::Blast,int(ex-cg_localEntities),ex->startTime,ex->endTime,ent->origin,light,ex->lightColor);
+        sys->R_AddLightToScene( ent->origin, light, ex->lightColor[0], ex->lightColor[1], ex->lightColor[2], 0 );
 	}
 }
 
@@ -1674,7 +1675,9 @@ static void CG_AddSpriteExplosion( localEntity_t *le ) {
 		} else {
 			light = 1.0 - ( light - 0.5 ) * 2;
 		}
-		sys->R_AddLightToScene( re.origin, le->light, light * le->lightColor[0], light * le->lightColor[1], light * le->lightColor[2], 0 );
+		const float faded[3]={light*le->lightColor[0],light*le->lightColor[1],light*le->lightColor[2]};
+        sys->ULA02Emission(DW_Events::Sprite,int(le-cg_localEntities),le->startTime,le->endTime,re.origin,le->light,faded);
+        sys->R_AddLightToScene( re.origin, le->light, light * le->lightColor[0], light * le->lightColor[1], light * le->lightColor[2], 0 );
 		// done.
 	}
 }
