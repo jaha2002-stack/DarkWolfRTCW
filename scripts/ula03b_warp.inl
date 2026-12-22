@@ -48,9 +48,15 @@ void ULA03Mask(uint row,out uint4 lo,out uint4 hi){
     if(page==1u && row>=96u+96u+64u)lo=0;
 }
 float3 ApplyOutputPost(float3 x){return x;}
+// Analytic test wall at x=2. Only the ray intersection primitive is substituted.
+uint TraceShadowHit(float3 origin,float3 dir,float maxT,bool closest,uint mask){
+    if(dir.x<=0 || mask!=255u || closest)return 0u;
+    float t=(2.0-origin.x)/dir.x;
+    return t>.001 && t<maxT?1u:0u;
+}
 )";
-    shader+=slice(ray,"float3 ULA03DExchange(","\n)DXRHLSL");
-    shader+=slice(ray,"uint ULA03CNext(","uint4 ULA03ADense(");
+    shader+=slice(ray,"uint ULA03EVisibility(","\n)DXRHLSL");
+    shader+=slice(ray,"uint ULA03CNext(","\n)DXRHLSL");
     shader+=R"(
 bool checkGuard(float3 radiance,float3 reference){
 )";
@@ -72,6 +78,15 @@ RWStructuredBuffer<float4> values : register(u0);
 [numthreads(32,1,1)]
 void main(uint3 id:SV_DispatchThreadID){
     uint n=id.x;
+    float3 p=float3(0,0,0),normal=float3(1,0,0);
+    float3 lamp=float3((n&1u)?4.0:1.0,0,0);
+    uint state=ULA03EVisibility(p,normal,lamp,true,.02,16);
+    float factor=ULA03EFactor(state,.5,1,1);
+    if(state!=((n&1u)?2u:1u) || abs(factor-((n&1u)?.992:1.0))>.00001 ||
+       ULA03EVisibility(p,normal,lamp,false,.02,16)!=8u ||
+       ULA03EVisibility(p,normal,p,true,.02,16)!=7u ||
+       ULA03EVisibility(p,normal,float3(20,0,0),true,.02,16)!=6u ||
+       ULA03EFactor(8u,1.0,1.0,.5)!=1.0){values[n]=0;return;}
     float3 baseCode=float3(.2,.1,.15);
     if(!reconstruction(baseCode+.004,baseCode) || reconstruction(baseCode+.02,baseCode)){
         values[n]=0;return;
@@ -140,6 +155,7 @@ void main(uint3 id:SV_DispatchThreadID){
         if(n&1)assert(v[2]<=2.f/255 && v[3]>0 && v[3]<=1);
     }
     ctx->Unmap(read.Get(),0);
+    puts("ULA.03E WARP finite segment, wall, endpoint, bypass and visibility bounds PASS");
     puts("ULA.03D WARP peak limit, FP16 accepted and rejected exchange PASS");
     puts("ULA.03B WARP 16 original fog rejections and 16 recovered EXP/EXP2 cases PASS");
 }

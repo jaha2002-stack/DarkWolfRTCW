@@ -102,12 +102,25 @@ static void testPages(){
     Sphere at={{.25f,0,0},64};
     assert(!submitted(at,list,0) && !submitted(at,list,1) && submitted(at,list,2));
     at.xyz[0]=.2501f;assert(!submitted(at,list,2));
+    static Snapshot demand{};
+    demand.count=2;demand.lights[0]=list[0];demand.lights[1]=list[1];
+    assert(!needsVisibility(demand,list,2,256));
+    assert(needsVisibility(demand,list,1,256) && needsVisibility(demand,list,2,1));
+    demand.lights[1].xyz[1]=1;
+    assert(needsVisibility(demand,list,2,256) && !needsVisibility(demand,list,2,0));
+    demand.count=0;assert(!needsVisibility(demand,list,2,256));
     Summary w{};Pair r{};
     r.stamp=r.stampD=12;r.route=11;r.world.tag=r.reference.tag=r.fast.tag=r.full.tag=13;
-    r.routed=r.absent=3;r.visible=1;r.blocked=65537;r.selected=r.firstVisible=2048;
+    r.routed=r.absent=3;r.visible=1;r.blocked=65537;r.selected=2048;r.firstVisible=(2u<<16)|2048u;
     r.traceState=2;r.applied=1;r.world.rgb[2]=.002f;w.add(r,12);
     assert(!w.wrong && !w.pickErrors && w.zero==1 && w.partial==1 && w.blocked==1 &&
         w.adjusted==1 && w.applied==1 && w.routes[11]==1 && w.changed==0);
+    assert(w.spent==3 && !w.disagree && !w.guarded && w.blockedChanged==1);
+    Summary ev{};Pair qv=r;qv.traceState=1;ev.add(qv,12);assert(ev.disagree==1);
+    qv.traceState=8;qv.applied=0;qv.world.rgb[2]=0;ev.add(qv,12);
+    assert(ev.reasons[8]==1 && ev.bypass==1 && !ev.pickErrors);
+    qv.traceState=6;qv.applied=1;ev.add(qv,12);assert(ev.pickErrors==1);
+    puts("ULA.03E active geometry, transitions, raw reference mismatch and bypass reasons PASS");
     r.selected=3;w.add(r,12);r.selected=2048;r.stampD=10;w.add(r,12);
     assert(w.pickErrors==2);
     puts("ULA.03D matching boundary, raw occlusion, selection mismatch and stale audit PASS");

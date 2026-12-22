@@ -81,6 +81,13 @@ inline bool submitted(const Sphere& l,const Sphere* scene,unsigned count){
     }
     return false;
 }
+// Conservative before final scene selection. Oversubscription can remove a match.
+inline bool needsVisibility(const Snapshot& s,const Sphere* scene,unsigned count,unsigned limit){
+    if(!s.count || !limit)return false;
+    if(count>limit || s.count>count)return true;
+    for(unsigned i=0;i<s.count;++i)if(!submitted(s.lights[i],scene,count))return true;
+    return false;
+}
 struct Pages {
     Scene page[8];
     void build(const Snapshot& s,float scale){
@@ -109,6 +116,7 @@ struct Summary {
     unsigned compared=0,invalid=0,missing=0,mismatch=0,inside=0,tail=0,miss=0,absent=0;
     unsigned evaluated=0,stale=0,routed=0,visible=0,blocked=0,wrong=0,changed=0,controls=0,drift=0,major=0;
     unsigned pickErrors=0,traced=0,partial=0,bypass=0,applied=0,selected=0,zero=0,adjusted=0;
+    unsigned reasons[9]{},disagree=0,guarded=0,refSkipped=0,spent=0,clearChanged=0,blockedChanged=0;
     float displayShift=0;
     void compareWorld(const Pair& p,unsigned ticket){
         if(p.reference.tag!=p.world.tag || (p.world.tag!=ticket && p.world.tag!=(ticket|1u))){++stale;return;}
@@ -123,9 +131,19 @@ struct Summary {
         if(p.routed!=(p.absent&65535u)||p.visible+(p.blocked&65535u)+(p.blocked>>16)>p.routed)++wrong;
         routed+=p.routed;visible+=p.visible;
         blocked+=p.blocked&65535u;partial+=p.blocked>>16;
-        if(p.stampD!=ticket || p.selected!=p.firstVisible || p.traceState>3 || p.applied>1)++pickErrors;
+        if(p.stampD!=ticket || p.selected!=(p.firstVisible&65535u) || p.traceState>8 || p.applied>1)++pickErrors;
         selected+=p.selected!=0;traced+=p.traceState==1||p.traceState==2;
-        bypass+=p.traceState==3;zero+=p.traceState==2;applied+=p.applied;
+        if(p.traceState<=8)++reasons[p.traceState];
+        const bool hit=p.traceState==1 || p.traceState==2;
+        if(hit && (p.firstVisible>>16)!=p.traceState)++disagree;
+        if((p.applied && !hit) || (!p.selected && p.traceState) || (p.selected && !p.traceState))++pickErrors;
+        if(delta>.01f && !p.applied)++guarded;
+        if(delta>.01f && p.traceState==2)++blockedChanged;
+        if(delta>.01f && p.traceState==1)++clearChanged;
+        spent+=p.visible+(p.blocked&65535u)+(p.blocked>>16);
+        if(p.routed>=p.visible+(p.blocked&65535u)+(p.blocked>>16))
+            refSkipped+=p.routed-p.visible-(p.blocked&65535u)-(p.blocked>>16);
+        bypass+=p.traceState>=3;zero+=p.traceState==2;applied+=p.applied;
         adjusted+=delta>.01f;
         if(!p.routed){++controls;drift+=delta>.01f;}
         else {changed+=delta>1.5f;major+=delta>5.f;if(delta>displayShift)displayShift=delta;}
