@@ -1,4 +1,5 @@
 #include "opengl.h"
+#include "../game/dw_ula03.h"
 #include "../renderer/dw_p04f.h"
 
 #if defined(_MSC_VER)
@@ -2261,6 +2262,11 @@ struct P04Capture {
     QD3D12ProfileStamp stamp{};
     bool pending=false;
 };
+// Extra SRV rows are bit masks, never counted as emitters.
+static constexpr unsigned ULA03Rows=3*32;
+static constexpr unsigned ULA03Storage=GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY+ULA03Rows;
+static_assert(sizeof(glRaytracingLight_t)==96 && sizeof(DW_Spatial::Scene::Mask)==32,"ULA03 SRV layout");
+static unsigned ula03Rejected=0;
 struct glRaytracingLightingState_t
 {
     P04Capture audit;
@@ -2268,7 +2274,7 @@ struct glRaytracingLightingState_t
 	glRaytracingLight_t cameraFill{};
 	bool hasCameraFill = false;
 	bool localLightSelection = false;
-	glRaytracingLight_t selectedLights[GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY] = {};
+	glRaytracingLight_t selectedLights[ULA03Storage] = {};
 	uint32_t selectedSceneIndices[GL_RAYTRACING_MAX_LIGHTS] = {};
 	uint32_t selectedLightCount = 0;
 	uint32_t selectedSceneLightCount = 0;
@@ -3002,6 +3008,11 @@ cbuffer LightingCB : register(b0)
 };
 
 StructuredBuffer<Light> gLights : register(t0);
+void ULA03Mask(uint row,out uint4 lo,out uint4 hi){
+    Light m=gLights[257u+row];
+    lo=asuint(float4(m.position,m.radius));
+    hi=asuint(float4(m.color,m.intensity));
+}
 Texture2D<float4>       gAlbedoTex       : register(t1);
 Texture2D<float>        gDepthTex        : register(t2);
 Texture2D<float4>       gNormalTex       : register(t3);
@@ -4161,10 +4172,51 @@ R"DXRHLSL(    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
     if (gDynamicLightsEnabled != 0)
     {
         uint lightLimit = min(gLightCount, min(gMaxLights, 257u));
+        // ULA03_BEGIN
+        uint4 lowMask=0xffffffffu,highMask=0xffffffffu;
+        uint clusterMode=gIndependentAlbedoPad.x;
+        if(clusterMode!=0 && all(isfinite(worldPos)) && all(isfinite(gCameraPos.xyz))){
+            uint3 cell=(uint3)clamp(floor((worldPos-gCameraPos.xyz)/128.0)+16.0,0.0,31.0);
+            uint4 yl,yh,zl,zh;
+            ULA03Mask(cell.x,lowMask,highMask);
+            ULA03Mask(32u+cell.y,yl,yh);
+            ULA03Mask(64u+cell.z,zl,zh);
+            lowMask &= yl & zl;
+            highMask &= yh & zh;
+        }
+        uint remaining=0;
+        // ULA03_END
         [loop]
         for (uint i = 0; i < lightLimit; ++i)
         {
+            // ULA03_BEGIN
+            if(clusterMode==1 && i<256u){
+                [loop] while(i<256u && i<lightLimit){
+                    uint wordIndex=i>>5;
+                    if((i&31u)==0u)remaining=wordIndex<4u?lowMask[wordIndex&3u]:highMask[wordIndex&3u];
+                    if(remaining!=0u){
+                        i=(i&~31u)+(uint)firstbitlow(remaining);
+                        remaining &= remaining-1u;
+                        break;
+                    }
+                    i=(i&~31u)+32u;
+                }
+                if(i>=lightLimit)break;
+            }
+            // ULA03_END
             Light light = gLights[i];
+            // ULA03_BEGIN
+            if(clusterMode==2u && i<256u){
+                uint k=(i>>5)&3u;
+                uint maskWord=i<128u?lowMask[k]:highMask[k];
+                float3 delta=worldPos-light.position;
+                float support=max(light.radius*max(gDynamicLightRadiusScale,0.01),0.01);
+                if((maskWord&(1u<<(i&31u)))==0u && (i==gCameraFillIndex ||
+                   light.type==GL_RAYTRACING_LIGHT_TYPE_AMBIENT_FILL || dot(delta,delta)<support*support)){
+                    gOutputTex[pixel]=float4(1,0,1,1);return;
+                }
+            }
+            // ULA03_END
             float intensity = light.intensity * max(gDynamicLightIntensityScale, 0.0);
             if (light.type == GL_RAYTRACING_LIGHT_TYPE_AMBIENT_FILL)
             {
@@ -4667,7 +4719,7 @@ static int glRaytracingLightingCreateBuffers(void)
 
 	g_glRaytracingLighting.lightBuffer = glRaytracingCreateBuffer(
 		g_glRaytracingCmd.device.Get(),
-		sizeof(glRaytracingLight_t) * GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY,
+		sizeof(glRaytracingLight_t) * ULA03Storage,
 		D3D12_HEAP_TYPE_UPLOAD,
 		D3D12_RESOURCE_STATE_GENERIC_READ,
 		D3D12_RESOURCE_FLAG_NONE);
@@ -4756,6 +4808,7 @@ static void glRaytracingLightingUploadLights(void)
 {
 	auto& lighting = g_glRaytracingLighting;
 	const auto& effects = lighting.constants.effects;
+	lighting.constants.independentAlbedoPad[0]=0;
 	lighting.selectedSceneLightCount = 0;
 	lighting.selectedLightCount = 0;
 	if (!effects.dynamicLightsEnabled || !effects.maxLights)
@@ -4770,9 +4823,33 @@ static void glRaytracingLightingUploadLights(void)
 	if (lighting.hasCameraFill)
 		lighting.selectedLights[lighting.selectedLightCount++] = lighting.cameraFill;
 
-	if (lighting.selectedLightCount)
-		glRaytracingMapCopy(lighting.lightBuffer.resource.Get(), lighting.selectedLights,
-			lighting.selectedLightCount * sizeof(glRaytracingLight_t));
+    const int spatial=DW_Spatial::mode();
+    const bool cluster=(spatial==1 || spatial==2) && lighting.selectedSceneLightCount>=16;
+    if(cluster){
+        static DW_Spatial::Scene grid;
+        grid.dirty=0;
+        const auto& eye=lighting.constants.cameraPos;
+        const float scale=(std::max)(effects.dynamicLightRadiusScale,.01f);
+        for(unsigned i=0;i<lighting.selectedLightCount && i<256;++i){
+            const auto& l=lighting.selectedLights[i];
+            const float pos[]={l.position.x-eye[0],l.position.y-eye[1],l.position.z-eye[2]};
+            grid.set(i,pos,(std::max)(l.radius*scale,.01f),
+                i>=lighting.selectedSceneLightCount || l.type==GL_RAYTRACING_LIGHT_TYPE_AMBIENT_FILL);
+        }
+        grid.finish(int((std::min)(lighting.selectedLightCount,256u)));
+        for(int a=0;a<3;++a)for(int j=0;j<32;++j)
+            std::memcpy(&lighting.selectedLights[257+a*32+j],grid.axis[a][j].bits,32);
+        lighting.constants.independentAlbedoPad[0]=unsigned(spatial);
+        QD3D12_P01Sample("ula03_gpu_dirty",grid.dirty);
+    }
+    if(QD3D12_P01Enabled()){
+        QD3D12_P01Sample("ula03_gpu_mode",lighting.constants.independentAlbedoPad[0]);
+        QD3D12_P01Sample("ula03_precluster_rejected",ula03Rejected);
+        QD3D12_P01Sample("ula03_precluster_budget",double(lighting.cpuLights.size()-lighting.selectedSceneLightCount));
+    }
+    if(lighting.selectedLightCount)
+        glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),lighting.selectedLights,
+            (cluster?ULA03Storage:lighting.selectedLightCount)*sizeof(glRaytracingLight_t));
 }
 
 static void glRaytracingLightingCreatePersistentLightSRV(void)
@@ -4782,7 +4859,7 @@ static void glRaytracingLightingCreatePersistentLightSRV(void)
 	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 	srv.Format = DXGI_FORMAT_UNKNOWN;
 	srv.Buffer.FirstElement = 0;
-	srv.Buffer.NumElements = GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY;
+	srv.Buffer.NumElements = ULA03Storage;
 	srv.Buffer.StructureByteStride = sizeof(glRaytracingLight_t);
 	srv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_NONE;
 
@@ -5249,6 +5326,7 @@ bool glRaytracingLightingIsInitialized(void)
 // These setters stage CPU data. Only LightingExecute uploads it after the previous dispatch fence.
 void glRaytracingLightingClearLights(bool clearPersistant)
 {
+	ula03Rejected=0;
 	g_glRaytracingLighting.hasCameraFill = false;
 	if (clearPersistant)
 	{
@@ -5290,8 +5368,7 @@ bool glRaytracingLightingAddLight(const glRaytracingLight_t* light)
 	if (!g_glRaytracingLighting.initialized || !light)
 		return false;
 
-	if (g_glRaytracingLighting.cpuLights.size() >= GL_RAYTRACING_MAX_LIGHTS)
-		return false;
+	if (g_glRaytracingLighting.cpuLights.size() >= GL_RAYTRACING_MAX_LIGHTS){++ula03Rejected;return false;}
 
 	g_glRaytracingLighting.cpuLights.push_back(*light);
 

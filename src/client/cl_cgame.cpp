@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #include <chrono>
 #include "dw_ula02.h"
 #include "../game/dw_ula02d.h"
+#include "../game/dw_ula03.h"
 #include "client.h"
 #include "../game/botlib.h"
 #include "../game/dw_p02_static_light.h"
@@ -86,6 +87,7 @@ static bool dwLightProbeReady=false;
 extern bool QD3D12_P01Enabled();
 extern void QD3D12_P01Sample(const char*,double);
 #include "dw_ula02.inl"
+#include "dw_ula03.inl"
 namespace {
 using UClock=std::chrono::steady_clock;
 DW_ULA::Registry<MAX_GENTITIES> ulaRegistry;
@@ -103,6 +105,7 @@ void ULAStop(){
     }
 }
 void ULAReset(){
+    DW_Spatial::mode()=0;
     DW_ALDR::clearWorld();
     ULAStop();
     ulaRegistry.reset();
@@ -167,6 +170,7 @@ const DW_ULA::Frame* ULAScene(const refdef_t* fd){
     }
     auto importStart=UClock::now();
     DW_ALDR::consume(snap,fd);
+    DW_World::update(snap,DW_ALDR::dynamicRegistry.view(),fd);
     QD3D12_P01Sample("ula02b_discovery_ms",std::chrono::duration<double,std::milli>(UClock::now()-importStart).count());
     return &snap;
 }
@@ -1495,6 +1499,7 @@ void CL_CGameRendering( stereoFrame_t stereo ) {
     // Impact events can precede R_ClearScene. Count over the entire CGame call.
     DW_ALDR::watch=!DW_ALDR::active.name.empty() && Cvar_VariableIntegerValue("dw_ula")==2 && QD3D12_P01Enabled();
     DW_ALDR::impacts=DW_ALDR::panzerHits=DW_ALDR::noLocalLight=DW_ALDR::submitted=0;
+    DW_Spatial::mode()=DW_ALDR::watch?Cvar_VariableIntegerValue("dw_cluster"):0;
     DW_ALDR::presentation.begin();
     if(!DW_ALDR::watch)DW_ALDR::effects.reset();
     cgvm->DrawActiveFrame( cl.serverTime, stereo, clc.demoplaying );
