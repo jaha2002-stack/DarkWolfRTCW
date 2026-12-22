@@ -37,7 +37,9 @@ static void compare(Scene& scene,Ball* lights,int n,float* p){
     }
     assert(ref==fast);
 }
+static void testPages();
 int main(){
+    testPages();
     static World world; static Events events;static Scene grid;
     float behind[]={-64,0,0},wall[]={32,0,0};
     world.set(0,behind,100);world.finish(1);assert(world.point(wall).has(0));
@@ -67,4 +69,21 @@ int main(){
         }
     }
     std::printf("ULA.03 dense, edges, lifecycle, offscreen, order and reference PASS visits=%d positive=%d\n",visits,positive);
+}
+static void testPages(){
+    static Pages paged;
+    static Snapshot s{};
+    float origin[3]={};
+    for(unsigned n:{0u,1u,255u,256u,257u,571u,2048u,180u,0u}){
+        s.count=n;
+        for(unsigned i=0;i<n;++i)s.lights[i]={{-100,0,0},150};
+        paged.build(s,1);
+        for(unsigned i=0;i<2048;++i)assert(paged.page[i/256].point(origin).has(i%256)==(i<n));
+    }
+    Summary a{};Pair p{};
+    p.fast.tag=p.full.tag=3;p.tail=2;p.miss=1;p.absent=(2048u<<16)|3u;a.add(p,2);
+    p.fast.rgb[1]=1;a.add(p,2);p.full.tag=1;a.add(p,2);
+    p.full.tag=3;p.fast.rgb[2]=std::numeric_limits<float>::infinity();a.add(p,2);
+    assert(a.compared==2 && a.mismatch==1 && a.invalid==1 && a.missing==1 && a.absent==6 && a.tail==4 && a.miss==2);
+    puts("ULA.03A pages, shrink, injected errors, stale and nonfinite samples PASS");
 }

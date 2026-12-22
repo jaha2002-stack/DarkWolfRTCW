@@ -67,3 +67,45 @@ using World=Grid<2048,128,128>;
 using Events=Grid<4864,128,128>;
 using Scene=Grid<256,32,128>;
 }
+
+namespace DW_Spatial {
+struct Sphere {float xyz[3],radius;};
+struct Snapshot {Sphere lights[2048]; unsigned count;};
+inline Snapshot& snapshot(){static Snapshot s{};return s;}
+// Paginate only the diagnostic copy. Scene slots, fill and draw order stay intact.
+struct Pages {
+    Scene page[8];
+    void build(const Snapshot& s,float scale){
+        for(unsigned i=0;i<s.count;++i){
+            const auto& l=s.lights[i];
+            float r=l.radius*scale;
+            page[i/256].set(i%256,l.xyz,r>.01f?r:.01f);
+        }
+        for(unsigned j=0;j<8;++j){
+            unsigned n=s.count>j*256?s.count-j*256:0;
+            page[j].finish(n>256?256:n);
+        }
+    }
+};
+struct Result {float rgb[3];unsigned tag;};
+struct Pair {Result fast,full;unsigned inside,tail,miss,absent;};
+static_assert(sizeof(Pair)==48 && sizeof(Sphere)==16,"ULA03A readback layout");
+struct Summary {
+    unsigned compared=0,invalid=0,missing=0,mismatch=0,inside=0,tail=0,miss=0,absent=0;
+    float peak=0;
+    void add(const Pair& p,unsigned ticket){
+        if(p.fast.tag!=p.full.tag || (p.fast.tag!=ticket && p.fast.tag!=(ticket|1u))){++missing;return;}
+        if(p.fast.tag==ticket)return; // both paths skipped a non-HDR pixel
+        bool bad=false;
+        for(int j=0;j<3;++j){
+            float a=p.fast.rgb[j],b=p.full.rgb[j];
+            if(!std::isfinite(a)||!std::isfinite(b)){++invalid;return;}
+            float d=std::abs(a-b);
+            bad|=d>1e-5f+1e-5f*std::abs(b);
+            if(d>peak)peak=d;
+        }
+        ++compared;mismatch+=bad;
+        inside+=p.inside;tail+=p.tail;miss+=p.miss;absent+=(p.absent&65535u);
+    }
+};
+}
