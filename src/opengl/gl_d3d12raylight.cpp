@@ -1,5 +1,6 @@
 #include "opengl.h"
 #include "../game/dw_ula03.h"
+#include "../game/dw_ula04.h"
 #include "../renderer/dw_p04f.h"
 
 #if defined(_MSC_VER)
@@ -2279,6 +2280,8 @@ struct glRaytracingLightingState_t
 {
     P04Capture audit;
     bool worldReady=false;
+    unsigned residentRows=0;
+    DW_Temporal::Schedule probeSchedule{};
 	std::vector<glRaytracingLight_t> cpuLights;
 	glRaytracingLight_t cameraFill{};
 	bool hasCameraFill = false;
@@ -5160,6 +5163,8 @@ static int glRaytracingLightingCreateRootSignatures(void)
 
 static int glRaytracingLightingCreateBuffers(void)
 {
+    g_glRaytracingLighting.residentRows=0;
+    DW_Temporal::device().fetch_add(1,std::memory_order_relaxed);
 	const UINT64 constantsSize = glRaytracingAlignUp(sizeof(glRaytracingLightingConstants_t), 256);
 	g_glRaytracingLighting.constantBuffer = glRaytracingCreateBuffer(
 		g_glRaytracingCmd.device.Get(),
@@ -5312,7 +5317,9 @@ static void glRaytracingLightingUploadLights(void)
     const auto& worldSnapshot=DW_Spatial::snapshot();
     const bool due=spatial==1 &&
         QD3D12_P01Enabled() && worldSnapshot.count && !lighting.constants.debugMode &&
-        !effects.debugEffect && (++auditState.phase%45u)==1u;
+        !effects.debugEffect && lighting.probeSchedule.due(worldSnapshot.count?DW_Temporal::history().view.epoch:0,
+            DW_Temporal::history().budget.stride());
+    if(due)++auditState.phase;
     const bool integrate=DW_Spatial::recover() && worldSnapshot.count && !lighting.constants.debugMode && !effects.debugEffect;
     if(due || (integrate && lighting.worldReady)){
         const unsigned ticket=due?((auditState.phase&0x3fffffffu)+1u)*2u:0u;
@@ -5367,7 +5374,28 @@ static void glRaytracingLightingUploadLights(void)
             l.color.x=world.rgb[i][0];l.color.y=world.rgb[i][1];l.color.z=world.rgb[i][2];
         }
         pad[1]|=world.count | (lighting.worldReady?0x20000000u:0u) | ((eligible && integrate)?0x40000000u:0u);pad[2]=ticket;
-        glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),rows,(auditWorld+world.count)*sizeof(rows[0]));
+        // This path runs behind the existing lighting fence. Non-world writes
+        // stay below ULA03Storage, so only the suffix can survive across frames.
+        static glRaytracingLight_t prior[auditRows]{};
+        const unsigned total=auditWorld+world.count;
+        unsigned copied=DW_Temporal::prefix(rows,prior,total,lighting.residentRows,ULA03Storage);
+        const bool audit=QD3D12_P01Enabled();
+        bool mismatch=false;
+        if(audit && due && copied<total){
+            mismatch=std::memcmp(rows+copied,prior+copied,(total-copied)*sizeof(rows[0]))!=0;
+            if(mismatch)copied=total;
+        }
+        if(!glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),rows,copied*sizeof(rows[0]))){
+            lighting.residentRows=0;pad[1]=pad[2]=0;return;
+        }
+        if(copied>ULA03Storage)
+            std::memcpy(prior+ULA03Storage,rows+ULA03Storage,(copied-ULA03Storage)*sizeof(rows[0]));
+        lighting.residentRows=total;
+        if(audit){
+            QD3D12_P01Sample("ula04_upload_bytes",double(copied*sizeof(rows[0])));
+            QD3D12_P01Sample("ula04_reused_bytes",double((total-copied)*sizeof(rows[0])));
+            QD3D12_P01Sample("ula04_resource_mismatch",mismatch);
+        }
         return;
     }
     if(lighting.selectedLightCount)

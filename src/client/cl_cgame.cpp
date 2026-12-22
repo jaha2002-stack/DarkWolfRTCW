@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "dw_ula02.h"
 #include "../game/dw_ula02d.h"
 #include "../game/dw_ula03.h"
+#include "../game/dw_ula04.h"
 #include "client.h"
 #include "../game/botlib.h"
 #include "../game/dw_p02_static_light.h"
