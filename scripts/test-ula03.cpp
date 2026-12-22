@@ -54,11 +54,11 @@ int main(){
     auto mask=world.point(wall);for(int i=0;i<2048;++i)assert(mask.has(i));
     for(int i=0;i<4864;++i)events.set(i,behind,100);
     events.finish(4864);assert(events.point(wall).has(4863));events.finish(0);assert(!events.point(wall).has(4863));
-    float far[]={60000,0,0};world.set(0,far,3);world.finish(1);
-    assert(!world.point(wall).has(0) && !world.point(wall).has(1) && world.point(far).has(0));
-    world.dirty=0;world.set(0,far,3);assert(!world.dirty);
-    grid.set(0,far,1,true);grid.finish(1);assert(grid.point(wall).has(0));
-    grid.set(0,far,std::numeric_limits<float>::infinity());assert(grid.point(wall).has(0));
+    float remoteCenter[]={60000,0,0};world.set(0,remoteCenter,3);world.finish(1);
+    assert(!world.point(wall).has(0) && !world.point(wall).has(1) && world.point(remoteCenter).has(0));
+    world.dirty=0;world.set(0,remoteCenter,3);assert(!world.dirty);
+    grid.set(0,remoteCenter,1,true);grid.finish(1);assert(grid.point(wall).has(0));
+    grid.set(0,remoteCenter,std::numeric_limits<float>::infinity());assert(grid.point(wall).has(0));
     std::mt19937 rng(507971u);Ball lights[257]{};
     for(int round=0;round<516;++round){
         int n=round%258;
