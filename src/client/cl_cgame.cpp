@@ -105,7 +105,7 @@ void ULAStop(){
     }
 }
 void ULAReset(){
-    DW_Spatial::mode()=0;
+    DW_Spatial::mode()=0;DW_Spatial::recover()=false;
     DW_Spatial::snapshot().count=0;
     DW_ALDR::clearWorld();
     ULAStop();
@@ -1501,6 +1501,8 @@ void CL_CGameRendering( stereoFrame_t stereo ) {
     DW_ALDR::watch=!DW_ALDR::active.name.empty() && Cvar_VariableIntegerValue("dw_ula")==2 && QD3D12_P01Enabled();
     DW_ALDR::impacts=DW_ALDR::panzerHits=DW_ALDR::noLocalLight=DW_ALDR::submitted=0;
     DW_Spatial::mode()=DW_ALDR::watch?Cvar_VariableIntegerValue("dw_cluster"):0;
+    DW_Spatial::recover()=DW_Spatial::mode()==1 && Cvar_VariableIntegerValue("dw_hdrRecovery")==1 &&
+        !Cvar_VariableIntegerValue("dw_p04Audit") && !Cvar_VariableIntegerValue("r_smp");
     DW_Spatial::snapshot().count=0;
     DW_ALDR::presentation.begin();
     if(!DW_ALDR::watch)DW_ALDR::effects.reset();

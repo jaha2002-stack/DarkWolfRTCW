@@ -52,6 +52,7 @@ using Microsoft::WRL::ComPtr;
 #include "dw_p02_fog_contract.h"
 #include "dw_p02_gloss_mips.h"
 #include "dw_p04a_metrics.h"
+#include "../game/dw_ula03.h"
 #include <cstddef>
 
 
@@ -1961,7 +1962,9 @@ float4 BuildTexturedColor(VSOut i, out float4 sourceColor, out float4 bakedRadia
             // response once in DXR. The material still comes from the
             // independent, linearly filtered companion, not sceneColor.
             bool ready=gFogEnabled>1.5 || ComputeFogFactor(i.fogCoord)>=0.999;
-            if(sourceColor.a==1.0 && gTexEnvMode0<1.5 && (ready || gFogReservedARB[0].x>0.5)){
+            // Preserve the pre-fog response for verified EXP/EXP2 base draws only.
+            bool recoverFog=gFogReservedARB[0].z>0.5;
+            if(sourceColor.a==1.0 && gTexEnvMode0<1.5 && (ready || recoverFog || gFogReservedARB[0].x>0.5)){
                 float3 code=P02BakeEncodeRGB(sourceColor.rgb);
                 if(gTexEnvMode0<0.5)code*=primary.rgb;
                 bakedRadiance=float4(code,(ready?1.0:-1.0)*(gMotionPad.w>=7.5?2.0:1.0));
@@ -2007,6 +2010,10 @@ R"HLSL(        outColor = ApplyTexCombine(outColor, tex0, primary, gTexEnvMode0,
         // retain the invalid-for-HDR state (-6 * 1/8 = -0.75).
         bakedRadiance=float4(outColor.rgb,ComputeFogFactor(i.fogCoord)>=0.999?1.0:
             (gFogReservedARB[0].y>0.5?0.125:0.0));
+    // Use the exact modulation product before look and fog, never the scene buffer.
+    // The independent linear companion remains in sourceColor.
+    if(gFogReservedARB[0].z>0.5 && (bakedRadiance.a==-1.0 || bakedRadiance.a==-2.0))
+        bakedRadiance.rgb=outColor.rgb;
     outColor.xyz = ApplySoftwareRendererLook(outColor.xyz);
     outColor = ApplyFog(outColor, i.fogCoord);
 
@@ -2069,7 +2076,8 @@ VSOut VSMain(VSIn i)
 float4 P02AtmosOutput(float4 legacyColor,float fogCoord){
     if(gMotionPad.w>=9.5 && gMotionPad.w<11.5)
         return saturate(legacyColor);
-    if(gFogEnabled<1.5) return float4(0.0,0.0,0.0,1.0);
+    if(gFogEnabled<1.5 && !(gFogReservedARB[0].z>0.5 && ComputeFogFactor(fogCoord)<0.999))
+        return float4(0.0,0.0,0.0,1.0);
     float t=ComputeFogFactor(fogCoord);
     return float4(saturate(gFogColor.rgb)*(1.0-t),t);
 }
@@ -7390,6 +7398,13 @@ static void QD3D12_FlushQueuedBatches()
 		dc->prevMvp = batch.key.prevMvp;
 		dc->geometryFlag = batch.key.geometryFlag;
 		dc->roughness = batch.key.roughness;
+        // EXP/EXP2 already affect raster color. Keep the original stage order
+        // in the auxiliary atmosphere target. Terrain and audit tags are separate.
+        const UINT fogRole=batch.key.p02BaseSemantic;
+        if(!batch.key.useARBPrograms && !nativeColorOnly && !batch.key.auditWord &&
+           DW_Spatial::recover() && batch.key.fogState.enabled && batch.key.fogState.mode!=0 &&
+           (fogRole==1 || fogRole==2 || fogRole==5 || fogRole==6 || fogRole==8 || fogRole==9))
+            dc->arbEnv[0][2]=1.f;
         // Fixed function only. ARB draws own this storage and never read the tags.
         if(!batch.key.useARBPrograms && !nativeColorOnly && batch.key.auditWord)
             {

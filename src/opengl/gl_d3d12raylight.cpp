@@ -2518,9 +2518,9 @@ static void P04Collect(){
             DW_Spatial::Pair pair;
             std::memcpy(&pair,static_cast<const unsigned char*>(mapped)+i*sizeof(pair),sizeof(pair));
             const unsigned errors=sum.mismatch+sum.invalid+sum.missing;
-            const unsigned valid=sum.compared;
+            const unsigned valid=sum.receivers;
             sum.add(pair,ticket);
-            if(!example && sum.compared>valid && (pair.absent>>16)){
+            if(!example && sum.receivers>valid && (pair.absent>>16)){
                 sample("ula03a_unmatched_slot_plus1",pair.absent>>16);
                 sample("ula03a_unmatched_lane",i);
                 example=true;
@@ -2535,6 +2535,22 @@ static void P04Collect(){
             }
         }
         D3D12_RANGE empty{0,0};a.cpu.resource->Unmap(0,&empty);
+        sample("ula03b_receivers",sum.receivers);
+        sample("ula03b_stale_dense",sum.staleDense);
+        sample("ula03b_background",sum.routes[0]);
+        sample("ula03b_bad_position",sum.routes[1]);
+        sample("ula03b_opaque_fog",sum.routes[2]);
+        sample("ula03b_unlit",sum.routes[3]);
+        sample("ula03b_no_hdr_input",sum.routes[4]);
+        sample("ula03b_bad_source",sum.routes[5]);
+        sample("ula03b_untrusted_bake",sum.routes[6]);
+        sample("ula03b_original",sum.routes[7]);
+        sample("ula03b_recovered",sum.routes[8]);
+        sample("ula03b_guard",sum.routes[9]);
+        sample("ula03b_base_rejected",sum.baseRejected);
+        sample("ula03b_output_rejected",sum.routes[9]-sum.baseRejected);
+        sample("ula03b_base_lsb",255.*sum.basePeak);
+        sample("ula03b_display_lsb",255.*sum.displayPeak);
         sample("ula03a_returned",1);
         sample("ula03a_hdr_pairs",sum.compared);
         sample("ula03a_missing",sum.missing);
@@ -4008,7 +4024,7 @@ R"DXRHLSL(        p04Result.Store(dst+28,h.hit!=0u?1u:0u);
 // A missing position match is a routing observation, not proof of missing energy.
 uint4 ULA03ADense(float3 p){
     uint4 counts=0;
-    uint n=min(gIndependentAlbedoPad.y,2048u);
+    uint n=min(gIndependentAlbedoPad.y&65535u,2048u);
     uint3 cell=(uint3)clamp(floor(p/128.0)+16.0,0.0,31.0);
     [loop] for(uint base=0;base<n;base+=256u){
         uint row=96u+(base>>8u)*96u;
@@ -4054,7 +4070,7 @@ void RayGen()
         // ULA03A_BEGIN
     bool auditPair=p04Pass==3u || p04Pass==4u;
     uint ticket=gIndependentAlbedoPad.z;
-    uint dstPair=(pixel.y*32u+pixel.x)*48u;
+    uint dstPair=(pixel.y*32u+pixel.x)*64u;
     uint dstRGB=dstPair+(p04Pass==4u?16u:0u);
     if(auditPair){
         uint seed=ticket>>1;
@@ -4119,6 +4135,17 @@ void RayGen()
             }
             p04Result.Store4(P04Offset(pixel),uint4(state,raster,asuint(dist),p04Probe));
         }
+    }
+    uint route=0u;
+    if(p04Pass==3u){
+        float3 pos=gPositionTex.Load(int3(pixel,0)).xyz;
+        uint4 dense=0;
+        if(depthSample>0.0 && depthSample<1.0){
+            route=1u;
+            if(all(isfinite(pos))){dense=ULA03ADense(pos);route=2u;}
+        }
+        p04Result.Store4(dstPair+32u,dense);
+        p04Result.Store4(dstPair+48u,uint4(ticket,route,0,0));
     }
     if (depthSample <= 0.0 || depthSample >= 1.0)
     {
@@ -4216,10 +4243,13 @@ R"DXRHLSL(    bool tagged=payload<0x40000000u;
     }
 
     // Mode 4 isolates nonmetal scene specular without affecting metal or diffuse.
-)DXRHLSL",
-R"DXRHLSL(    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
+    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
         mapSpecScale = 0.0;
     bool hdrPixel=false;
+    bool expCandidate=false;
+    float3 foggedCode=0;
+    float baseDelta=0.0;
+    if(route==2u)route=geoFlag==GEOMETRY_FLAG_UNLIT?3u:4u;
     float3 materialAlbedo=baseAlbedo,calibratedBase=baseAlbedo;
     [branch] if(gIndependentAlbedo!=0 && geoFlag!=GEOMETRY_FLAG_UNLIT){
         float4 source=gIndependentAlbedoTex.Load(int3(pixel,0));
@@ -4227,6 +4257,19 @@ R"DXRHLSL(    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
         hdrPixel=source.a==1.0 && (bake.a==1.0||bake.a==2.0) &&
             all(isfinite(source.rgb)) && all(source.rgb>=0.0) && all(source.rgb<=1.001) &&
             all(isfinite(bake.rgb)) && all(bake.rgb>=0.0);
+        bool sourceOK=source.a==1.0 && all(isfinite(source.rgb)) && all(source.rgb>=0.0) && all(source.rgb<=1.001);
+        if(route>=2u)route=hdrPixel?7u:(sourceOK?6u:5u);
+        // No diagnostic/terrain tags. EXP has already been composed in
+        // the accepted base, so apply transmittance once, before lighting.
+        if((gIndependentAlbedoPad.y&0x80000000u)!=0u && !fixedFog && sourceOK &&
+           (bake.a==-1.0 || bake.a==-2.0) && all(isfinite(bake.rgb)) && all(bake.rgb>=0.0)){
+            float4 layer=gAtmosphereTex.Load(int3(pixel,0));
+            foggedCode=saturate(P02AcceptedLook(bake.rgb)*layer.a+layer.rgb);
+            float3 err=abs(foggedCode-baseAlbedo);
+            baseDelta=max(err.x,max(err.y,err.z));
+            expCandidate=baseDelta<=2.0/255.0;
+            if(route>=2u)route=9u;
+        }
         if(hdrPixel){
             materialAlbedo=source.rgb;
             float4 atmosphere=gAtmosphereTex.Load(int3(pixel,0));
@@ -4235,7 +4278,8 @@ R"DXRHLSL(    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
             calibratedBase=fixedFog?P02AcceptedLook(bake.rgb):saturate(P02AcceptedLook(bake.rgb)*atmosphere.a+atmosphere.rgb);
         }
     }
-    float cavity = ComputeCavity(pixel, worldPos, N);
+)DXRHLSL",
+R"DXRHLSL(    float cavity = ComputeCavity(pixel, worldPos, N);
     float microShadow = lerp(0.90, 1.0, cavity);
     float3 albedo = lerp(baseAlbedo, baseAlbedo * cavity, 0.35) * microShadow;
     float ao = ComputeAmbientOcclusion(worldPos, N, pixel);
@@ -4499,10 +4543,33 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
     float3 reflection = ComputeReflection(worldPos, N, V, pixel);
     float3 gi = ComputeGI(worldPos, N, materialAlbedo, pixel);
 
+    // Match the accepted specular response and bound the display change.
+    // The calibrated path is selected only after comparing both outputs.
+    if(expCandidate){
+        float3 radiance=P02CalibratedRadiance(foggedCode,lightingAccum,specularAccum,
+            lerp(1.0,cavity,0.35)*microShadow,mapVisibility,gLegacyBlend);
+        float3 rt=max(albedo*lightingAccum+specularAccum+reflection+gi,baseAlbedo*0.15);
+        float3 reference=lerp(rt,baseAlbedo*mapVisibility,saturate(gLegacyBlend))*max(gExposure,0.001);
+        // Compare what the FP16 target and the accepted fallback actually resolve.
+        float3 rounded=f16tof32(f32tof16(clamp(radiance,0.0,65504.0)));
+        float3 oldLinear=f16tof32(f32tof16(min(P02DecodeRGB(reference),65504.0)));
+        float3 err=abs(P02HDRToSDR(rounded)-saturate(ApplyOutputPost(P02EncodeLinearRGB(oldLinear))));
+        float delta=max(err.x,max(err.y,err.z));
+        if(all(isfinite(radiance)) && all(radiance<=65504.0) && delta<=1.5/255.0){
+            if(auditPair){
+                p04Result.Store4(dstRGB,uint4(asuint(radiance),ticket|1u));
+                if(p04Pass==3u && route>=2u)
+                    p04Result.Store4(dstPair+48u,uint4(ticket,8u,asuint(baseDelta),asuint(delta)));
+            }else gOutputTex[pixel]=float4(radiance,1.0);
+            return;
+        }
+    }
+    if(p04Pass==3u)p04Result.Store4(dstPair+48u,uint4(ticket,route,asuint(baseDelta),0u));
         // ULA03A_BEGIN
         if(auditPair && !hdrPixel){p04Result.Store4(dstRGB,uint4(0u,0u,0u,ticket));return;}
         // ULA03A_END
-    float3 finalColor;
+)DXRHLSL",
+R"DXRHLSL(    float3 finalColor;
     if (geoFlag == GEOMETRY_FLAG_UNLIT)
     {
         finalColor = baseAlbedo;
@@ -4516,7 +4583,7 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
         // ULA03A_BEGIN
             if(auditPair){
                 p04Result.Store4(dstRGB,uint4(asuint(radiance),ticket|1u));
-                if(p04Pass==3u)p04Result.Store4(dstPair+32u,ULA03ADense(worldPos));
+
                 return;
             }
         // ULA03A_END
@@ -4545,8 +4612,7 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
         if (gDebugMode == 1)
             finalColor = rtLitColor;
         else if (gDebugMode == 2)
-)DXRHLSL",
-R"DXRHLSL(            finalColor = (ao * skyVisibility).xxx;
+            finalColor = (ao * skyVisibility).xxx;
         else if (gDebugMode == 3)
             finalColor = baseAlbedo;
         else if (gDebugMode == 4)
@@ -4966,10 +5032,11 @@ static void glRaytracingLightingUploadLights(void)
         QD3D12_P01Sample("ula03_precluster_rejected",ula03Rejected);
         QD3D12_P01Sample("ula03_precluster_budget",double(lighting.cpuLights.size()-lighting.selectedSceneLightCount));
     }
-    // independentAlbedo is set by LightingExecute for eligible, non-diagnostic passes only.
+    // Coverage uses depth and world position even if HDR inputs are absent.
+    if(DW_Spatial::recover())pad[1]=0x80000000u;
     auto& auditState=lighting.audit;
     const auto& worldSnapshot=DW_Spatial::snapshot();
-    const bool due=cluster && spatial==1 && lighting.constants.independentAlbedo &&
+    const bool due=spatial==1 &&
         QD3D12_P01Enabled() && worldSnapshot.count && !lighting.constants.debugMode &&
         !effects.debugEffect && (++auditState.phase%45u)==1u;
     if(due){
@@ -4984,7 +5051,7 @@ static void glRaytracingLightingUploadLights(void)
                 std::memcpy(&rows[ULA03Storage+j*96+a*32+k],pages.page[j].axis[a][k].bits,32);
         for(unsigned i=0;i<world.count;++i)
             std::memcpy(&rows[auditWorld+i],&world.lights[i],16);
-        pad[1]=world.count;pad[2]=ticket;
+        pad[1]|=world.count;pad[2]=ticket;
         glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),rows,(auditWorld+world.count)*sizeof(rows[0]));
         return;
     }
