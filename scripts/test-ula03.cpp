@@ -98,6 +98,17 @@ static void testPages(){
     q.route=8;q.fast.tag=q.full.tag=5;q.displayDelta=.003f;d.add(q,4);
     assert(d.compared==1 && d.routes[8]==1 && d.displayPeak==.003f);
     q.stamp=2;d.add(q,4);assert(d.staleDense==1 && d.receivers==3);
+    Summary c{};
+    Pair t{};t.route=10;t.stamp=8;t.fast.tag=t.full.tag=t.reference.tag=t.world.tag=9;
+    t.routed=t.absent=2;t.visible=t.blocked=1;t.world.rgb[0]=.1f;
+    c.add(t,8);
+    assert(c.major==1 && c.changed==1 && c.visible==1 && c.blocked==1 && !c.wrong && c.routes[10]==1);
+    t.routed=t.visible=t.blocked=0;c.add(t,8);
+    assert(c.wrong==1 && c.controls==1 && c.drift==1);
+    t.world.tag=7;c.add(t,8);t.world.tag=9;
+    t.world.rgb[0]=std::numeric_limits<float>::quiet_NaN();c.add(t,8);
+    assert(c.stale==2 && c.evaluated==2);
+    puts("ULA.03C supplemental light, occlusion, control drift and incomplete pair PASS");
     puts("ULA.03B HDR rejection, independent dense coverage and stale ticket PASS");
     puts("ULA.03A pages, shrink, injected errors, stale and nonfinite samples PASS");
 }
