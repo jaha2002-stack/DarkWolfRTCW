@@ -4922,7 +4922,7 @@ static void glRaytracingLightingSelectSceneIndices(glRaytracingLightingState_t& 
 		lighting.selectedSceneIndices[i] = candidates[i].index;
 }
 
-static void glRaytracingLightingUploadLights(unsigned ticket)
+static void glRaytracingLightingUploadLights(void)
 {
 	auto& lighting = g_glRaytracingLighting;
 	const auto& effects = lighting.constants.effects;
@@ -4966,7 +4966,14 @@ static void glRaytracingLightingUploadLights(unsigned ticket)
         QD3D12_P01Sample("ula03_precluster_rejected",ula03Rejected);
         QD3D12_P01Sample("ula03_precluster_budget",double(lighting.cpuLights.size()-lighting.selectedSceneLightCount));
     }
-    if(cluster && ticket){
+    // independentAlbedo is set by LightingExecute for eligible, non-diagnostic passes only.
+    auto& auditState=lighting.audit;
+    const auto& worldSnapshot=DW_Spatial::snapshot();
+    const bool due=cluster && spatial==1 && lighting.constants.independentAlbedo &&
+        QD3D12_P01Enabled() && worldSnapshot.count && !lighting.constants.debugMode &&
+        !effects.debugEffect && (++auditState.phase%45u)==1u;
+    if(due){
+        const unsigned ticket=((auditState.phase&0x3fffffffu)+1u)*2u;
         const auto& world=DW_Spatial::snapshot();
         static DW_Spatial::Pages pages{};
         static glRaytracingLight_t rows[auditRows]{};
@@ -5822,16 +5829,12 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	if (!glRaytracingBeginCmd())
 		return false;
 
-    auto& auditState=g_glRaytracingLighting.audit;
-    const bool due=independentMode && !diagnostic && QD3D12_P01Enabled() && DW_Spatial::mode()==1 &&
-        DW_Spatial::snapshot().count && pass->width>=64 && pass->height>=36 &&
-        g_glRaytracingLighting.constants.debugMode==0 && !effects.debugEffect && (++auditState.phase%45u)==1u;
-    glRaytracingLightingUploadLights(due?((auditState.phase&0x3fffffffu)+1u)*2u:0u);
-    const unsigned ticket=g_glRaytracingLighting.constants.independentAlbedoPad[2];
+	glRaytracingLightingUploadLights();
 	glRaytracingLightingUploadConstants();
 	if (needsResolve)
 		glRaytracingLightingUploadResolveConstants();
 
+    const unsigned ticket=g_glRaytracingLighting.constants.independentAlbedoPad[2];
     // The existing BeginCmd fence protects both readback and allocator reuse.
     P04Collect();
     auto& p04=g_glRaytracingLighting.audit;

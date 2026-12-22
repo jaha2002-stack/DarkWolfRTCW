@@ -380,7 +380,7 @@ jobs:
             if ($actual -ne $hash) { throw "P04B source drift in $file" }
           }
           Confirm-Source 'src/opengl/gl_d3d12shim.cpp' '239face537eb2fd18f5bf1b33dcf880370f3eb3ebb82e4e71b5e0b62c7fd28c1'
-          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~1) -ne '4624ce57648814b0dc2e0d5d37f50aebd82eed13') { throw 'ULA parent or checkout mismatch' }
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~2) -ne '4624ce57648814b0dc2e0d5d37f50aebd82eed13') { throw 'ULA parent or checkout mismatch' }
           Confirm-Source 'test-cfgs/p04b.cfg' 'ffb9960d13a0ffd989a3f0985f3bb78ce292ad6732c5707a4168c0c2c9db1c10'
           Confirm-Source 'src/renderer/tr_backend.cpp' '645a6e0c977f23f9e2fbf9aa5be746485ffdd174e8ff4d5e6afc892b4270065d'
           Confirm-Source 'src/renderer/tr_shader.cpp' '5107079a031609db3b91bfbe52b7ab16d678f65e395eb58ddabedc2686acda92'
@@ -389,7 +389,7 @@ jobs:
           Confirm-Source 'src/renderer/dw_p04f.h' '2970261287dc08f798657ebc8e46cef3efff6e5a7441e78e12f92163ff3047a7'
           Confirm-Source 'src/renderer/tr_local.h' '6308b2cf67c7f8df8fd56047be46b9bb3a300975b693f13bbea7cdfebc04be72'
           Confirm-Source 'src/renderer/dw_p04f2.h' '1e9864b18e76686e60645be877f1b32e737e674ef481092c0369853e78a2a93f'
-          $delta=@(git diff --name-only HEAD~1 HEAD)
+          $delta=@(git diff --name-only HEAD~2 HEAD)
           $scope=@('.github/workflows/darkwolf-p04a.yml','docs/ula/ULA03A.csv','docs/ula/ULA03A.md','scripts/RUN_ULA03A.bat','scripts/run-ula03a.ps1','scripts/test-ula03.cpp','scripts/ula03a_review.py','src/client/cl_cgame.cpp','src/client/dw_ula03.inl','src/game/dw_ula03.h','src/opengl/gl_d3d12raylight.cpp','test-cfgs/ula03a.cfg')
           if ($LASTEXITCODE -ne 0 -or @(Compare-Object ($scope | Sort-Object) ($delta | Sort-Object)).Count) { throw 'ULA scope mismatch' }
           Confirm-Source 'scripts/run-p04b-windows.ps1' '8415c235f11aa478ab4bdeacabb60dad0ba5026c9f0a028af7ddf043bddae367'
@@ -432,7 +432,7 @@ jobs:
           Confirm-Source 'src/client/cl_cgame.cpp' '6f3eab5c7c7cfb2a8574f175bef598c2fffa3e2c3e144c5d6b744fb7fdd14486'
           Confirm-Source 'src/client/dw_ula03.inl' '98b9c6e31d9c5f3a4c53ee7be9d7c10ae0bd6692d853617417439ce4245808b5'
           Confirm-Source 'src/game/dw_ula03.h' 'c39d4b2ec97feeab751fb84e3bd9b194f25da60aae091124fb65b85b1e1b117b'
-          Confirm-Source 'src/opengl/gl_d3d12raylight.cpp' 'a2f7214ba7abfb83848fc8e876a92ed108baff98579e3d94ce39e667ff4da2be'
+          Confirm-Source 'src/opengl/gl_d3d12raylight.cpp' 'd87a191063f70a3802ab183bda426e84395dd96a5b12195335f119f09ec0ee3a'
           Confirm-Source 'test-cfgs/ula03a.cfg' 'ce845fd4b0a4148f49828729726904435a08d94cabd8cd8787156d736a575d80'
           Confirm-Source 'docs/ula/ULA02D.md' 'e40a2bcc4d91eea572e44068d6e38d2c7b6978cc7503d9b9cd9672f57f7b88ec'
           Confirm-Source 'docs/ula/coverage02d.csv' '1f8dcb896249661cc6d2c69f91a63e73e5fa079df247b87c55193ff364355de1'
