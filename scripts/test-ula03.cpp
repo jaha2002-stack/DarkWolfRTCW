@@ -3,6 +3,9 @@
 #include <cstdio>
 #include <random>
 #include <limits>
+#ifdef _WIN32
+#include "ula03b_warp.inl"
+#endif
 using namespace DW_Spatial;
 struct Ball {float p[3],r;};
 static int visits=0,positive=0;
@@ -39,6 +42,9 @@ static void compare(Scene& scene,Ball* lights,int n,float* p){
 }
 static void testPages();
 int main(){
+#ifdef _WIN32
+    warpFog();
+#endif
     testPages();
     static World world; static Events events;static Scene grid;
     float behind[]={-64,0,0},wall[]={32,0,0};
@@ -80,10 +86,18 @@ static void testPages(){
         paged.build(s,1);
         for(unsigned i=0;i<2048;++i)assert(paged.page[i/256].point(origin).has(i%256)==(i<n));
     }
-    Summary a{};Pair p{};
+    Summary a{};Pair p{};p.stamp=2;p.route=7;
     p.fast.tag=p.full.tag=3;p.tail=2;p.miss=1;p.absent=(2048u<<16)|3u;a.add(p,2);
     p.fast.rgb[1]=1;a.add(p,2);p.full.tag=1;a.add(p,2);
     p.full.tag=3;p.fast.rgb[2]=std::numeric_limits<float>::infinity();a.add(p,2);
-    assert(a.compared==2 && a.mismatch==1 && a.invalid==1 && a.missing==1 && a.absent==6 && a.tail==4 && a.miss==2);
+    assert(a.compared==2 && a.mismatch==1 && a.invalid==1 && a.missing==1 && a.absent==12 && a.tail==8 && a.miss==4);
+    Summary d{};Pair q{};q.fast.tag=q.full.tag=q.stamp=4;q.route=6;
+    q.inside=3;q.tail=2;q.miss=1;q.absent=1;d.add(q,4);
+    assert(!d.compared && d.receivers==1 && d.inside==3 && d.tail==2 && d.miss==1 && d.absent==1);
+    q.route=9;q.baseDelta=.05f;d.add(q,4);assert(d.baseRejected==1);
+    q.route=8;q.fast.tag=q.full.tag=5;q.displayDelta=.003f;d.add(q,4);
+    assert(d.compared==1 && d.routes[8]==1 && d.displayPeak==.003f);
+    q.stamp=2;d.add(q,4);assert(d.staleDense==1 && d.receivers==3);
+    puts("ULA.03B HDR rejection, independent dense coverage and stale ticket PASS");
     puts("ULA.03A pages, shrink, injected errors, stale and nonfinite samples PASS");
 }

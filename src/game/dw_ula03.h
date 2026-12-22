@@ -88,12 +88,28 @@ struct Pages {
     }
 };
 struct Result {float rgb[3];unsigned tag;};
-struct Pair {Result fast,full;unsigned inside,tail,miss,absent;};
-static_assert(sizeof(Pair)==48 && sizeof(Sphere)==16,"ULA03A readback layout");
+// Each pass owns its result. Fast also writes coverage and routing metadata.
+struct Pair {Result fast,full;unsigned inside,tail,miss,absent;
+    unsigned stamp,route;float baseDelta,displayDelta;
+};
+inline bool& recover(){static bool on=false;return on;}
+static_assert(sizeof(Pair)==64 && sizeof(Sphere)==16,"ULA03A readback layout");
 struct Summary {
     unsigned compared=0,invalid=0,missing=0,mismatch=0,inside=0,tail=0,miss=0,absent=0;
-    float peak=0;
+    unsigned routes[10]{},receivers=0,staleDense=0,baseRejected=0;
+    float peak=0,basePeak=0,displayPeak=0;
     void add(const Pair& p,unsigned ticket){
+        if(p.stamp!=ticket || p.route>=10){++staleDense;return;}
+        ++routes[p.route];
+        if(p.route>=2){
+            ++receivers;
+            inside+=p.inside;tail+=p.tail;miss+=p.miss;absent+=(p.absent&65535u);
+        }
+        if(p.route==9 && !(p.baseDelta<=2.f/255.f))++baseRejected;
+        if(p.route==8){
+            if(p.baseDelta>basePeak)basePeak=p.baseDelta;
+            if(p.displayDelta>displayPeak)displayPeak=p.displayDelta;
+        }
         if(p.fast.tag!=p.full.tag || (p.fast.tag!=ticket && p.fast.tag!=(ticket|1u))){++missing;return;}
         if(p.fast.tag==ticket)return; // both paths skipped a non-HDR pixel
         bool bad=false;
@@ -105,7 +121,6 @@ struct Summary {
             if(d>peak)peak=d;
         }
         ++compared;mismatch+=bad;
-        inside+=p.inside;tail+=p.tail;miss+=p.miss;absent+=(p.absent&65535u);
     }
 };
 }
