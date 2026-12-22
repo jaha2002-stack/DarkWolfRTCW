@@ -211,7 +211,7 @@ static D3D12_GPU_DESCRIPTOR_HANDLE glRaytracingOffsetGpu(D3D12_GPU_DESCRIPTOR_HA
 // Shared command context
 // ============================================================
 
-enum { P01_BLAS, P01_TLAS, P01_DISPATCH, P01_RESOLVE, P04_OPAQUE, P04_ALPHA, P01_DXR_QUERY_COUNT };
+enum { P01_BLAS, P01_TLAS, P01_DISPATCH, P01_RESOLVE, P04_OPAQUE, P04_ALPHA, ULA03A_PROBE, P01_DXR_QUERY_COUNT };
 
 struct glRaytracingCmdContext_t
 {
@@ -494,6 +494,8 @@ static int glRaytracingBeginCmd(void)
 	g_glRaytracingCmd.profile.Collect(P04_OPAQUE, "gpu_p04e2_opaque_ms",
         g_glRaytracingCmd.fence.Get(), g_glRaytracingCmd.cmdLastFenceValue);
     g_glRaytracingCmd.profile.Collect(P04_ALPHA, "gpu_p04e2_anyhit_ms",
+        g_glRaytracingCmd.fence.Get(), g_glRaytracingCmd.cmdLastFenceValue);
+    g_glRaytracingCmd.profile.Collect(ULA03A_PROBE, "gpu_ula03a_probe_ms",
         g_glRaytracingCmd.fence.Get(), g_glRaytracingCmd.cmdLastFenceValue);
     g_glRaytracingCmd.profile.Collect(P01_RESOLVE, "gpu_resolve_ms",
 		g_glRaytracingCmd.fence.Get(), g_glRaytracingCmd.cmdLastFenceValue);
@@ -2261,10 +2263,16 @@ struct P04Capture {
     unsigned serial=0,epoch=0,interval=0;
     QD3D12ProfileStamp stamp{};
     bool pending=false;
+    unsigned auditTicket=0,phase=0;
 };
+static constexpr unsigned auditBytes=576*sizeof(DW_Spatial::Pair);
+static_assert(auditBytes<=p04Bytes,"ULA03A staging capacity");
 // Extra SRV rows are bit masks, never counted as emitters.
 static constexpr unsigned ULA03Rows=3*32;
 static constexpr unsigned ULA03Storage=GL_RAYTRACING_LIGHT_UPLOAD_CAPACITY+ULA03Rows;
+static constexpr unsigned auditWorld=ULA03Storage+8*96;
+static constexpr unsigned auditRows=auditWorld+2048;
+static_assert(ULA03Storage==353 && auditWorld==1121,"ULA03A SRV offsets");
 static_assert(sizeof(glRaytracingLight_t)==96 && sizeof(DW_Spatial::Scene::Mask)==32,"ULA03 SRV layout");
 static unsigned ula03Rejected=0;
 struct glRaytracingLightingState_t
@@ -2497,6 +2505,47 @@ static void P04DReset(){
 }
 static void P04Collect(){
     auto& a=g_glRaytracingLighting.audit;
+    if(a.auditTicket){
+        const unsigned ticket=a.auditTicket;
+        a.auditTicket=0;
+        void* mapped=nullptr;
+        D3D12_RANGE range{0,auditBytes};
+        auto sample=[&](const char* k,double v){QD3D12_P01SampleAt(k,v,a.stamp);};
+        if(FAILED(a.cpu.resource->Map(0,&range,&mapped))){sample("ula03a_map_error",1);return;}
+        DW_Spatial::Summary sum{};
+        bool noted=false,example=false;
+        for(unsigned i=0;i<576;++i){
+            DW_Spatial::Pair pair;
+            std::memcpy(&pair,static_cast<const unsigned char*>(mapped)+i*sizeof(pair),sizeof(pair));
+            const unsigned errors=sum.mismatch+sum.invalid+sum.missing;
+            const unsigned valid=sum.compared;
+            sum.add(pair,ticket);
+            if(!example && sum.compared>valid && (pair.absent>>16)){
+                sample("ula03a_unmatched_slot_plus1",pair.absent>>16);
+                sample("ula03a_unmatched_lane",i);
+                example=true;
+            }
+            if(!noted && errors!=sum.mismatch+sum.invalid+sum.missing){
+                sample("ula03a_fault_lane",i);
+                if(pair.fast.tag==(ticket|1u) && pair.full.tag==pair.fast.tag)
+                    Com_Printf("ULA03A_HDR frame=%llu ticket=%u lane=%u fast=%g,%g,%g full=%g,%g,%g\n",
+                        (unsigned long long)a.stamp.frame,ticket,i,pair.fast.rgb[0],pair.fast.rgb[1],pair.fast.rgb[2],
+                        pair.full.rgb[0],pair.full.rgb[1],pair.full.rgb[2]);
+                noted=true;
+            }
+        }
+        D3D12_RANGE empty{0,0};a.cpu.resource->Unmap(0,&empty);
+        sample("ula03a_returned",1);
+        sample("ula03a_hdr_pairs",sum.compared);
+        sample("ula03a_missing",sum.missing);
+        sample("ula03a_invalid",sum.invalid);
+        sample("ula03a_hdr_errors",sum.mismatch);
+        sample("ula03a_peak_micro",double(sum.peak)*1e6);
+        sample("ula03a_support",sum.inside);
+        sample("ula03a_after256",sum.tail);
+        sample("ula03a_page_miss",sum.miss);
+        sample("ula03a_no_position_match",sum.absent);
+    }
     if(!a.pending)return;
     a.pending=false;
     auto log=[&](const char* k,unsigned v){QD3D12_P01SampleAt(k,double(v),a.stamp);};
@@ -3954,6 +4003,45 @@ R"DXRHLSL(        p04Result.Store(dst+28,h.hit!=0u?1u:0u);
         p04Result.Store(seg+44,p04Probe);
     }
 }
+        // ULA03A_BEGIN
+// Audit each stationary page against a brute force radius test.
+// A missing position match is a routing observation, not proof of missing energy.
+uint4 ULA03ADense(float3 p){
+    uint4 counts=0;
+    uint n=min(gIndependentAlbedoPad.y,2048u);
+    uint3 cell=(uint3)clamp(floor(p/128.0)+16.0,0.0,31.0);
+    [loop] for(uint base=0;base<n;base+=256u){
+        uint row=96u+(base>>8u)*96u;
+        uint4 x0,x1,y0,y1,z0,z1;
+        ULA03Mask(row+cell.x,x0,x1);
+        ULA03Mask(row+32u+cell.y,y0,y1);
+        ULA03Mask(row+64u+cell.z,z0,z1);
+        x0 &= y0 & z0;x1 &= y1 & z1;
+        [loop] for(uint i=base;i<min(base+256u,n);++i){
+            Light l=gLights[1121u+i];
+            float r=max(l.radius*max(gDynamicLightRadiusScale,0.01),0.01);
+            float3 delta=l.position-p;
+            if(dot(delta,delta)>=r*r)continue;
+            counts.x++;
+            if(i>=256u)counts.y++;
+            uint k=(i>>5u)&3u;
+            uint word=(i&128u)==0u?x0[k]:x1[k];
+            if((word&(1u<<(i&31u)))==0u)counts.z++;
+            bool found=false;
+            [loop] for(uint j=0;j<min(gLightCount,256u);++j){
+                if(j==gCameraFillIndex)continue;
+                float3 d=gLights[j].position-l.position;
+                if(dot(d,d)<=0.0625){found=true;break;}
+            }
+            if(!found){
+                if(counts.w==0u)counts.w=(i+1u)<<16u;
+                counts.w++;
+            }
+        }
+    }
+    return counts;
+}
+        // ULA03A_END
 [shader("raygeneration")]
 void RayGen()
 {
@@ -3963,6 +4051,17 @@ void RayGen()
         return;
     }
     uint2 pixel = DispatchRaysIndex().xy;
+        // ULA03A_BEGIN
+    bool auditPair=p04Pass==3u || p04Pass==4u;
+    uint ticket=gIndependentAlbedoPad.z;
+    uint dstPair=(pixel.y*32u+pixel.x)*48u;
+    uint dstRGB=dstPair+(p04Pass==4u?16u:0u);
+    if(auditPair){
+        uint seed=ticket>>1;
+        uint2 offset=uint2((seed*13u)%31u,(seed*17u)%29u);
+        pixel=((pixel*32u+offset+1u)*uint2(gScreenSize.xy))/uint2(1024u,576u);
+    }
+        // ULA03A_END
     if (pixel.x >= (uint)gScreenSize.x || pixel.y >= (uint)gScreenSize.y)
         return;
 
@@ -4023,6 +4122,9 @@ void RayGen()
     }
     if (depthSample <= 0.0 || depthSample >= 1.0)
     {
+        // ULA03A_BEGIN
+        if(auditPair){p04Result.Store4(dstRGB,uint4(0u,0u,0u,ticket));return;}
+        // ULA03A_END
         float3 background = NeedsResolvePass() ? albedoSample.rgb : ApplyOutputPost(albedoSample.rgb);
         gOutputTex[pixel] = (gDebugEffect == 8) ? 0.0 : (gIndependentAlbedo!=0?float4(P02DecodeRGB(background),0.0):float4(background, albedoSample.a));
         return;
@@ -4052,6 +4154,9 @@ R"DXRHLSL(    bool tagged=payload<0x40000000u;
     // Fully opaque atmospheric pixels already have their map-authored raster
     // color. The DXR light response must converge to the same clear color.
     if(fixedFog && fogQ==255u){
+        // ULA03A_BEGIN
+        if(auditPair){p04Result.Store4(dstRGB,uint4(0u,0u,0u,ticket));return;}
+        // ULA03A_END
         gOutputTex[pixel]=float4(P02DecodeRGB(baseAlbedo),0.0);
         return;
     }
@@ -4175,6 +4280,9 @@ R"DXRHLSL(    if (gCameraSpecular.w >= 3.5 && !classifiedMetal)
         // ULA03_BEGIN
         uint4 lowMask=0xffffffffu,highMask=0xffffffffu;
         uint clusterMode=gIndependentAlbedoPad.x;
+        // ULA03A_BEGIN
+        if(p04Pass==4u)clusterMode=0u;
+        // ULA03A_END
         if(clusterMode!=0 && all(isfinite(worldPos)) && all(isfinite(gCameraPos.xyz))){
             uint3 cell=(uint3)clamp(floor((worldPos-gCameraPos.xyz)/128.0)+16.0,0.0,31.0);
             uint4 yl,yh,zl,zh;
@@ -4391,6 +4499,9 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
     float3 reflection = ComputeReflection(worldPos, N, V, pixel);
     float3 gi = ComputeGI(worldPos, N, materialAlbedo, pixel);
 
+        // ULA03A_BEGIN
+        if(auditPair && !hdrPixel){p04Result.Store4(dstRGB,uint4(0u,0u,0u,ticket));return;}
+        // ULA03A_END
     float3 finalColor;
     if (geoFlag == GEOMETRY_FLAG_UNLIT)
     {
@@ -4402,6 +4513,13 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
             float cavityFactor=lerp(1.0,cavity,0.35)*microShadow;
             float3 radiance=P02CalibratedRadiance(calibratedBase,lightingAccum,
                 specularAccum,cavityFactor,mapVisibility,gLegacyBlend);
+        // ULA03A_BEGIN
+            if(auditPair){
+                p04Result.Store4(dstRGB,uint4(asuint(radiance),ticket|1u));
+                if(p04Pass==3u)p04Result.Store4(dstPair+32u,ULA03ADense(worldPos));
+                return;
+            }
+        // ULA03A_END
             // GI/reflection/sun/sky are gated until their own overlap contract.
             if(all(isfinite(radiance))){
                 gOutputTex[pixel]=float4(clamp(radiance,0.0,65504.0),fixedFog?2.0:1.0);
@@ -4719,7 +4837,7 @@ static int glRaytracingLightingCreateBuffers(void)
 
 	g_glRaytracingLighting.lightBuffer = glRaytracingCreateBuffer(
 		g_glRaytracingCmd.device.Get(),
-		sizeof(glRaytracingLight_t) * ULA03Storage,
+		sizeof(glRaytracingLight_t) * auditRows,
 		D3D12_HEAP_TYPE_UPLOAD,
 		D3D12_RESOURCE_STATE_GENERIC_READ,
 		D3D12_RESOURCE_FLAG_NONE);
@@ -4804,11 +4922,12 @@ static void glRaytracingLightingSelectSceneIndices(glRaytracingLightingState_t& 
 		lighting.selectedSceneIndices[i] = candidates[i].index;
 }
 
-static void glRaytracingLightingUploadLights(void)
+static void glRaytracingLightingUploadLights(unsigned ticket)
 {
 	auto& lighting = g_glRaytracingLighting;
 	const auto& effects = lighting.constants.effects;
-	lighting.constants.independentAlbedoPad[0]=0;
+	auto& pad=lighting.constants.independentAlbedoPad;
+    pad[0]=pad[1]=pad[2]=0;
 	lighting.selectedSceneLightCount = 0;
 	lighting.selectedLightCount = 0;
 	if (!effects.dynamicLightsEnabled || !effects.maxLights)
@@ -4847,6 +4966,21 @@ static void glRaytracingLightingUploadLights(void)
         QD3D12_P01Sample("ula03_precluster_rejected",ula03Rejected);
         QD3D12_P01Sample("ula03_precluster_budget",double(lighting.cpuLights.size()-lighting.selectedSceneLightCount));
     }
+    if(cluster && ticket){
+        const auto& world=DW_Spatial::snapshot();
+        static DW_Spatial::Pages pages{};
+        static glRaytracingLight_t rows[auditRows]{};
+        pages.build(world,(std::max)(effects.dynamicLightRadiusScale,.01f));
+        std::memcpy(rows,lighting.selectedLights,sizeof(lighting.selectedLights));
+        for(unsigned j=0;j<(world.count+255)/256;++j)
+            for(int a=0;a<3;++a)for(int k=0;k<32;++k)
+                std::memcpy(&rows[ULA03Storage+j*96+a*32+k],pages.page[j].axis[a][k].bits,32);
+        for(unsigned i=0;i<world.count;++i)
+            std::memcpy(&rows[auditWorld+i],&world.lights[i],16);
+        pad[1]=world.count;pad[2]=ticket;
+        glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),rows,(auditWorld+world.count)*sizeof(rows[0]));
+        return;
+    }
     if(lighting.selectedLightCount)
         glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),lighting.selectedLights,
             (cluster?ULA03Storage:lighting.selectedLightCount)*sizeof(glRaytracingLight_t));
@@ -4859,7 +4993,7 @@ static void glRaytracingLightingCreatePersistentLightSRV(void)
 	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 	srv.Format = DXGI_FORMAT_UNKNOWN;
 	srv.Buffer.FirstElement = 0;
-	srv.Buffer.NumElements = ULA03Storage;
+	srv.Buffer.NumElements = auditRows;
 	srv.Buffer.StructureByteStride = sizeof(glRaytracingLight_t);
 	srv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_NONE;
 
@@ -5688,7 +5822,12 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	if (!glRaytracingBeginCmd())
 		return false;
 
-    glRaytracingLightingUploadLights();
+    auto& auditState=g_glRaytracingLighting.audit;
+    const bool due=independentMode && !diagnostic && QD3D12_P01Enabled() && DW_Spatial::mode()==1 &&
+        DW_Spatial::snapshot().count && pass->width>=64 && pass->height>=36 &&
+        g_glRaytracingLighting.constants.debugMode==0 && !effects.debugEffect && (++auditState.phase%45u)==1u;
+    glRaytracingLightingUploadLights(due?((auditState.phase&0x3fffffffu)+1u)*2u:0u);
+    const unsigned ticket=g_glRaytracingLighting.constants.independentAlbedoPad[2];
 	glRaytracingLightingUploadConstants();
 	if (needsResolve)
 		glRaytracingLightingUploadResolveConstants();
@@ -5789,6 +5928,16 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	if (!diagnostic)
 		g_glRaytracingCmd.profile.End(g_glRaytracingCmd.cmdList.Get(), P01_DISPATCH);
 
+    if(ticket){
+        g_glRaytracingCmd.profile.Begin(p04cl,ULA03A_PROBE);
+        auto probe=rays;probe.Width=32;probe.Height=18;
+        // Disjoint stores to each pair. No diagnostic output to the frame.
+        for(unsigned path=3;path<=4;++path){
+            p04cl->SetComputeRoot32BitConstant(4,path,1);
+            p04cl->DispatchRays(&probe);
+        }
+        p04cl->SetComputeRoot32BitConstant(4,0u,1);
+    }
     if(sampleP04){
         D3D12_RESOURCE_BARRIER sync{};
         sync.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;sync.UAV.pResource=p04.gpu.resource.Get();
@@ -5806,16 +5955,19 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
         p04cl->SetComputeRoot32BitConstant(4,0u,1);
         for(auto& x:p04.transitions)std::swap(x.Transition.StateBefore,x.Transition.StateAfter);
         if(!p04.transitions.empty())p04cl->ResourceBarrier(UINT(p04.transitions.size()),p04.transitions.data());
+    }
+    if(sampleP04 || ticket){
         D3D12_RESOURCE_BARRIER barrier{};
         barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         barrier.Transition.pResource=p04.gpu.resource.Get();
         barrier.Transition.StateBefore=D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         barrier.Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
         p04cl->ResourceBarrier(1,&barrier);
-        p04cl->CopyBufferRegion(p04.cpu.resource.Get(),0,p04.gpu.resource.Get(),0,p04Bytes);
+        p04cl->CopyBufferRegion(p04.cpu.resource.Get(),0,p04.gpu.resource.Get(),0,ticket?auditBytes:p04Bytes);
         std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
         p04cl->ResourceBarrier(1,&barrier);
     }
+    if(ticket)g_glRaytracingCmd.profile.End(p04cl,ULA03A_PROBE);
     D3D12_RESOURCE_BARRIER uav = {};
     uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
     uav.UAV.pResource = primaryOutput;
@@ -5989,6 +6141,12 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
     }
 
     if (!glRaytracingEndCmd())return false;
+    if(ticket){
+        p04.stamp=QD3D12_CurrentProfileStamp();p04.auditTicket=ticket;
+        QD3D12_P01Sample("ula03a_issued",1);
+        QD3D12_P01Sample("ula03a_ticket",ticket);
+        QD3D12_P01Sample("ula03a_world",DW_Spatial::snapshot().count);
+    }
     if(sampleP04){p04.pending=true;QD3D12_P01Sample("p04c_issued",1);}
 
 	// The DXR and compatibility renderer command lists use the same D3D12
