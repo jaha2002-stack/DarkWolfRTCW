@@ -30,6 +30,7 @@ static void update(const DW_ULA::Frame& frame,const DW_Events::View& events,cons
         const auto& s=events.entries[i].value;moving.set(i,s.pos,s.radius);
     }
     moving.finish(events.count);
+    if(!QD3D12_P01Enabled())return;
     QD3D12_P01Sample("ula03_static_dirty",stationary.dirty);
     QD3D12_P01Sample("ula03_event_dirty",moving.dirty);
     // Amortized reference probes. These are world queries, not G-buffer samples.

@@ -7,6 +7,13 @@
 // The two outer slabs on each axis cover the infinite tails. No PVS dependency.
 namespace DW_Spatial {
 using Word=std::uint32_t;
+struct Runtime {int registry,cluster;bool hdr;};
+// A normal SP launch has no diagnostic environment or F-key configuration.
+inline Runtime runtime(bool telemetry,bool supported,int requested,int spatial,bool hdr){
+    if(!supported)return {0,0,false};
+    if(!telemetry)return {2,1,true};
+    return {requested,requested==2?spatial:0,requested==2 && spatial==1 && hdr};
+}
 inline int& mode(){static int value=0;return value;}
 template<int N,int S,int Width> struct Grid {
     static_assert(N%32==0 && S%2==0,"word and origin alignment");
