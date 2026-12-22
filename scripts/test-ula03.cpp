@@ -41,7 +41,9 @@ static void compare(Scene& scene,Ball* lights,int n,float* p){
     assert(ref==fast);
 }
 static void testPages();
+#include "ula04_tests.inl"
 int main(){
+    testTemporal();
     for(int stale=0;stale<=4;++stale){
         auto clean=runtime(false,true,stale,stale,false);
         auto f2=runtime(true,true,2,1,true);

@@ -53,6 +53,7 @@ using Microsoft::WRL::ComPtr;
 #include "dw_p02_gloss_mips.h"
 #include "dw_p04a_metrics.h"
 #include "../game/dw_ula03.h"
+#include "../game/dw_ula04.h"
 #include <cstddef>
 
 
@@ -330,7 +331,9 @@ void QD3D12_P01SampleAt(const char* metric, double value, QD3D12ProfileStamp sta
 {
 	if (FILE* file = QD3D12_P01Telemetry())
 	{
-		static const bool soak = QD3D12_EnvFlag("DARKWOLF_P02_SOAK");
+		if(metric[0]=='g' && !strcmp(metric,"gpu_frame_queue_ms"))
+            DW_Temporal::submit(unsigned(stamp.frame),value);
+        static const bool soak = QD3D12_EnvFlag("DARKWOLF_P02_SOAK");
 		// Use an odd stride so sampling also covers both phases of the default BLAS build interval.
 		if (soak && stamp.frame > 3000 && stamp.frame % 31 != 0 &&
 			strcmp(metric, "local_vram_bytes") != 0 && strcmp(metric, "local_vram_budget_bytes") != 0)
