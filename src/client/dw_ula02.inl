@@ -37,7 +37,8 @@ static void report(const char* path,const Text& data){
 }
 static void load(const char* mapname){
     clearWorld();
-    if(!mapname || !Cvar_VariableIntegerValue("dw_ald") || !QD3D12_P01Enabled() ||
+    const bool diag=QD3D12_P01Enabled();
+    if(!mapname || (diag?!Cvar_VariableIntegerValue("dw_ald"):ULAProfile().registry!=2) ||
        !com_sv_running || !com_sv_running->integer || Cvar_VariableIntegerValue("g_gametype")!=GT_SINGLE_PLAYER)return;
     if(!catalogOK()){Com_Printf("ULA02_INVALID_SCHEMA\n");return;}
     const unsigned start=unsigned(Sys_Milliseconds());
@@ -63,7 +64,7 @@ static void load(const char* mapname){
     for(const auto& profile:library)
         out<<"PROFILE "<<profile.key<<'@'<<profile.revision<<" shape="<<profile.shape<<" units="<<profile.units<<" policy="<<profile.policy<<"\n";
     std::map<Text,Text> paths;
-    if(!campaignDone){
+    if(diag && !campaignDone){
         char** maps=FS_ListFiles("maps",".bsp",&n);
         if(maps){
             for(int i=0;i<n;++i){
@@ -83,6 +84,7 @@ static void load(const char* mapname){
         ++ok;
         if(row.first==key)active=std::move(w);
     }
+    if(!diag)return;
     report(campaignDone?"ula02/reload.txt":"ula02/campaign.txt",out.str());
     campaignDone=campaignDone || (ok>0 && !failed);
     Com_Printf("ULA02_LOAD map=%s valid=%d failed=%d rules=%u groups=%u solar=%d ms=%u\n",
@@ -91,6 +93,7 @@ static void load(const char* mapname){
 // Only a join hint. Never suppress a second owner because of a coincident position.
 static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
     if(active.name.empty())return;
+    const bool diag=QD3D12_P01Enabled();
     U signature=0;bool drift=false;
     QD3D12_P01Sample("ula02_overlay",Cvar_VariableIntegerValue("dw_anchors"));
     for(int i=0;i<snapshot.count;++i){
@@ -106,7 +109,7 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
     QD3D12_P01Sample("ula02_id_drift",!reset && !churn && (drift || signature!=previousSet));
     QD3D12_P01Sample("ula02_sun",active.suns);
     if(reset || churn || snapshot.changed){
-        if(reset)Com_Printf("ULA02C_ROUTE map=%s registry=%d adapter=%d dense=%d count=%d\n",
+        if(diag && reset)Com_Printf("ULA02C_ROUTE map=%s registry=%d adapter=%d dense=%d count=%d\n",
             active.name.c_str(),DW_ULA::Capacity,DW_StaticLight::Capacity,int(DW_ULA::legacyRoute(snapshot.count)),snapshot.count);
         matched=ambiguous=0;
         std::map<int,int> multiplicity;
@@ -121,14 +124,14 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
             if(link[owner]>=0 && multiplicity[link[owner]]!=1)link[owner]=-2;
             matched+=link[owner]>=0;ambiguous+=link[owner]==-2;
         }
-        if(reset || churn){
+        if(diag && (reset || churn)){
             Com_Printf("ULA02_JOIN map=%s epoch=%llu confirmed=%d matched=%d ambiguous=%d newDirect=0\n",
                 active.name.c_str(),static_cast<unsigned long long>(snapshot.epoch),snapshot.count,matched,ambiguous);
             nextID=0;
         }
     }
     // Bound console writes, including the first frame on a dense map.
-    for(int j=0;j<2 && nextID<snapshot.count;++j){
+    for(int j=0;diag && j<2 && nextID<snapshot.count;++j){
         const auto& l=snapshot.lights[nextID++];const auto& s=l.state;
         Com_Printf("ULA02_ID %llu:%d:%llu profile=stationary@1 bspHint=%d xyz=%.3f,%.3f,%.3f r=%.3f rgb=%.4f,%.4f,%.4f\n",
             static_cast<unsigned long long>(l.id.epoch),l.id.owner,static_cast<unsigned long long>(l.id.generation),linkHint[l.id.owner],s.origin[0],s.origin[1],s.origin[2],s.radius,s.color[0],s.color[1],s.color[2]);
@@ -142,13 +145,14 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
     QD3D12_P01Sample("ula02d_effect_end",effects.ended);
     QD3D12_P01Sample("ula02d_effect_invalid_total",effects.invalid);
     QD3D12_P01Sample("ula02d_effect_dropped_total",effects.dropped);
-    for(int i=effects.count-effects.born;i<effects.count;++i){
+    if(diag)for(int i=effects.count-effects.born;i<effects.count;++i){
         const auto& e=effects.live[i];
         Com_Printf("ULA02D_IMPACT epoch=%llu id=%llu weapon=%d start=%d duration=%d xyz=%.1f,%.1f,%.1f radius=%.1f rgb=%.3f,%.3f,%.3f local=%d profile=impact@1 activated=0\n",
             static_cast<unsigned long long>(snapshot.epoch),static_cast<unsigned long long>(e.id),e.weapon,e.start,e.duration,
             e.origin[0],e.origin[1],e.origin[2],e.radius,e.rgb[0],e.rgb[1],e.rgb[2],int(e.local));
     }
     const auto& live=dynamicRegistry.publish(snapshot.epoch,snapshot.time,pending);
+    if(!diag){previousSet=signature;previousEpoch=snapshot.epoch;return;}
     if(live.rocketBorn || presentation.bridged || presentation.missing){
         for(int i=0;i<live.count;++i){
             const auto& entry=live.entries[i];const auto& r=entry.value;

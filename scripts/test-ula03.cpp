@@ -42,6 +42,16 @@ static void compare(Scene& scene,Ball* lights,int n,float* p){
 }
 static void testPages();
 int main(){
+    for(int stale=0;stale<=4;++stale){
+        auto clean=runtime(false,true,stale,stale,false);
+        auto f2=runtime(true,true,2,1,true);
+        assert(clean.registry==2 && clean.cluster==1 && clean.hdr);
+        assert(clean.registry==f2.registry && clean.cluster==f2.cluster && clean.hdr==f2.hdr);
+        assert(!runtime(false,false,stale,1,true).registry);
+        assert(!runtime(true,false,stale,1,true).hdr);
+    }
+    assert(!runtime(true,true,1,1,true).cluster && !runtime(true,true,2,2,true).hdr);
+    puts("ULA03 native SP and F2 parity, inactive paths and stale settings PASS");
 #ifdef _WIN32
     warpFog();
 #endif

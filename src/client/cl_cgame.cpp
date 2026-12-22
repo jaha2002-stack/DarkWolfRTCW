@@ -86,6 +86,15 @@ static int dwStaticLightCount=0,dwLightProbeMode=0,dwStaticSuppressed=0;
 static bool dwLightProbeReady=false;
 extern bool QD3D12_P01Enabled();
 extern void QD3D12_P01Sample(const char*,double);
+static DW_Spatial::Runtime ULAProfile(){
+    const bool diagnostic=QD3D12_P01Enabled();
+    const bool supported=com_sv_running && com_sv_running->integer &&
+        Cvar_VariableIntegerValue("g_gametype")==GT_SINGLE_PLAYER &&
+        Cvar_VariableIntegerValue("r_dxr") && !Cvar_VariableIntegerValue("r_smp") &&
+        !Cvar_VariableIntegerValue("dw_p04Audit");
+    return DW_Spatial::runtime(diagnostic,supported,Cvar_VariableIntegerValue("dw_ula"),
+        Cvar_VariableIntegerValue("dw_cluster"),Cvar_VariableIntegerValue("dw_hdrRecovery")==1);
+}
 #include "dw_ula02.inl"
 #include "dw_ula03.inl"
 namespace {
@@ -115,9 +124,9 @@ void ULAReset(){
 const DW_ULA::Frame* ULAScene(const refdef_t* fd){
     if(!ulaCollected || !fd || (fd->rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)))return nullptr;
     ulaCollected=false;
-    int mode=Cvar_VariableIntegerValue("dw_ula");
+    int mode=ULAProfile().registry;
     if(mode!=4)ULAStop();
-    if(!mode || !QD3D12_P01Enabled())return nullptr;
+    if(!mode)return nullptr;
     const unsigned now=unsigned(Sys_Milliseconds());
     if(mode==4){
         if(ulaPhase<0)ulaStart=now;
@@ -151,7 +160,7 @@ const DW_ULA::Frame* ULAScene(const refdef_t* fd){
     const bool ok=ulaRegistry.publish(dwStaticLights,dwStaticLightCount,cl.serverId,fd->time,ulaFrame);
     const auto& snap=ulaFrame;
     const bool parity=ok && snap.matches(dwStaticLights,dwStaticLightCount);
-    auto receivers=parity?snap.select(DW_ULA::Pass::Direct,fd->vieworg):DW_ULA::Selection{};
+    auto receivers=parity && QD3D12_P01Enabled()?snap.select(DW_ULA::Pass::Direct,fd->vieworg):DW_ULA::Selection{};
     const auto elapsed=std::chrono::duration<double,std::milli>(UClock::now()-start).count();
     QD3D12_P01Sample("ula_cpu_ms",elapsed);
     QD3D12_P01Sample("ula_rejected",!ok);
@@ -164,7 +173,7 @@ const DW_ULA::Frame* ULAScene(const refdef_t* fd){
     QD3D12_P01Sample("ula_retired",snap.retired);
     QD3D12_P01Sample("ula_epoch",double(snap.epoch));
     QD3D12_P01Sample("ula_serial",double(snap.serial));
-    if(snap.count && (snap.born || snap.serial%300==0)){
+    if(QD3D12_P01Enabled() && snap.count && (snap.born || snap.serial%300==0)){
         const auto& l=snap.lights[0];const auto& s=l.state;
         Com_Printf("ULA01_ROUTE map=%s count=%d epoch=%llu owner=%d gen=%llu xyz=%.2f,%.2f,%.2f radius=%.2f physical=%llu transform=%llu parity=1\n",
             cl.mapname,snap.count,snap.epoch,s.entity,l.id.generation,s.origin[0],s.origin[1],s.origin[2],s.radius,l.physical,l.transform);
@@ -188,7 +197,7 @@ static void CL_DWBeginLightProbe()
         return;
     dwLightProbeMode=Cvar_VariableIntegerValue("dw_p02LightSource");
     if(dwLightProbeMode!=1)return;
-    DW_ALDR::observing=!DW_ALDR::active.name.empty() && Cvar_VariableIntegerValue("dw_ula")==2;
+    DW_ALDR::observing=DW_ALDR::watch;
     DW_ALDR::pending.clear();
     dwStaticLightCount=SV_DWCollectStationaryLights(dwStaticLights,DW_ALDR::observing?DW_ULA::Capacity:DW_StaticLight::Capacity,cl.snap.ps.clientNum,
         DW_ALDR::observing?&DW_ALDR::pending:nullptr);
@@ -1039,7 +1048,7 @@ public:
 			}
 			static int lastLog=-1000;
 			const int now=Sys_Milliseconds();
-			if(Cvar_VariableIntegerValue("logfile") && now-lastLog>=1000){
+			if(QD3D12_P01Enabled() && Cvar_VariableIntegerValue("logfile") && now-lastLog>=1000){
 				lastLog=now;
 				Com_Printf("P02B7J3_STATIC count=%d replaced=%d mode=%d\n",dwStaticLightCount,dwStaticSuppressed,dwLightProbeMode);
 			}
@@ -1047,7 +1056,7 @@ public:
 		}
         CL_P03DStageBrushes(fd);
 		re.RenderScene(fd);
-        if(ula)DW_ALDR::overlay(*ula,fd);
+        if(ula && QD3D12_P01Enabled())DW_ALDR::overlay(*ula,fd);
 	}
 
 	virtual void R_SetColor(const float* rgba) override
@@ -1498,11 +1507,12 @@ CL_CGameRendering
 */
 void CL_CGameRendering( stereoFrame_t stereo ) {
     // Impact events can precede R_ClearScene. Count over the entire CGame call.
-    DW_ALDR::watch=!DW_ALDR::active.name.empty() && Cvar_VariableIntegerValue("dw_ula")==2 && QD3D12_P01Enabled();
+    const auto profile=ULAProfile();
+    DW_ALDR::watch=profile.registry==2 && !DW_ALDR::active.name.empty() &&
+        !clc.demoplaying && clc.serverAddress.type==NA_LOOPBACK;
     DW_ALDR::impacts=DW_ALDR::panzerHits=DW_ALDR::noLocalLight=DW_ALDR::submitted=0;
-    DW_Spatial::mode()=DW_ALDR::watch?Cvar_VariableIntegerValue("dw_cluster"):0;
-    DW_Spatial::recover()=DW_Spatial::mode()==1 && Cvar_VariableIntegerValue("dw_hdrRecovery")==1 &&
-        !Cvar_VariableIntegerValue("dw_p04Audit") && !Cvar_VariableIntegerValue("r_smp");
+    DW_Spatial::mode()=DW_ALDR::watch?profile.cluster:0;
+    DW_Spatial::recover()=DW_ALDR::watch && profile.hdr;
     DW_Spatial::snapshot().count=0;
     DW_ALDR::presentation.begin();
     if(!DW_ALDR::watch)DW_ALDR::effects.reset();
