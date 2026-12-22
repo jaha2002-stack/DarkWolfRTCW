@@ -98,6 +98,19 @@ static void testPages(){
     q.route=8;q.fast.tag=q.full.tag=5;q.displayDelta=.003f;d.add(q,4);
     assert(d.compared==1 && d.routes[8]==1 && d.displayPeak==.003f);
     q.stamp=2;d.add(q,4);assert(d.staleDense==1 && d.receivers==3);
+    Sphere list[2]={{{1,0,0},10},{{0,0,0},20}};
+    Sphere at={{.25f,0,0},64};
+    assert(!submitted(at,list,0) && !submitted(at,list,1) && submitted(at,list,2));
+    at.xyz[0]=.2501f;assert(!submitted(at,list,2));
+    Summary w{};Pair r{};
+    r.stamp=r.stampD=12;r.route=11;r.world.tag=r.reference.tag=r.fast.tag=r.full.tag=13;
+    r.routed=r.absent=3;r.visible=1;r.blocked=65537;r.selected=r.firstVisible=2048;
+    r.traceState=2;r.applied=1;r.world.rgb[2]=.002f;w.add(r,12);
+    assert(!w.wrong && !w.pickErrors && w.zero==1 && w.partial==1 && w.blocked==1 &&
+        w.adjusted==1 && w.applied==1 && w.routes[11]==1 && w.changed==0);
+    r.selected=3;w.add(r,12);r.selected=2048;r.stampD=10;w.add(r,12);
+    assert(w.pickErrors==2);
+    puts("ULA.03D matching boundary, raw occlusion, selection mismatch and stale audit PASS");
     Summary c{};
     Pair t{};t.route=10;t.stamp=8;t.fast.tag=t.full.tag=t.reference.tag=t.world.tag=9;
     t.routed=t.absent=2;t.visible=t.blocked=1;t.world.rgb[0]=.1f;

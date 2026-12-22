@@ -72,7 +72,15 @@ namespace DW_Spatial {
 struct Sphere {float xyz[3],radius;};
 struct Snapshot {Sphere lights[2048];float rgb[2048][3]; unsigned count;};
 inline Snapshot& snapshot(){static Snapshot s{};return s;}
-// Paginate only the diagnostic copy. Scene slots, fill and draw order stay intact.
+// Match against actual submitted centres, excluding camera fill. Rebuild for every view.
+inline bool submitted(const Sphere& l,const Sphere* scene,unsigned count){
+    for(unsigned j=0;j<count;++j){
+        float d=0;
+        for(int k=0;k<3;++k){float x=l.xyz[k]-scene[j].xyz[k];d+=x*x;}
+        if(d<=.0625f)return true;
+    }
+    return false;
+}
 struct Pages {
     Scene page[8];
     void build(const Snapshot& s,float scale){
@@ -93,13 +101,14 @@ struct Pair {Result fast,full;unsigned inside,tail,miss,absent;
     unsigned stamp,route;float baseDelta,displayDelta;
     Result reference,world;
     unsigned routed,visible,blocked,firstVisible;
-    Result scratch;
+    unsigned selected,traceState,applied,stampD;
 };
 inline bool& recover(){static bool on=false;return on;}
 static_assert(sizeof(Pair)==128 && sizeof(Sphere)==16,"ULA03A readback layout");
 struct Summary {
     unsigned compared=0,invalid=0,missing=0,mismatch=0,inside=0,tail=0,miss=0,absent=0;
     unsigned evaluated=0,stale=0,routed=0,visible=0,blocked=0,wrong=0,changed=0,controls=0,drift=0,major=0;
+    unsigned pickErrors=0,traced=0,partial=0,bypass=0,applied=0,selected=0,zero=0,adjusted=0;
     float displayShift=0;
     void compareWorld(const Pair& p,unsigned ticket){
         if(p.reference.tag!=p.world.tag || (p.world.tag!=ticket && p.world.tag!=(ticket|1u))){++stale;return;}
@@ -111,22 +120,27 @@ struct Summary {
             float d=255.f*std::abs(a-b);if(d>delta)delta=d;
         }
         ++evaluated;
-        if(p.routed!=(p.absent&65535u)||p.visible+p.blocked>p.routed)++wrong;
-        routed+=p.routed;visible+=p.visible;blocked+=p.blocked;
+        if(p.routed!=(p.absent&65535u)||p.visible+(p.blocked&65535u)+(p.blocked>>16)>p.routed)++wrong;
+        routed+=p.routed;visible+=p.visible;
+        blocked+=p.blocked&65535u;partial+=p.blocked>>16;
+        if(p.stampD!=ticket || p.selected!=p.firstVisible || p.traceState>3 || p.applied>1)++pickErrors;
+        selected+=p.selected!=0;traced+=p.traceState==1||p.traceState==2;
+        bypass+=p.traceState==3;zero+=p.traceState==2;applied+=p.applied;
+        adjusted+=delta>.01f;
         if(!p.routed){++controls;drift+=delta>.01f;}
         else {changed+=delta>1.5f;major+=delta>5.f;if(delta>displayShift)displayShift=delta;}
     }
-    unsigned routes[11]{},receivers=0,staleDense=0,baseRejected=0;
+    unsigned routes[12]{},receivers=0,staleDense=0,baseRejected=0;
     float peak=0,basePeak=0,displayPeak=0;
     void add(const Pair& p,unsigned ticket){
-        if(p.stamp!=ticket || p.route>=11){++staleDense;return;}
+        if(p.stamp!=ticket || p.route>=12){++staleDense;return;}
         ++routes[p.route];compareWorld(p,ticket);
         if(p.route>=2){
             ++receivers;
             inside+=p.inside;tail+=p.tail;miss+=p.miss;absent+=(p.absent&65535u);
         }
         if(p.route==9 && !(p.baseDelta<=2.f/255.f))++baseRejected;
-        if(p.route==8 || p.route==10){
+        if(p.route==8 || p.route==10 || p.route==11){
             if(p.baseDelta>basePeak)basePeak=p.baseDelta;
             if(p.displayDelta>displayPeak)displayPeak=p.displayDelta;
         }

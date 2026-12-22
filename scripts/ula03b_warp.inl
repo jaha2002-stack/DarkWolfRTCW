@@ -49,18 +49,43 @@ void ULA03Mask(uint row,out uint4 lo,out uint4 hi){
 }
 float3 ApplyOutputPost(float3 x){return x;}
 )";
+    shader+=slice(ray,"float3 ULA03DExchange(","\n)DXRHLSL");
     shader+=slice(ray,"uint ULA03CNext(","uint4 ULA03ADense(");
     shader+=R"(
 bool checkGuard(float3 radiance,float3 reference){
 )";
-    shader+=slice(ray,"        float3 rounded=f16tof32(","        if(all(isfinite(radiance)) && all(radiance<=65504.0) && delta<=");
+    shader+=slice(ray,"        float3 rounded=f16tof32(","        bool reconstructed=false;");
     shader+=R"(
     return compatible && delta<=1.5/255.0;
+}
+bool reconstruction(float3 foggedCode,float3 baseAlbedo){
+    float3 lightingAccum=float3(3,3,3),specularAccum=0,reflection=0,gi=0;
+    float cavity=1,microShadow=1,mapVisibility=1,gLegacyBlend=0;
+    float3 reference=baseAlbedo*lightingAccum;
+    float3 radiance=P02CalibratedRadiance(foggedCode,lightingAccum,specularAccum,1,1,0);
+)";
+    shader+=slice(ray,"        float3 rounded=f16tof32(","        if(all(isfinite(radiance)) && all(radiance<=65504.0) && delta<=");
+    shader+=R"(
+    return reconstructed && delta<=1.5/255.0;
 }
 RWStructuredBuffer<float4> values : register(u0);
 [numthreads(32,1,1)]
 void main(uint3 id:SV_DispatchThreadID){
     uint n=id.x;
+    float3 baseCode=float3(.2,.1,.15);
+    if(!reconstruction(baseCode+.004,baseCode) || reconstruction(baseCode+.02,baseCode)){
+        values[n]=0;return;
+    }
+    uint applied=0;
+    float3 rgb=float3(.3,.4,1.2);
+    float3 target=ULA03DDisplay(rgb,true);
+    float3 safe=ULA03DApply(rgb,2.0,true,target,applied);
+    if(applied!=1u || safe.z>1.2 || safe.x<=rgb.x || any(abs(ULA03DDisplay(safe,true)-target)>1.5/255.0)){
+        values[n]=0;return;
+    }
+    applied=0;
+    float3 refused=ULA03DApply(rgb,.5,true,float3(0,0,0),applied);
+    if(applied!=0u || any(refused!=rgb)){values[n]=0;return;}
     uint cursor=0u,bits=0u;
     uint count=(n&1u)?571u:2048u;
     uint seen=0u,last=0u;
@@ -115,5 +140,6 @@ void main(uint3 id:SV_DispatchThreadID){
         if(n&1)assert(v[2]<=2.f/255 && v[3]>0 && v[3]<=1);
     }
     ctx->Unmap(read.Get(),0);
+    puts("ULA.03D WARP peak limit, FP16 accepted and rejected exchange PASS");
     puts("ULA.03B WARP 16 original fog rejections and 16 recovered EXP/EXP2 cases PASS");
 }

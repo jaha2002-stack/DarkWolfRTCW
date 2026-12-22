@@ -2552,6 +2552,15 @@ static void P04Collect(){
             sample("ula03c_peak_lane",peakLane);
             sample("ula03c_first_visible_plus1",peakSource);
         }
+        sample("ula03d_pick_errors",sum.pickErrors);
+        sample("ula03d_traced",sum.traced);
+        sample("ula03d_partial",sum.partial);
+        sample("ula03d_bypass",sum.bypass);
+        sample("ula03d_applied",sum.applied);
+        sample("ula03d_selected",sum.selected);
+        sample("ula03d_occluded",sum.zero);
+        sample("ula03d_adjusted",sum.adjusted);
+        sample("ula03d_reconstructed",sum.routes[11]);
         sample("ula03c_compat",sum.routes[10]);
         sample("ula03c_evaluated",sum.evaluated);
         sample("ula03c_stale",sum.stale);
@@ -3501,8 +3510,9 @@ float FinalShadowVisibility(float visibility)
     return lerp(1.0, visibility, saturate(gShadowStrength));
 }
 
-float PointLightShadow(float3 worldPos, float3 N, Light light, float3 toLight, float dist, uint2 pixel, uint mask, inout uint blockers)
+float PointLightShadow(float3 worldPos, float3 N, Light light, float3 toLight, float dist, uint2 pixel, uint mask, inout uint blockers,out float rawVisibility)
 {
+    rawVisibility=-1.0;
     if (gShadowsEnabled == 0 || gDynamicLightShadows == 0)
         return 1.0;
     if (dist > max(gShadowMaxDistance, 1.0))
@@ -3542,6 +3552,7 @@ R"DXRHLSL(    float seed = SamplingSeed(pixel, worldPos);
         visibility = min(visibility, (hit == 0u) ? 1.0 : 0.0);
     }
 
+    rawVisibility=visibility;
     return FinalShadowVisibility(visibility);
 }
 
@@ -4041,7 +4052,66 @@ R"DXRHLSL(        p04Result.Store(dst+28,h.hit!=0u?1u:0u);
 // Audit each stationary page against a brute force radius test.
 // A missing position match is a routing observation, not proof of missing energy.
 // Cursor and pending bits are local to one receiver. Never truncate at the scene budget.
-uint ULA03CNext(float3 p,uint count,inout uint cursor,inout uint pending){
+)DXRHLSL",
+R"DXRHLSL(// The strongest missing source replaces a fraction of visibility, never adds a second baked term.
+float ULA03DWeight(Light l,float3 p,float3 n){
+    float3 d=l.position-p;
+    float r=max(l.radius*max(gDynamicLightRadiusScale,.01),.01);
+    float dd=dot(d,d);
+    if(dd>=r*r || dd<=1e-6)return 0;
+    float distanceToLight=sqrt(dd);
+    float cosine=saturate((dot(n,d/distanceToLight)+.35)/1.35);
+    float falloff=saturate(1-distanceToLight/r);
+    return dot(max(l.color,0.0),float3(.2126,.7152,.0722))*falloff*falloff*cosine*max(gDynamicLightIntensityScale,0.0);
+}
+uint ULA03DPick(float3 p,float3 n,out float best){
+    best=0;
+    uint chosen=0;
+    if((gIndependentAlbedoPad.y&0x40000000u)==0u || !all(isfinite(p)))return 0;
+    uint count=min(gIndependentAlbedoPad.y&65535u,2048u);
+    uint3 cell=(uint3)clamp(floor(p/128.0)+16.0,0.0,31.0);
+    [loop] for(uint base=0;base<count;base+=256u){
+        uint row=96u+(base>>8u)*96u;
+        Light x=gLights[257u+row+cell.x];
+        uint4 lo=uint4(asuint(x.normal),x.type),hi=asuint(float4(x.axisU,x.halfWidth));
+        uint4 a,b,c,d;
+        ULA03Mask(row+32u+cell.y,a,b);
+        ULA03Mask(row+64u+cell.z,c,d);
+        lo&=a&c;hi&=b&d;
+        if(!any(lo) && !any(hi))continue;
+        [unroll] for(uint w=0;w<8u;++w){
+            uint bits=w<4u?lo[w&3u]:hi[w&3u];
+            [loop] while(bits!=0u){
+                uint slot=base+32u*w+firstbitlow(bits);bits&=bits-1u;
+                if(slot>=count)continue;
+                float score=ULA03DWeight(gLights[1121u+slot],p,n);
+                if(score>best){best=score;chosen=slot+1u;}
+            }
+        }
+    }
+    return chosen;
+}
+float3 ULA03DExchange(float3 linearRGB,float factor){
+    // No extra peak above display white and no amplification of existing over-range channels.
+    float cap=max(1.0,max(linearRGB.x,max(linearRGB.y,linearRGB.z)));
+    return min(linearRGB*clamp(factor,.992,1.008),cap);
+}
+float3 ULA03DDisplay(float3 rgb,bool compat){
+    float3 rounded=f16tof32(f32tof16(clamp(rgb,0.0,65504.0)));
+    return compat?saturate(ApplyOutputPost(P02EncodeLinearRGB(rounded))):P02HDRToSDR(rounded);
+}
+float3 ULA03DApply(float3 rgb,float factor,bool compat,float3 reference,inout uint applied){
+    if(factor==1.0)return rgb;
+    float3 trial=ULA03DExchange(rgb,factor);
+    float3 display=ULA03DDisplay(trial,compat);
+    if(all(isfinite(trial)) && all(abs(display-reference)<=1.5/255.0) &&
+       all(abs(display-ULA03DDisplay(rgb,compat))<=1.5/255.0)){
+        applied=1u;return trial;
+    }
+    return rgb;
+}
+)DXRHLSL",
+R"DXRHLSL(uint ULA03CNext(float3 p,uint count,inout uint cursor,inout uint pending){
     uint3 cell=(uint3)clamp(floor(p/128.0)+16.0,0.0,31.0);
     [loop] while(pending==0u && cursor<count){
         uint row=96u+(cursor>>8u)*96u;
@@ -4110,6 +4180,9 @@ void RayGen()
     uint dstRGB=dstPair+(p04Pass==5u?112u:(p04Pass==4u?16u:0u));
     uint dstDisplay=dstPair+(p04Pass==5u?80u:64u);
     uint4 extra=0;
+    float bestReference=0;
+    uint4 selection=uint4(0,0,0,ticket);
+    if(p04Pass==3u)p04Result.Store4(dstPair+112u,selection);
     if(p04Pass>=4u)p04Result.Store4(dstDisplay,uint4(0,0,0,ticket));
     if(auditPair){
         uint seed=ticket>>1;
@@ -4189,7 +4262,7 @@ void RayGen()
     if (depthSample <= 0.0 || depthSample >= 1.0)
     {
         // ULA03A_BEGIN
-        if(auditPair){p04Result.Store4(dstRGB,uint4(0u,0u,0u,ticket));return;}
+        if(auditPair){if(p04Pass!=5u)p04Result.Store4(dstRGB,uint4(0u,0u,0u,ticket));return;}
         // ULA03A_END
         float3 background = NeedsResolvePass() ? albedoSample.rgb : ApplyOutputPost(albedoSample.rgb);
         gOutputTex[pixel] = (gDebugEffect == 8) ? 0.0 : (gIndependentAlbedo!=0?float4(P02DecodeRGB(background),0.0):float4(background, albedoSample.a));
@@ -4221,7 +4294,7 @@ R"DXRHLSL(    bool tagged=payload<0x40000000u;
     // color. The DXR light response must converge to the same clear color.
     if(fixedFog && fogQ==255u){
         // ULA03A_BEGIN
-        if(auditPair){p04Result.Store4(dstRGB,uint4(0u,0u,0u,ticket));return;}
+        if(auditPair){if(p04Pass!=5u)p04Result.Store4(dstRGB,uint4(0u,0u,0u,ticket));return;}
         // ULA03A_END
         gOutputTex[pixel]=float4(P02DecodeRGB(baseAlbedo),0.0);
         return;
@@ -4486,16 +4559,19 @@ R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
                 // An eye-mounted emitter can be inside the local player's head.
                 // Other lights still trace the player's world-model shadow.
                 uint mask = (i == gCameraFillIndex) ? 0x7Fu : 0xFFu;
+                float rawVisibility=-1;
                 if (ndl > 0.0001 && atten > 0.0)
-                    shadow = PointLightShadow(worldPos, N, light, toCenter, dist, pixel, mask, pointLightBlockers);
+                    shadow = PointLightShadow(worldPos, N, light, toCenter, dist, pixel, mask, pointLightBlockers,rawVisibility);
                 debugShadow = min(debugShadow, shadow);
                 float pointWeight = intensity * atten * ndl;
-                if(supplemental && ndl>0.0001 && atten>0.0){
-                    if(shadow<=0.0)extra.z++;
-                    else if(any(light.color*pointWeight*shadow*sceneGain>0.0)){
-                        extra.y++;
-                        if(extra.w==0u)extra.w=sourceIndex-1120u;
-                    }
+                if(supplemental){
+                    // Reference only. Do not let a probe add energy to the baseline.
+                    float score=ULA03DWeight(light,worldPos,N);
+                    if(score>bestReference){bestReference=score;extra.w=sourceIndex-1120u;}
+                    if(rawVisibility==0.0)extra.z++;
+                    else if(rawVisibility==1.0)extra.y++;
+                    else if(rawVisibility>0.0)extra.z+=65536u;
+                    continue;
                 }
                 if (!splitCamera){
                     float3 contribution=light.color*(pointWeight*shadow*sceneGain);
@@ -4597,6 +4673,27 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
         return;
     }
     if(p04Pass==5u)p04Result.Store4(dstPair+96u,extra);
+    float exchange=1.0;
+    if(p04Pass!=5u && (gIndependentAlbedoPad.y&0x40000000u)!=0u && geoFlag!=GEOMETRY_FLAG_UNLIT){
+        float best;
+        selection.x=ULA03DPick(worldPos,N,best);
+        if(selection.x!=0u){
+            selection.y=3u;
+            if((hdrPixel || expCandidate) && !firstPersonViewModel && best>0.0001){
+                Light candidate=gLights[1120u+selection.x];
+                float3 deltaPos=candidate.position-worldPos;
+                uint blockers=0;
+                float raw;
+                float vis=PointLightShadow(worldPos,N,candidate,deltaPos,length(deltaPos),pixel,255u,blockers,raw);
+                if(raw>=0.0){
+                    selection.y=raw==0.0?2u:1u;
+                    float share=best/max(mapLightEnergy+ambientEnergy+best,.001);
+                    exchange=1.0+clamp((vis-mapVisibility)*share,-.008,.008);
+                }
+            }
+        }
+        if(p04Pass==3u)p04Result.Store4(dstPair+112u,selection);
+    }
     // Fill brightens the existing shading and uses the map's RT visibility.
     // A camera-relative emitter must not produce its own moving shadows here.
     lightingAccum += ambientFill * mapVisibility;
@@ -4631,19 +4728,39 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
             err=abs(resolved-saturate(ApplyOutputPost(P02EncodeLinearRGB(oldLinear))));
             delta=max(err.x,max(err.y,err.z));
         }
+        bool reconstructed=false;
+        float3 target=saturate(ApplyOutputPost(P02EncodeLinearRGB(oldLinear)));
+        if(delta>1.5/255.0 && all(isfinite(radiance)) && all(radiance<=65504.0)){
+            // Retain a quarter of the reconstructed base after raster quantization.
+            // Match the original cavity order and include GI/reflection exactly once.
+            float3 corrected=lerp(foggedCode,baseAlbedo,.75);
+            float3 local=lerp(corrected,corrected*cavity,.35)*microShadow;
+            float3 rt2=max(local*lightingAccum+specularAccum+reflection+gi,corrected*.15);
+            radiance=P02DecodeRGB(lerp(rt2,corrected*mapVisibility,saturate(gLegacyBlend))*max(gExposure,.001));
+            resolved=ULA03DDisplay(radiance,true);
+            err=abs(resolved-target);
+            delta=max(err.x,max(err.y,err.z));
+            compatible=true;reconstructed=true;
+        }
         if(all(isfinite(radiance)) && all(radiance<=65504.0) && delta<=1.5/255.0){
+            if(exchange!=1.0){
+                radiance=ULA03DApply(radiance,exchange,compatible,target,selection.z);
+                resolved=ULA03DDisplay(radiance,compatible);
+                err=abs(resolved-target);delta=max(err.x,max(err.y,err.z));
+                if(p04Pass==3u)p04Result.Store4(dstPair+112u,selection);
+            }
             if(p04Pass>=4u)p04Result.Store4(dstDisplay,uint4(asuint(resolved),ticket|1u));
             if(auditPair){
-                p04Result.Store4(dstRGB,uint4(asuint(radiance),ticket|1u));
+                if(p04Pass!=5u)p04Result.Store4(dstRGB,uint4(asuint(radiance),ticket|1u));
                 if(p04Pass==3u && route>=2u)
-                    p04Result.Store4(dstPair+48u,uint4(ticket,compatible?10u:8u,asuint(baseDelta),asuint(delta)));
+                    p04Result.Store4(dstPair+48u,uint4(ticket,reconstructed?11u:(compatible?10u:8u),asuint(baseDelta),asuint(delta)));
             }else gOutputTex[pixel]=float4(radiance,compatible?3.0:1.0);
             return;
         }
     }
     if(p04Pass==3u)p04Result.Store4(dstPair+48u,uint4(ticket,route,asuint(baseDelta),0u));
         // ULA03A_BEGIN
-        if(auditPair && !hdrPixel)p04Result.Store4(dstRGB,uint4(0u,0u,0u,ticket));
+        if(auditPair && !hdrPixel)if(p04Pass!=5u)p04Result.Store4(dstRGB,uint4(0u,0u,0u,ticket));
         // ULA03A_END
 )DXRHLSL",
 R"DXRHLSL(    float3 finalColor;
@@ -4657,9 +4774,13 @@ R"DXRHLSL(    float3 finalColor;
             float cavityFactor=lerp(1.0,cavity,0.35)*microShadow;
             float3 radiance=P02CalibratedRadiance(calibratedBase,lightingAccum,
                 specularAccum,cavityFactor,mapVisibility,gLegacyBlend);
+            if(exchange!=1.0 && all(isfinite(radiance)) && all(radiance<=65504.0)){
+                radiance=ULA03DApply(radiance,exchange,false,ULA03DDisplay(radiance,false),selection.z);
+                if(p04Pass==3u)p04Result.Store4(dstPair+112u,selection);
+            }
         // ULA03A_BEGIN
             if(auditPair){
-                p04Result.Store4(dstRGB,uint4(asuint(radiance),ticket|1u));
+                if(p04Pass!=5u)p04Result.Store4(dstRGB,uint4(asuint(radiance),ticket|1u));
                 if(p04Pass>=4u){
                     float3 outRGB=P02HDRToSDR(f16tof32(f32tof16(clamp(radiance,0.0,65504.0))));
                     if(fixedFog){
@@ -5131,18 +5252,49 @@ static void glRaytracingLightingUploadLights(void)
     const bool due=spatial==1 &&
         QD3D12_P01Enabled() && worldSnapshot.count && !lighting.constants.debugMode &&
         !effects.debugEffect && (++auditState.phase%45u)==1u;
-    if(due){
-        const unsigned ticket=((auditState.phase&0x3fffffffu)+1u)*2u;
+    const bool integrate=DW_Spatial::recover() && worldSnapshot.count && !lighting.constants.debugMode && !effects.debugEffect;
+    if(due || integrate){
+        const unsigned ticket=due?((auditState.phase&0x3fffffffu)+1u)*2u:0u;
         const auto& world=DW_Spatial::snapshot();
         static DW_Spatial::Pages pages{};
         static glRaytracingLight_t rows[auditRows]{};
+        DW_Spatial::Sphere scene[256];
+        for(unsigned j=0;j<lighting.selectedSceneLightCount;++j){
+            const auto& v=lighting.selectedLights[j];
+            scene[j]={{v.position.x,v.position.y,v.position.z},v.radius};
+        }
+        DW_Spatial::Word missing[64]{};
+        unsigned eligible=0;
+        for(unsigned i=0;i<world.count;++i){
+            if(DW_Spatial::submitted(world.lights[i],scene,lighting.selectedSceneLightCount))continue;
+            missing[i/32]|=1u<<(i%32);++eligible;
+        }
+        if(!due && !eligible){
+            if(lighting.selectedLightCount)
+                glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),lighting.selectedLights,
+                    (cluster?ULA03Storage:lighting.selectedLightCount)*sizeof(glRaytracingLight_t));
+            return;
+        }
+        if(due){
+        QD3D12_P01Sample("ula03d_missing",eligible);
         QD3D12_P01Sample("ula03c_world_count",world.count);
         QD3D12_P01Sample("ula03c_submitted",lighting.selectedSceneLightCount);
+        }
         pages.build(world,(std::max)(effects.dynamicLightRadiusScale,.01f));
         std::memcpy(rows,lighting.selectedLights,sizeof(lighting.selectedLights));
         for(unsigned j=0;j<(world.count+255)/256;++j)
             for(int a=0;a<3;++a)for(int k=0;k<32;++k)
-                std::memcpy(&rows[ULA03Storage+j*96+a*32+k],pages.page[j].axis[a][k].bits,32);
+            {
+                auto& row=rows[ULA03Storage+j*96+a*32+k];
+                const auto& mask=pages.page[j].axis[a][k];
+                std::memcpy(&row,mask.bits,32);
+                // Second 32 bytes in each X row exclude already submitted lights.
+                if(!a){
+                    DW_Spatial::Scene::Mask active{};
+                    for(unsigned w=0;w<8;++w)active.bits[w]=mask.bits[w]&missing[j*8+w];
+                    std::memcpy(reinterpret_cast<unsigned char*>(&row)+32,active.bits,32);
+                }
+            }
         for(unsigned i=0;i<world.count;++i){
             auto& l=rows[auditWorld+i];
             const auto& p=world.lights[i];
@@ -5150,7 +5302,7 @@ static void glRaytracingLightingUploadLights(void)
             l.radius=p.radius;l.intensity=1.f;l.type=GL_RAYTRACING_LIGHT_TYPE_POINT;
             l.color.x=world.rgb[i][0];l.color.y=world.rgb[i][1];l.color.z=world.rgb[i][2];
         }
-        pad[1]|=world.count;pad[2]=ticket;
+        pad[1]|=world.count | ((eligible && integrate)?0x40000000u:0u);pad[2]=ticket;
         glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),rows,(auditWorld+world.count)*sizeof(rows[0]));
         return;
     }
