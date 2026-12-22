@@ -41,10 +41,40 @@ float4 ApplyTexCombine(float4 a,float4 b,float4 c,float m,float4 d,float4 e,floa
     shader+=slice(ray,"float P02EncodeLinear(","\n)DXRHLSL");
     shader+=slice(ray,"float P02DecodeCode(","float4 ResolveLabPixel(");
     shader+=R"(
+void ULA03Mask(uint row,out uint4 lo,out uint4 hi){
+    uint page=(row-96u)/96u;
+    lo=uint4(1,0,0,0);
+    hi=uint4(0,0,0,0x80000000u);
+    if(page==1u && row>=96u+96u+64u)lo=0;
+}
+float3 ApplyOutputPost(float3 x){return x;}
+)";
+    shader+=slice(ray,"uint ULA03CNext(","uint4 ULA03ADense(");
+    shader+=R"(
+bool checkGuard(float3 radiance,float3 reference){
+)";
+    shader+=slice(ray,"        float3 rounded=f16tof32(","        if(all(isfinite(radiance)) && all(radiance<=65504.0) && delta<=");
+    shader+=R"(
+    return compatible && delta<=1.5/255.0;
+}
 RWStructuredBuffer<float4> values : register(u0);
 [numthreads(32,1,1)]
 void main(uint3 id:SV_DispatchThreadID){
     uint n=id.x;
+    uint cursor=0u,bits=0u;
+    uint count=(n&1u)?571u:2048u;
+    uint seen=0u,last=0u;
+    [loop] for(uint j=0;j<18u;++j){
+        uint item=ULA03CNext(float3(0,0,0),count,cursor,bits);
+        if(item==count)break;
+        if(item==256u || (seen!=0u && item<=last)){values[n]=0;return;}
+        ++seen;last=item;
+    }
+    float3 code=float3(1.3,.6,.2);
+    if(seen!=((n&1u)?4u:15u) || last!=((n&1u)?512u:2047u) ||
+       !checkGuard(P02DecodeRGB(code),code) || checkGuard(P02DecodeRGB(code),code*.5)){
+        values[n]=0;return;
+    }
     gMotionPad=float4(0,2,0,(n&2u)?8:1);
     gFogReservedARB[0]=float4(0,0,n&1u,0);
     gFogMode=(n&4u)?2:1;

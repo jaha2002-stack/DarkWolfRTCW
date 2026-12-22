@@ -16,11 +16,13 @@ static void update(const DW_ULA::Frame& frame,const DW_Events::View& events,cons
         const auto& s=frame.lights[i].state;stationary.set(i,s.origin,s.radius);
     }
     stationary.finish(frame.count);
+    DW_Spatial::snapshot().count=0;
     if(DW_Spatial::mode()==1 && frame.count>0 && frame.count<=2048){
         auto& out=DW_Spatial::snapshot();
         for(int i=0;i<frame.count;++i){
             const auto& l=frame.lights[i].state;
             out.lights[i]={{l.origin[0],l.origin[1],l.origin[2]},l.radius};
+            for(int k=0;k<3;++k)out.rgb[i][k]=l.color[k];
         }
         out.count=unsigned(frame.count);
     }

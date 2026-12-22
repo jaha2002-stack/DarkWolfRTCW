@@ -70,7 +70,7 @@ using Scene=Grid<256,32,128>;
 
 namespace DW_Spatial {
 struct Sphere {float xyz[3],radius;};
-struct Snapshot {Sphere lights[2048]; unsigned count;};
+struct Snapshot {Sphere lights[2048];float rgb[2048][3]; unsigned count;};
 inline Snapshot& snapshot(){static Snapshot s{};return s;}
 // Paginate only the diagnostic copy. Scene slots, fill and draw order stay intact.
 struct Pages {
@@ -91,22 +91,42 @@ struct Result {float rgb[3];unsigned tag;};
 // Each pass owns its result. Fast also writes coverage and routing metadata.
 struct Pair {Result fast,full;unsigned inside,tail,miss,absent;
     unsigned stamp,route;float baseDelta,displayDelta;
+    Result reference,world;
+    unsigned routed,visible,blocked,firstVisible;
+    Result scratch;
 };
 inline bool& recover(){static bool on=false;return on;}
-static_assert(sizeof(Pair)==64 && sizeof(Sphere)==16,"ULA03A readback layout");
+static_assert(sizeof(Pair)==128 && sizeof(Sphere)==16,"ULA03A readback layout");
 struct Summary {
     unsigned compared=0,invalid=0,missing=0,mismatch=0,inside=0,tail=0,miss=0,absent=0;
-    unsigned routes[10]{},receivers=0,staleDense=0,baseRejected=0;
+    unsigned evaluated=0,stale=0,routed=0,visible=0,blocked=0,wrong=0,changed=0,controls=0,drift=0,major=0;
+    float displayShift=0;
+    void compareWorld(const Pair& p,unsigned ticket){
+        if(p.reference.tag!=p.world.tag || (p.world.tag!=ticket && p.world.tag!=(ticket|1u))){++stale;return;}
+        if(p.world.tag==ticket)return;
+        float delta=0;
+        for(int k=0;k<3;++k){
+            float a=p.reference.rgb[k],b=p.world.rgb[k];
+            if(!std::isfinite(a)||!std::isfinite(b)){++stale;return;}
+            float d=255.f*std::abs(a-b);if(d>delta)delta=d;
+        }
+        ++evaluated;
+        if(p.routed!=(p.absent&65535u)||p.visible+p.blocked>p.routed)++wrong;
+        routed+=p.routed;visible+=p.visible;blocked+=p.blocked;
+        if(!p.routed){++controls;drift+=delta>.01f;}
+        else {changed+=delta>1.5f;major+=delta>5.f;if(delta>displayShift)displayShift=delta;}
+    }
+    unsigned routes[11]{},receivers=0,staleDense=0,baseRejected=0;
     float peak=0,basePeak=0,displayPeak=0;
     void add(const Pair& p,unsigned ticket){
-        if(p.stamp!=ticket || p.route>=10){++staleDense;return;}
-        ++routes[p.route];
+        if(p.stamp!=ticket || p.route>=11){++staleDense;return;}
+        ++routes[p.route];compareWorld(p,ticket);
         if(p.route>=2){
             ++receivers;
             inside+=p.inside;tail+=p.tail;miss+=p.miss;absent+=(p.absent&65535u);
         }
         if(p.route==9 && !(p.baseDelta<=2.f/255.f))++baseRejected;
-        if(p.route==8){
+        if(p.route==8 || p.route==10){
             if(p.baseDelta>basePeak)basePeak=p.baseDelta;
             if(p.displayDelta>displayPeak)displayPeak=p.displayDelta;
         }
