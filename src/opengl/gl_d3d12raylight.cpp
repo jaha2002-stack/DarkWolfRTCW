@@ -2978,7 +2978,19 @@ static bool ULA03EConsumer(){
         const auto& v=state.cpuLights[j];
         scene[j]={{v.position.x,v.position.y,v.position.z},v.radius};
     }
-    return DW_Spatial::needsVisibility(world,scene,n,e.maxLights);
+    static DW_Temporal::Membership preflight{};
+    DW_Spatial::Word membership[64]{};
+    const auto& history=DW_Temporal::history();
+    const bool check=QD3D12_P01Enabled() && history.serial%history.budget.stride()==0;
+    const unsigned absent=preflight.resolve(world,scene,n,history.era,history.budget.level,check,membership);
+    if(QD3D12_P01Enabled()){
+        QD3D12_P01Sample("ula04a_pre_hit",preflight.hit);
+        QD3D12_P01Sample("ula04a_pre_checked",check);
+        QD3D12_P01Sample("ula04a_pre_error",preflight.errors);
+        QD3D12_P01Sample("ula04a_pre_fast",preflight.fast);
+        QD3D12_P01Sample("ula04a_pre_scans",preflight.scans);
+    }
+    return absent!=0;
 }
 // The original TLAS remains valid and bound. Dirty CPU geometry is retained;
 // the first ray-consuming frame must rebuild before dispatch, regardless of cadence.
@@ -5320,6 +5332,36 @@ static void glRaytracingLightingUploadLights(void)
         !effects.debugEffect && lighting.probeSchedule.due(worldSnapshot.count?DW_Temporal::history().view.epoch:0,
             DW_Temporal::history().budget.stride());
     if(due)++auditState.phase;
+    // One mirror for every writer of the light SRV. Never read upload memory.
+    static glRaytracingLight_t prior[auditRows]{};
+    auto sendRows=[&](const glRaytracingLight_t* data,unsigned count,bool extended){
+        const auto& h=DW_Temporal::history();
+        const unsigned minimum=h.budget.level?0u:(extended?ULA03Storage:count);
+        unsigned written=DW_Temporal::prefix(data,prior,count,lighting.residentRows,minimum);
+        const bool audit=QD3D12_P01Enabled();
+        const bool check=audit && (due || (h.serial%61)==0);
+        bool mismatch=false;
+        if(check && written<count){
+            mismatch=std::memcmp(data+written,prior+written,(count-written)*sizeof(*data))!=0;
+            if(mismatch)written=count;
+        }
+        if(written && !glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),data,written*sizeof(*data))){
+            lighting.residentRows=0;
+            if(audit)QD3D12_P01Sample("ula04a_upload_failed",1);
+            return false;
+        }
+        if(written)std::memcpy(prior,data,written*sizeof(*data));
+        lighting.residentRows=(std::max)(lighting.residentRows,count);
+        if(audit){
+            QD3D12_P01Sample("ula04a_extended",extended);
+            QD3D12_P01Sample("ula04a_full_upload",written==count);
+            QD3D12_P01Sample("ula04a_check",check);
+            QD3D12_P01Sample("ula04_upload_bytes",double(written*sizeof(*data)));
+            QD3D12_P01Sample("ula04_reused_bytes",double((count-written)*sizeof(*data)));
+            QD3D12_P01Sample("ula04_resource_mismatch",mismatch);
+        }
+        return true;
+    };
     const bool integrate=DW_Spatial::recover() && worldSnapshot.count && !lighting.constants.debugMode && !effects.debugEffect;
     if(due || (integrate && lighting.worldReady)){
         const unsigned ticket=due?((auditState.phase&0x3fffffffu)+1u)*2u:0u;
@@ -5332,15 +5374,20 @@ static void glRaytracingLightingUploadLights(void)
             scene[j]={{v.position.x,v.position.y,v.position.z},v.radius};
         }
         DW_Spatial::Word missing[64]{};
-        unsigned eligible=0;
-        for(unsigned i=0;i<world.count;++i){
-            if(DW_Spatial::submitted(world.lights[i],scene,lighting.selectedSceneLightCount))continue;
-            missing[i/32]|=1u<<(i%32);++eligible;
+        static DW_Temporal::Membership selected{};
+        const auto& temporal=DW_Temporal::history();
+        const unsigned eligible=selected.resolve(world,scene,lighting.selectedSceneLightCount,
+            temporal.era,temporal.budget.level,due,missing);
+        if(QD3D12_P01Enabled()){
+            QD3D12_P01Sample("ula04a_selected_hit",selected.hit);
+            QD3D12_P01Sample("ula04a_selected_checked",due);
+            QD3D12_P01Sample("ula04a_selected_error",selected.errors);
+            QD3D12_P01Sample("ula04a_selected_fast",selected.fast);
+            QD3D12_P01Sample("ula04a_selected_scans",selected.scans);
         }
         if(!due && !eligible){
             if(lighting.selectedLightCount)
-                glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),lighting.selectedLights,
-                    (cluster?ULA03Storage:lighting.selectedLightCount)*sizeof(glRaytracingLight_t));
+                sendRows(lighting.selectedLights,cluster?ULA03Storage:lighting.selectedLightCount,false);
             return;
         }
         if(due){
@@ -5374,33 +5421,11 @@ static void glRaytracingLightingUploadLights(void)
             l.color.x=world.rgb[i][0];l.color.y=world.rgb[i][1];l.color.z=world.rgb[i][2];
         }
         pad[1]|=world.count | (lighting.worldReady?0x20000000u:0u) | ((eligible && integrate)?0x40000000u:0u);pad[2]=ticket;
-        // This path runs behind the existing lighting fence. Non-world writes
-        // stay below ULA03Storage, so only the suffix can survive across frames.
-        static glRaytracingLight_t prior[auditRows]{};
-        const unsigned total=auditWorld+world.count;
-        unsigned copied=DW_Temporal::prefix(rows,prior,total,lighting.residentRows,ULA03Storage);
-        const bool audit=QD3D12_P01Enabled();
-        bool mismatch=false;
-        if(audit && due && copied<total){
-            mismatch=std::memcmp(rows+copied,prior+copied,(total-copied)*sizeof(rows[0]))!=0;
-            if(mismatch)copied=total;
-        }
-        if(!glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),rows,copied*sizeof(rows[0]))){
-            lighting.residentRows=0;pad[1]=pad[2]=0;return;
-        }
-        if(copied>ULA03Storage)
-            std::memcpy(prior+ULA03Storage,rows+ULA03Storage,(copied-ULA03Storage)*sizeof(rows[0]));
-        lighting.residentRows=total;
-        if(audit){
-            QD3D12_P01Sample("ula04_upload_bytes",double(copied*sizeof(rows[0])));
-            QD3D12_P01Sample("ula04_reused_bytes",double((total-copied)*sizeof(rows[0])));
-            QD3D12_P01Sample("ula04_resource_mismatch",mismatch);
-        }
+        if(!sendRows(rows,auditWorld+world.count,true))pad[1]=pad[2]=0;
         return;
     }
     if(lighting.selectedLightCount)
-        glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),lighting.selectedLights,
-            (cluster?ULA03Storage:lighting.selectedLightCount)*sizeof(glRaytracingLight_t));
+        sendRows(lighting.selectedLights,cluster?ULA03Storage:lighting.selectedLightCount,false);
 }
 
 static void glRaytracingLightingCreatePersistentLightSRV(void)
@@ -6239,7 +6264,17 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	if (!glRaytracingBeginCmd())
 		return false;
 
-	glRaytracingLightingUploadLights();
+    {
+        LARGE_INTEGER start{},end{},freq{};
+        const bool timed=QD3D12_P01Enabled() && QueryPerformanceFrequency(&freq) && QueryPerformanceCounter(&start);
+        const bool cold=!g_glRaytracingLighting.residentRows;
+        glRaytracingLightingUploadLights();
+        if(timed && QueryPerformanceCounter(&end)){
+            QD3D12_P01Sample("ula04a_cpu_lights_ms",1000.0*double(end.QuadPart-start.QuadPart)/double(freq.QuadPart));
+            QD3D12_P01Sample("ula04a_buffer_cold",cold);
+            QD3D12_P01Sample("ula04a_device_generation",double(DW_Temporal::device().load()));
+        }
+    }
 	glRaytracingLightingUploadConstants();
 	if (needsResolve)
 		glRaytracingLightingUploadResolveConstants();

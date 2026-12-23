@@ -185,7 +185,10 @@ static FILE* QD3D12_P01OpenTelemetry()
 	if (_wfopen_s(&file, path, L"wb") != 0)
 		return nullptr;
 
-	fputs("wall_ms,replay,metric,value,frame_id\n", file);
+	// Batch telemetry only. Keep the one-second flush and normal CRT shutdown.
+    static char csvBuffer[128*1024];
+    setvbuf(file,csvBuffer,_IOFBF,sizeof(csvBuffer));
+    fputs("wall_ms,replay,metric,value,frame_id\n", file);
 	return file;
 }
 
@@ -5450,6 +5453,8 @@ static D3D12_CPU_DESCRIPTOR_HANDLE CurrentRTV()
 	return h;
 }
 
+static LARGE_INTEGER ula04aBegin{};
+static UINT64 ula04aFrame=0;
 void QD3D12_BeginFrame()
 {
 	QD3D12Window& w = *g_currentWindow;
@@ -5464,7 +5469,11 @@ void QD3D12_BeginFrame()
 
 	w.frameIndex = w.swapChain ? w.swapChain->GetCurrentBackBufferIndex() : 0;
 	if (!w.isPbuffer && QD3D12_P01Enabled())
-		w.profileFrame = ++g_p02ProfileFrame;
+		{
+            w.profileFrame = ++g_p02ProfileFrame;
+            ula04aFrame=w.profileFrame;
+            QueryPerformanceCounter(&ula04aBegin);
+        }
 	QD3D12_WaitForFrame(w.frameIndex);
     if(w.audit.ready)DW_P04A::collect(w);
 	QD3D12_ResetUploadRing();
@@ -5756,9 +5765,17 @@ void QD3D12_Present()
 			const bool replay = g_p01Replay.load(std::memory_order_relaxed);
 			if (w.previousPresentTick && w.previousPresentReplay == replay)
 				QD3D12_P01Sample("frame_ms", (after.QuadPart - w.previousPresentTick) * scale);
-			w.previousPresentTick = after.QuadPart;
+			if(ula04aFrame==w.profileFrame && w.previousPresentTick && w.previousPresentReplay==replay &&
+               ula04aBegin.QuadPart>=w.previousPresentTick && ula04aBegin.QuadPart<=before.QuadPart){
+                QD3D12_P01Sample("ula04a_gap_ms",(ula04aBegin.QuadPart-w.previousPresentTick)*scale);
+                QD3D12_P01Sample("ula04a_render_span_ms",(before.QuadPart-ula04aBegin.QuadPart)*scale);
+            }
+            w.previousPresentTick = after.QuadPart;
 			w.previousPresentReplay = replay;
 			QD3D12_P01ReportWindow(w);
+            LARGE_INTEGER reported{};
+            QueryPerformanceCounter(&reported);
+            QD3D12_P01Sample("ula04a_post_present_ms",(reported.QuadPart-after.QuadPart)*scale);
 		}
 	}
 }
