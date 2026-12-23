@@ -45,4 +45,38 @@ static void testTemporal(){
         assert(!std::memcmp(mirror,now,count*sizeof(unsigned)));
     }
     puts("ULA04 identity, permutation, transient, resets, hysteresis, GPU pacing and upload replay PASS");
+    static unsigned desired[3169]{},gpu[3169]{},shadow[3169]{};
+    unsigned resident=0;
+    for(unsigned step=0;step<10000;++step){
+        unsigned length=step%3==0?353:step%3==1?1+rng()%256:1121+rng()%2049;
+        if(step%101==0){resident=0;std::memset(gpu,0xff,sizeof(gpu));}
+        if(step%4)desired[rng()%length]=rng();
+        const unsigned copied=prefix(desired,shadow,length,resident,step%5?0:length);
+        assert(copied<=length);
+        std::memcpy(gpu,desired,copied*sizeof(unsigned));
+        std::memcpy(shadow,desired,copied*sizeof(unsigned));
+        if(length>resident)resident=length;
+        assert(!std::memcmp(gpu,desired,length*sizeof(unsigned)));
+    }
+    static Membership cache{};
+    static Snapshot snapshot4{};
+    Sphere active[256]{};
+    Word out[64]{};
+    for(unsigned i=0;i<2048;++i)snapshot4.lights[i].xyz[0]=float(i);
+    for(unsigned i=0;i<256;++i)active[i]=snapshot4.lights[i];
+    snapshot4.count=2048;
+    assert(cache.resolve(snapshot4,active,256,1,0,true,out)==1792 && !cache.errors);
+    assert(cache.resolve(snapshot4,active,256,1,2,true,out)==1792 && cache.hit);
+    cache.bits[10]^=1;
+    assert(cache.resolve(snapshot4,active,256,1,2,true,out)==1792 && cache.errors && !cache.valid);
+    for(unsigned i=0;i<3000;++i){
+        if(i%11==0)snapshot4.count=rng()%2049;
+        unsigned n=(i/7)%257;
+        if(i%3==0)active[rng()%256].xyz[0]=float(rng()%300)+.25f;
+        if(i%5==0)snapshot4.lights[rng()%2048].xyz[1]=float(rng()%3)*.251f;
+        auto count4=cache.resolve(snapshot4,active,n,i/41,i%3,true,out);
+        assert(!cache.errors && count4<=snapshot4.count);
+        if(i%41==0)assert(!cache.hit);
+    }
+    puts("ULA04A full registry, reorder, movement, reset, corruption fallback PASS");
 }

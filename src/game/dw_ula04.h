@@ -120,3 +120,59 @@ struct Schedule {
     }
 };
 }
+
+#include "dw_ula03.h"
+namespace DW_Temporal {
+// Cache membership only. Hits never replace radiance, occlusion or event state.
+struct Membership {
+    using Sphere=DW_Spatial::Sphere;
+    using Word=DW_Spatial::Word;
+    Sphere world[2048]{},scene[256]{};
+    Word bits[64]{};
+    unsigned hints[2048]{},wc=0,sc=0,missing=0;
+    ID era=0;
+    bool valid=false,hit=false;
+    unsigned fast=0,scans=0,errors=0;
+    unsigned resolve(const DW_Spatial::Snapshot& s,const Sphere* active,unsigned n,
+                     ID current,unsigned pressure,bool verify,Word (&out)[64]){
+        fast=scans=errors=0;
+        const bool warm=valid && current==era;
+        hit=warm && wc==s.count && sc==n &&
+            !std::memcmp(world,s.lights,wc*sizeof(Sphere)) &&
+            (!n || !std::memcmp(scene,active,n*sizeof(Sphere)));
+        if(!hit){
+            std::memset(bits,0,sizeof(bits));
+            missing=0;
+            for(unsigned i=0;i<s.count;++i){
+                const auto& light=s.lights[i];
+                // A hint can only prove a positive via the current coordinates.
+                if(pressure && warm && i<wc && hints[i]<n &&
+                   DW_Spatial::submitted(light,active+hints[i],1)){++fast;continue;}
+                ++scans;
+                unsigned j=0;
+                while(j<n && !DW_Spatial::submitted(light,active+j,1))++j;
+                hints[i]=j;
+                if(j==n){bits[i/32]|=1u<<(i%32);++missing;}
+            }
+            wc=s.count;sc=n;era=current;
+            std::memcpy(world,s.lights,wc*sizeof(Sphere));
+            if(n)std::memcpy(scene,active,n*sizeof(Sphere));
+            valid=true;
+        }
+        std::memcpy(out,bits,sizeof(bits));
+        if(verify){
+            Word reference[64]{};
+            unsigned count=0;
+            for(unsigned i=0;i<s.count;++i)
+                if(!DW_Spatial::submitted(s.lights[i],active,n)){
+                    reference[i/32]|=1u<<(i%32);++count;
+                }
+            if(count!=missing || std::memcmp(reference,out,sizeof(bits))){
+                ++errors;valid=false;
+                std::memcpy(out,reference,sizeof(bits));return count;
+            }
+        }
+        return missing;
+    }
+};
+}
