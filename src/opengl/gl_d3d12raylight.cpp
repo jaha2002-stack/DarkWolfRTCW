@@ -5279,7 +5279,7 @@ static void glRaytracingLightingSelectSceneIndices(glRaytracingLightingState_t& 
 		lighting.selectedSceneIndices[i] = candidates[i].index;
 }
 
-static void glRaytracingLightingUploadLights(void)
+static void DW_UploadCurrentLights(void)
 {
 	auto& lighting = g_glRaytracingLighting;
 	const auto& effects = lighting.constants.effects;
@@ -5427,6 +5427,20 @@ static void glRaytracingLightingUploadLights(void)
     if(lighting.selectedLightCount)
         sendRows(lighting.selectedLights,cluster?ULA03Storage:lighting.selectedLightCount,false);
 }
+
+static void glRaytracingLightingUploadLights(void)
+    {
+        LARGE_INTEGER start{},end{},freq{};
+        const bool timed=QD3D12_P01Enabled() && QueryPerformanceFrequency(&freq) && QueryPerformanceCounter(&start);
+        const bool cold=!g_glRaytracingLighting.residentRows;
+        DW_UploadCurrentLights();
+        if(timed && QueryPerformanceCounter(&end)){
+            QD3D12_P01Sample("ula04a_cpu_lights_ms",1000.0*double(end.QuadPart-start.QuadPart)/double(freq.QuadPart));
+            QD3D12_P01Sample("ula04a_buffer_cold",cold);
+            QD3D12_P01Sample("ula04a_device_generation",double(DW_Temporal::device().load()));
+        }
+    }
+
 
 static void glRaytracingLightingCreatePersistentLightSRV(void)
 {
@@ -6264,17 +6278,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
 	if (!glRaytracingBeginCmd())
 		return false;
 
-    {
-        LARGE_INTEGER start{},end{},freq{};
-        const bool timed=QD3D12_P01Enabled() && QueryPerformanceFrequency(&freq) && QueryPerformanceCounter(&start);
-        const bool cold=!g_glRaytracingLighting.residentRows;
-        glRaytracingLightingUploadLights();
-        if(timed && QueryPerformanceCounter(&end)){
-            QD3D12_P01Sample("ula04a_cpu_lights_ms",1000.0*double(end.QuadPart-start.QuadPart)/double(freq.QuadPart));
-            QD3D12_P01Sample("ula04a_buffer_cold",cold);
-            QD3D12_P01Sample("ula04a_device_generation",double(DW_Temporal::device().load()));
-        }
-    }
+	glRaytracingLightingUploadLights();
 	glRaytracingLightingUploadConstants();
 	if (needsResolve)
 		glRaytracingLightingUploadResolveConstants();
