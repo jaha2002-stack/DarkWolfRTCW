@@ -16,8 +16,13 @@ static void update(const DW_ULA::Frame& frame,const DW_Events::View& events,cons
         const auto& s=frame.lights[i].state;stationary.set(i,s.origin,s.radius);
     }
     stationary.finish(frame.count);
+    // Only authoritative registry entries may feed the existing visibility adapter.
+    // BSP and reconstructed ALDR groups are metadata and never enter this array.
+    const auto native=DW_ALDR::composition(DW_ALDR::Runtime,true);
+    const bool routed=DW_Composition::resolve(native,DW_Composition::Receiver::World,true,false,false)
+                      ==DW_Composition::Route::Existing;
     DW_Spatial::snapshot().count=0;
-    if(DW_Spatial::mode()==1 && frame.count>0 && frame.count<=2048){
+    if(routed && DW_Spatial::mode()==1 && frame.count>0 && frame.count<=2048){
         auto& out=DW_Spatial::snapshot();
         for(int i=0;i<frame.count;++i){
             const auto& l=frame.lights[i].state;
@@ -31,6 +36,9 @@ static void update(const DW_ULA::Frame& frame,const DW_Events::View& events,cons
     }
     moving.finish(events.count);
     if(!QD3D12_P01Enabled())return;
+    QD3D12_P01Sample("ula08a_runtime_slots",routed?frame.count:0);
+    QD3D12_P01Sample("ula08a_runtime_events",events.count);
+    QD3D12_P01Sample("ula08a_policy_error",!routed);
     auto& h=DW_Temporal::history();
     h.begin({frame.epoch,frame.time,fd->width,fd->height,DW_Spatial::mode(),
              cl.snap.ps.eFlags&EF_TELEPORT_BIT,fd->fov_x,fd->fov_y,

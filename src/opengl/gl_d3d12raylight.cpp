@@ -1,5 +1,6 @@
 #include "opengl.h"
 #include "../game/dw_ula03.h"
+#include "../game/dw_ula08a.h"
 #include "../game/dw_ula04.h"
 #include "../renderer/dw_p04f.h"
 
@@ -2516,6 +2517,7 @@ static void P04Collect(){
         D3D12_RANGE range{0,auditBytes};
         auto sample=[&](const char* k,double v){QD3D12_P01SampleAt(k,v,a.stamp);};
         if(FAILED(a.cpu.resource->Map(0,&range,&mapped))){sample("ula03a_map_error",1);return;}
+        DW_Composition::Evidence evidence{};
         DW_Spatial::Summary sum{};
         bool noted=false,example=false;unsigned peakLane=0,peakSource=0;
         for(unsigned i=0;i<576;++i){
@@ -2525,6 +2527,12 @@ static void P04Collect(){
             const unsigned valid=sum.receivers;
             const float previous=sum.displayShift;
             sum.add(pair,ticket);
+            if(pair.stamp==ticket && pair.route==5u){
+                evidence.add(pair.displayDelta);
+                sample("ula08a_lane",i);
+                sample("ula08a_ticket",ticket);
+                sample("ula08a_source_word",pair.displayDelta);
+            }
             if(sum.displayShift>previous){peakLane=i;peakSource=pair.firstVisible&65535u;}
             if(!example && sum.receivers>valid && (pair.absent>>16)){
                 sample("ula03a_unmatched_slot_plus1",pair.absent>>16);
@@ -2549,6 +2557,19 @@ static void P04Collect(){
         sample("ula03b_unlit",sum.routes[3]);
         sample("ula03b_no_hdr_input",sum.routes[4]);
         sample("ula03b_bad_source",sum.routes[5]);
+        sample("ula08a_decode_errors",evidence.invalid);
+        sample("ula08a_unaccounted",double(sum.routes[5])-evidence.decoded);
+        sample("ula08a_zero_tag",evidence.reason[1]);
+        sample("ula08a_fractional_tag",evidence.reason[2]);
+        sample("ula08a_other_tag",evidence.reason[3]);
+        sample("ula08a_nonfinite",evidence.reason[4]);
+        sample("ula08a_negative",evidence.reason[5]);
+        sample("ula08a_above_range",evidence.reason[6]);
+        sample("ula08a_unknown",evidence.reason[7]);
+        sample("ula08a_weapon",evidence.weapon);
+        sample("ula08a_skeletal",evidence.geo[1]);
+        sample("ula08a_fog",evidence.fog);
+        sample("ula08a_bake_tag",evidence.taggedBake);
         sample("ula03b_untrusted_bake",sum.routes[6]);
         sample("ula03b_original",sum.routes[7]);
         sample("ula03b_recovered",sum.routes[8]);
@@ -4835,6 +4856,19 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
         }
     }
     if(p04Pass==3u)p04Result.Store4(dstPair+48u,uint4(ticket,route,asuint(baseDelta),0u));
+    // ULA08A_AUDIT_BEGIN
+    [branch] if(p04Pass==3u && route==5u){
+        float4 rawSource=gIndependentAlbedoTex.Load(int3(pixel,0));
+        float tagBake=gBakedRadianceTex.Load(int3(pixel,0)).a;
+        uint why=!all(isfinite(rawSource))?4u:
+            rawSource.a==0.0?1u:(rawSource.a>0.0 && rawSource.a<1.0)?2u:
+            rawSource.a!=1.0?3u:any(rawSource.rgb<0.0)?5u:any(rawSource.rgb>1.001)?6u:7u;
+        uint evidenceWord=4096u|why|(materialClass<<3u)|(geoFlag<<7u)|
+            (firstPersonViewModel?512u:0u)|(fixedFog?1024u:0u)|
+            ((abs(tagBake)==1.0 || abs(tagBake)==2.0)?2048u:0u);
+        p04Result.Store(dstPair+60u,asuint(float(evidenceWord)));
+    }
+    // ULA08A_AUDIT_END
         // ULA03A_BEGIN
         if(auditPair && !hdrPixel)if(p04Pass!=5u)p04Result.Store4(dstRGB,uint4(0u,0u,0u,ticket));
         // ULA03A_END
@@ -5420,7 +5454,17 @@ static void DW_UploadCurrentLights(void)
             l.radius=p.radius;l.intensity=1.f;l.type=GL_RAYTRACING_LIGHT_TYPE_POINT;
             l.color.x=world.rgb[i][0];l.color.y=world.rgb[i][1];l.color.z=world.rgb[i][2];
         }
-        pad[1]|=world.count | (lighting.worldReady?0x20000000u:0u) | ((eligible && integrate)?0x40000000u:0u);pad[2]=ticket;
+        // Eligibility excludes submitted lights. Per-receiver HDR and weapon
+        // checks remain in the shader, before any visibility modulation.
+        const auto ownerRoute=DW_Composition::resolve(DW_Composition::Policy::Hybrid,
+            DW_Composition::Receiver::World,!eligible,lighting.worldReady,integrate);
+        const bool allowHybrid=ownerRoute==DW_Composition::Route::Modulate;
+        if(due){
+            QD3D12_P01Sample("ula08a_hybrid_allowed",allowHybrid);
+            QD3D12_P01Sample("ula08a_already_native",world.count-eligible);
+            QD3D12_P01Sample("ula08a_unready",eligible && integrate && !lighting.worldReady);
+        }
+        pad[1]|=world.count | (lighting.worldReady?0x20000000u:0u) | (allowHybrid?0x40000000u:0u);pad[2]=ticket;
         if(!sendRows(rows,auditWorld+world.count,true))pad[1]=pad[2]=0;
         return;
     }

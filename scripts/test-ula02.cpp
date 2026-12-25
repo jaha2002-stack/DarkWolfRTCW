@@ -120,6 +120,30 @@ static void replay(){
     render.reconcile(r.view(),5,901,b);assert(render.stale==1 && !b.count);
 }
 int main(){
+    {
+        using namespace DW_Composition;
+        assert(composition(Unknown,true)==Policy::Blocked && composition(Runtime,false)==Policy::Blocked);
+        assert(composition(Sun,true)==Policy::Preserve && composition(Decoration,true)==Policy::Visual);
+        assert(composition(Baked,true)==Policy::Preserve && composition(Cage,false)==Policy::Blocked);
+        for(auto r:{Receiver::World,Receiver::Model,Receiver::Weapon,Receiver::Particle,Receiver::Translucent}){
+            for(unsigned i=0;i<8;i++){
+                bool submitted=i&1,ready=i&2,trusted=i&4;
+                for(auto p:{Policy::Visual,Policy::Preserve,Policy::Blocked,Policy::Replacement})
+                    assert(resolve(p,r,submitted,ready,trusted)==Route::Keep);
+                auto native=resolve(Policy::Native,r,submitted,ready,trusted);
+                auto hybrid=resolve(Policy::Hybrid,r,submitted,ready,trusted);
+                assert((native==Route::Existing)==submitted);
+                assert((hybrid==Route::Modulate)==(!submitted && ready && trusted &&
+                       (r==Receiver::World || r==Receiver::Model)));
+                assert(native==Route::Keep || hybrid==Route::Keep);
+            }
+        }
+        DW_Composition::Evidence ev{};
+        for(unsigned bits=0;bits<4096;++bits)ev.add(float(bits|4096));
+        assert(ev.decoded==3584 && ev.invalid==512 && ev.weapon==1792 && ev.taggedBake==1792);
+        ev.add(0);ev.add(8192.f);ev.add(4097.5f);assert(ev.invalid==515);
+        puts("ULA08A receiver ownership, fail closed and diagnostic words PASS");
+    }
     replay();
     lifecycle();
     assert(catalogOK());

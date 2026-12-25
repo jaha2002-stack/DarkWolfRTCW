@@ -133,7 +133,7 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
     // Bound console writes, including the first frame on a dense map.
     for(int j=0;diag && j<2 && nextID<snapshot.count;++j){
         const auto& l=snapshot.lights[nextID++];const auto& s=l.state;
-        Com_Printf("ULA02_ID %llu:%d:%llu profile=stationary@1 bspHint=%d xyz=%.3f,%.3f,%.3f r=%.3f rgb=%.4f,%.4f,%.4f\n",
+        Com_Printf("ULA02_ID %llu:%d:%llu profile=stationary@1 composition=runtime-native bspHint=%d xyz=%.3f,%.3f,%.3f r=%.3f rgb=%.4f,%.4f,%.4f\n",
             static_cast<unsigned long long>(l.id.epoch),l.id.owner,static_cast<unsigned long long>(l.id.generation),linkHint[l.id.owner],s.origin[0],s.origin[1],s.origin[2],s.radius,s.color[0],s.color[1],s.color[2]);
     }
     QD3D12_P01Sample("ula02_matched",matched);
