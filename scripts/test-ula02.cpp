@@ -1,3 +1,4 @@
+#include "../src/game/dw_ula08a1.h"
 #include "../src/client/dw_ula02.h"
 #include <cassert>
 #include <cstdio>
@@ -120,6 +121,39 @@ static void replay(){
     render.reconcile(r.view(),5,901,b);assert(render.stale==1 && !b.count);
 }
 int main(){
+    {
+        using namespace DW_Provenance;
+        Pose pose{};pose.width=1920;pose.height=1080;
+        DW_Provenance::Pair seq{};
+        for(int i=0;i<180;++i)assert(!seq.next(pose));
+        assert(seq.legacy());
+        for(int i=0;i<19;++i)assert(!seq.next(pose));
+        assert(seq.next(pose)==1 && seq.pending==1);
+        seq.finish(true);assert(!seq.legacy());
+        Pose moved=pose;moved.v[4]=.1f;
+        for(int i=0;i<12;++i)assert(!seq.next(moved));
+        assert(seq.phase==1 && !seq.pending);
+        for(int i=0;i<20;++i)seq.next(pose);
+        seq.finish(true);
+        for(int i=0;i<11;++i)assert(!seq.next(pose));
+        assert(seq.next(pose)==2);seq.finish(true);assert(seq.phase==5);
+        for(int i=0;i<500;++i)assert(!seq.next(pose));
+        DW_Provenance::Pair failed{};
+        for(int i=0;i<400;++i)failed.next(pose);
+        assert(failed.phase==6 && !failed.pending && !failed.legacy());
+        for(unsigned role=0;role<16;++role)for(unsigned i=0;i<64;++i){
+            bool allowed=opaque(role,i&1,i&2,i&4,i&8,i&16,i&32);
+            assert(allowed==((i==34 && (role==1||role==8))||(i==35 && role==2)));
+        }
+        for(unsigned slot=0;slot<=2048;++slot)for(unsigned c=0;c<Count;++c){
+            float code=float((slot<<5)|c);
+            assert(unsigned(code)>>5==slot && (unsigned(code)&31)==c);
+        }
+        assert(stageFailure("intrinsic_tint_or_emission_unknown")==Tint);
+        assert(stageFailure("role_or_upload_transform")==Role);
+        assert(stageFailure("unproven_lightmap_pass")==Lightmap);
+        puts("ULA081 pose, acknowledgement, timeout, 1024 material combinations and all diagnostic slots PASS");
+    }
     {
         using namespace DW_Composition;
         assert(composition(Unknown,true)==Policy::Blocked && composition(Runtime,false)==Policy::Blocked);

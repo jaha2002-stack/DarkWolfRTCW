@@ -1,3 +1,4 @@
+#include "../game/dw_ula08a1.h"
 /*
 ===========================================================================
 
@@ -87,12 +88,19 @@ static int dwStaticLightCount=0,dwLightProbeMode=0,dwStaticSuppressed=0;
 static bool dwLightProbeReady=false;
 extern bool QD3D12_P01Enabled();
 extern void QD3D12_P01Sample(const char*,double);
+extern void QD3D12_RequestFinalCapture();
+static bool ULA081Enabled(){
+    return QD3D12_P01Enabled() && !clc.demoplaying && clc.serverAddress.type==NA_LOOPBACK &&
+           Cvar_VariableIntegerValue("dw_ulaPair")==1 && !Q_stricmp(cl.mapname,"maps/escape1.bsp");
+}
 static DW_Spatial::Runtime ULAProfile(){
     const bool diagnostic=QD3D12_P01Enabled();
     const bool supported=com_sv_running && com_sv_running->integer &&
         Cvar_VariableIntegerValue("g_gametype")==GT_SINGLE_PLAYER &&
         Cvar_VariableIntegerValue("r_dxr") && !Cvar_VariableIntegerValue("r_smp") &&
         !Cvar_VariableIntegerValue("dw_p04Audit");
+    if(supported && ULA081Enabled() && DW_Provenance::pairState().legacy())
+        return DW_Spatial::runtime(true,true,1,0,false);
     return DW_Spatial::runtime(diagnostic,supported,Cvar_VariableIntegerValue("dw_ula"),
         Cvar_VariableIntegerValue("dw_cluster"),Cvar_VariableIntegerValue("dw_hdrRecovery")==1);
 }
@@ -125,7 +133,27 @@ void ULAReset(){
 const DW_ULA::Frame* ULAScene(const refdef_t* fd){
     if(!ulaCollected || !fd || (fd->rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)))return nullptr;
     ulaCollected=false;
-    int mode=ULAProfile().registry;
+    const auto resolved=ULAProfile();
+    int mode=resolved.registry;
+    if(mode && ULA081Enabled()){
+        auto& state=DW_Provenance::pairState();
+        if(state.phase<5 && (state.legacy() || (mode==2 && resolved.cluster==1 && resolved.hdr))){
+            DW_Provenance::Pose pose{};
+            pose.width=fd->width;pose.height=fd->height;
+            for(int i=0;i<3;++i){
+                pose.v[i]=fd->vieworg[i];
+                for(int j=0;j<3;++j)pose.v[3+i*3+j]=fd->viewaxis[i][j];
+            }
+            pose.v[12]=fd->fov_x;pose.v[13]=fd->fov_y;
+            const unsigned leg=state.next(pose);
+            if(leg){
+                Com_Printf("ULA081_PAIR leg=%u attempt=%u profile=%d xyz=%.3f,%.3f,%.3f time=%d\n",
+                    leg,state.attempts,mode,pose.v[0],pose.v[1],pose.v[2],fd->time);
+                QD3D12_RequestFinalCapture();
+            }
+        }
+        QD3D12_P01Sample("ula081_pair_phase",state.phase);
+    }
     if(mode!=4)ULAStop();
     if(!mode)return nullptr;
     const unsigned now=unsigned(Sys_Milliseconds());
@@ -1446,7 +1474,9 @@ void CL_InitCGame( void ) {
 	mapname = Info_ValueForKey( info, "mapname" );
 	Com_sprintf( cl.mapname, sizeof( cl.mapname ), "maps/%s.bsp", mapname );
 
-	// load the dll or bytecode
+	if(DW_Provenance::pairState().phase>0 && DW_Provenance::pairState().phase<5)
+        DW_Provenance::pairState()=DW_Provenance::Pair{};
+    // load the dll or bytecode
 	vmHandle = (dllhandle_t)Sys_LoadDll("cgame", CGAME_IMPORT_API_VERSION, &cgImports, (void**)&cgvm);
 	if ( !cgvm || !vmHandle) {
 		Com_Error( ERR_DROP, "VM_Create on cgame failed" );
