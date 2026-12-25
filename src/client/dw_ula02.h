@@ -1,4 +1,5 @@
 #pragma once
+#include "../game/dw_ula08a.h"
 #include "dw_ula01.h"
 #include <array>
 #include <map>
@@ -18,6 +19,17 @@ using V=std::array<float,3>;
 using U=DW_ULA::Counter;
 constexpr unsigned schema=2;
 enum Family { Runtime, Sun, Cage, Fire, Decoration, Unknown, Baked, Spot, Attached, Flash, ImpactProfile, RocketProfile, JuniorProfile, Families };
+inline DW_Composition::Policy composition(Family family,bool verified){
+    using P=DW_Composition::Policy;
+    switch(family){
+    case Runtime:case Attached:case Flash:case ImpactProfile:case RocketProfile:
+        return verified?P::Native:P::Blocked;
+    case Decoration:return P::Visual;
+    case JuniorProfile:case Baked:case Sun:return P::Preserve;
+    case Cage:case Fire:return verified?P::Hybrid:P::Blocked;
+    default:return P::Blocked;
+    }
+}
 struct Profile { unsigned revision; const char *key,*shape,*units,*policy; };
 constexpr Profile library[]={
     {1,"stationary","point","legacy_rgb_radius","runtime_wins"},
@@ -281,6 +293,8 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
         out<<"ENTITY "<<name<<' '<<a.index<<' '<<e["classname"]<<" xyz="<<xyz(a.p)<<" rgb="<<xyz(a.rgb)
            <<" light="<<e["light"]<<" fade="<<e["fade"]<<" range="<<a.radius<<" target="<<e["target"]
            <<" profile="<<(e["classname"]=="lightjunior"?"junior@1":"stationary@1")
+           <<" composition="<<DW_Composition::name(e["classname"]=="lightjunior" || a.valid?
+               DW_Composition::Policy::Preserve:DW_Composition::Policy::Blocked)
            <<" state="<<(e["classname"]=="lightjunior"?"MODEL_ONLY":a.legacyComma?"REVIEW_COMMA":a.valid?"AUTHORED":"REVIEW_REQUIRED")<<" activated=0\n";
     }
     int directed=0,unresolved=0;
@@ -296,7 +310,7 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
            <<" axis="<<xyz(a.axis)<<" end="<<xyz(a.end)<<" radius="<<a.width
            <<" rangeEvidence="<<(a.valid?"authored":"review")<<" status="<<(a.aimed?"AUTHORED_GEOMETRY":"REVIEW_REQUIRED")
            <<" reason="<<(a.aimed?"unique_target":"missing_ambiguous_or_invalid")
-           <<" policy=preserve_bake activated=0\n";
+           <<" policy=preserve_bake composition=baked-only activated=0\n";
     }
     out<<"AIM_SUM "<<name<<" resolved="<<directed<<" review="<<unresolved<<"\n";
     const int nf=len[13]/104;
@@ -415,6 +429,7 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
         out<<"GROUP "<<name<<' '<<(g.family==Sun?"sky:":"surface:")<<g.owner<<':'<<g.first<<' '<<g.material<<" profile="<<p.key<<'@'<<p.revision
            <<" faces="<<g.faces<<" anchor="<<xyz(g.anchor)<<" direction="<<xyz(g.direction)<<" rgb="<<xyz(g.rgb)
            <<" strength="<<g.strength<<" units="<<p.units<<" policy="<<p.policy<<" status="<<status<<" id="<<id
+           <<" composition="<<DW_Composition::name(composition(g.family,g.verified))
            <<" reason="<<reason<<" shader_hash="<<evidence.fingerprint<<" definitions="<<evidence.definitions
            <<" merged_faces="<<(g.faces?g.faces-1:0)<<" baked=preserve activated=0\n";
     }

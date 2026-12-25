@@ -1,8 +1,8 @@
-name: DarkWolf P04U ULA.04A Temporal Stability and Adaptive Budget Win64
+name: DarkWolf P04U ULA.08A Early HDR and Legacy Composition Win64
 
 on:
   push:
-    branches: [research/p04u-ula04a]
+    branches: [research/p04u-ula08a]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -368,7 +368,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Preliminary clean ancestry lost' }
           $changed=@(git diff --name-only $base HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot compare preliminary clean' }
-          $expected=@('docs/ula/ULA02A.md','docs/ula/coverage02.csv','scripts/RUN_ULA02.bat','scripts/run-ula02.ps1','scripts/test-ula02.cpp','scripts/test-ula02.cmd','src/client/dw_ula02.h','src/client/dw_ula02.inl','test-cfgs/ula02.cfg','src/client/cl_cgame.cpp','docs/ula/ULA01.md','docs/ula/maps.csv','docs/ula/models.csv','docs/ula/packs.csv','docs/ula/signals.csv','scripts/RUN_ULA01.bat','scripts/run-ula01.ps1','scripts/test-ula01.cmd','scripts/test-ula01.cpp','scripts/ula_inventory.py','src/client/dw_ula01.h','test-cfgs/ula01.cfg','docs/p04/P04G.md','src/renderer/tr_shader.cpp','src/renderer/dw_p04f2.h','src/renderer/dw_p04f.h','src/renderer/dw_p04b.h','src/renderer/tr_local.h','src/renderer/tr_bsp.cpp','src/opengl/gl_d3d12raylight.cpp','scripts/RUN_P04B.bat','scripts/run-p04b-windows.ps1','test-cfgs/p04b.cfg','docs/p04/P04B.md','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_shader.h','src/opengl/dw_p04a_probe.inl','src/opengl/gl_d3d12shim.cpp','src/opengl/opengl.h','src/renderer/tr_backend.cpp','src/opengl/dw_p04a_slots.h','scripts/test-p04a.cpp','scripts/test-p04a.cmd','scripts/RUN_P04A.bat','scripts/run-p04a-windows.ps1','test-cfgs/p04a.cfg','docs/p04/P04A.md','.github/workflows/darkwolf-p04a.yml','docs/ula/ULA02B.md','docs/ula/coverage02b.csv','scripts/RUN_ULA02B.bat','scripts/run-ula02b.ps1','src/cgame/cg_localents.cpp','src/cgame/cg_public.h','src/cgame/cg_weapons.cpp','src/game/dw_ula02b.h','src/server/sv_game.cpp','test-cfgs/ula02b.cfg','docs/ula/ULA02C.md','scripts/RUN_ULA02C.bat','scripts/run-ula02c.ps1','src/cgame/cg_ents.cpp','test-cfgs/ula02c.cfg','docs/ula/ULA02D.md','docs/ula/coverage02d.csv','scripts/RUN_ULA02D.bat','scripts/run-ula02d.ps1','src/game/dw_ula02d.h','test-cfgs/ula02d.cfg','docs/ula/ULA03-review.csv','docs/ula/ULA03.md','scripts/RUN_ULA03.bat','scripts/run-ula03.ps1','scripts/test-ula03.cmd','scripts/test-ula03.cpp','src/client/dw_ula03.inl','src/game/dw_ula03.h','test-cfgs/ula03.cfg','docs/ula/ULA03A.csv','docs/ula/ULA03A.md','scripts/RUN_ULA03A.bat','scripts/run-ula03a.ps1','scripts/ula03a_review.py','test-cfgs/ula03a.cfg','docs/ula/ULA03B.md','scripts/RUN_ULA03B.bat','scripts/run-ula03b.ps1','scripts/ula03b_warp.inl','test-cfgs/ula03b.cfg','docs/ula/ULA03C.md','scripts/RUN_ULA03C.bat','scripts/run-ula03c.ps1','test-cfgs/ula03c.cfg','docs/ula/ULA03D.md','scripts/RUN_ULA03D.bat','scripts/run-ula03d.ps1','test-cfgs/ula03d.cfg','docs/ula/ULA03E.md','scripts/RUN_ULA03E.bat','scripts/run-ula03e.ps1','test-cfgs/ula03e.cfg','docs/ula/ULA03Clean.md','docs/ula/ULA04.md','scripts/RUN_ULA04.bat','scripts/run-ula04.ps1','scripts/ula04_tests.inl','src/game/dw_ula04.h','test-cfgs/ula04.cfg','test-cfgs/ula04a.cfg','scripts/run-ula04a.ps1','scripts/RUN_ULA04A.bat','docs/ula/ULA04A.md')
+          $expected=@('docs/ula/ULA02A.md','docs/ula/coverage02.csv','scripts/RUN_ULA02.bat','scripts/run-ula02.ps1','scripts/test-ula02.cpp','scripts/test-ula02.cmd','src/client/dw_ula02.h','src/client/dw_ula02.inl','test-cfgs/ula02.cfg','src/client/cl_cgame.cpp','docs/ula/ULA01.md','docs/ula/maps.csv','docs/ula/models.csv','docs/ula/packs.csv','docs/ula/signals.csv','scripts/RUN_ULA01.bat','scripts/run-ula01.ps1','scripts/test-ula01.cmd','scripts/test-ula01.cpp','scripts/ula_inventory.py','src/client/dw_ula01.h','test-cfgs/ula01.cfg','docs/p04/P04G.md','src/renderer/tr_shader.cpp','src/renderer/dw_p04f2.h','src/renderer/dw_p04f.h','src/renderer/dw_p04b.h','src/renderer/tr_local.h','src/renderer/tr_bsp.cpp','src/opengl/gl_d3d12raylight.cpp','scripts/RUN_P04B.bat','scripts/run-p04b-windows.ps1','test-cfgs/p04b.cfg','docs/p04/P04B.md','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_shader.h','src/opengl/dw_p04a_probe.inl','src/opengl/gl_d3d12shim.cpp','src/opengl/opengl.h','src/renderer/tr_backend.cpp','src/opengl/dw_p04a_slots.h','scripts/test-p04a.cpp','scripts/test-p04a.cmd','scripts/RUN_P04A.bat','scripts/run-p04a-windows.ps1','test-cfgs/p04a.cfg','docs/p04/P04A.md','.github/workflows/darkwolf-p04a.yml','docs/ula/ULA02B.md','docs/ula/coverage02b.csv','scripts/RUN_ULA02B.bat','scripts/run-ula02b.ps1','src/cgame/cg_localents.cpp','src/cgame/cg_public.h','src/cgame/cg_weapons.cpp','src/game/dw_ula02b.h','src/server/sv_game.cpp','test-cfgs/ula02b.cfg','docs/ula/ULA02C.md','scripts/RUN_ULA02C.bat','scripts/run-ula02c.ps1','src/cgame/cg_ents.cpp','test-cfgs/ula02c.cfg','docs/ula/ULA02D.md','docs/ula/coverage02d.csv','scripts/RUN_ULA02D.bat','scripts/run-ula02d.ps1','src/game/dw_ula02d.h','test-cfgs/ula02d.cfg','docs/ula/ULA03-review.csv','docs/ula/ULA03.md','scripts/RUN_ULA03.bat','scripts/run-ula03.ps1','scripts/test-ula03.cmd','scripts/test-ula03.cpp','src/client/dw_ula03.inl','src/game/dw_ula03.h','test-cfgs/ula03.cfg','docs/ula/ULA03A.csv','docs/ula/ULA03A.md','scripts/RUN_ULA03A.bat','scripts/run-ula03a.ps1','scripts/ula03a_review.py','test-cfgs/ula03a.cfg','docs/ula/ULA03B.md','scripts/RUN_ULA03B.bat','scripts/run-ula03b.ps1','scripts/ula03b_warp.inl','test-cfgs/ula03b.cfg','docs/ula/ULA03C.md','scripts/RUN_ULA03C.bat','scripts/run-ula03c.ps1','test-cfgs/ula03c.cfg','docs/ula/ULA03D.md','scripts/RUN_ULA03D.bat','scripts/run-ula03d.ps1','test-cfgs/ula03d.cfg','docs/ula/ULA03E.md','scripts/RUN_ULA03E.bat','scripts/run-ula03e.ps1','test-cfgs/ula03e.cfg','docs/ula/ULA03Clean.md','docs/ula/ULA04.md','scripts/RUN_ULA04.bat','scripts/run-ula04.ps1','scripts/ula04_tests.inl','src/game/dw_ula04.h','test-cfgs/ula04.cfg','test-cfgs/ula04a.cfg','scripts/run-ula04a.ps1','scripts/RUN_ULA04A.bat','docs/ula/ULA04A.md','docs/ula/ULA08A.md','scripts/RUN_ULA08A.bat','scripts/run-ula08a.ps1','src/game/dw_ula08a.h','test-cfgs/ula08a.cfg')
           if (@(Compare-Object ($expected | Sort-Object) ($changed | Sort-Object)).Count -ne 0) { throw 'Unexpected P04B scope' }
           $ray=Get-Content src/opengl/gl_d3d12raylight.cpp -Raw
           $parent='8fa3a12f8b8d01981bc59c24b973df599ace4114'
@@ -379,7 +379,7 @@ jobs:
             $actual=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($raw)))
             if ($actual -ne $hash) { throw "P04B source drift in $file" }
           }
-          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~1) -ne "1d9c431e5045e90f6a3cea7193ef398aee9e8f45" -or (git rev-parse HEAD~2) -ne '4b86807b91408d92b481f1d3b4932139bda16337') { throw 'ULA parent or checkout mismatch' }
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or (git rev-parse HEAD~1) -ne '6ace701ed0387fe5958ea2bda733ec6fd2336c5e') { throw 'ULA parent or checkout mismatch' }
           Confirm-Source 'test-cfgs/p04b.cfg' 'ffb9960d13a0ffd989a3f0985f3bb78ce292ad6732c5707a4168c0c2c9db1c10'
           Confirm-Source 'src/renderer/tr_backend.cpp' '645a6e0c977f23f9e2fbf9aa5be746485ffdd174e8ff4d5e6afc892b4270065d'
           Confirm-Source 'src/renderer/tr_shader.cpp' '5107079a031609db3b91bfbe52b7ab16d678f65e395eb58ddabedc2686acda92'
@@ -392,11 +392,16 @@ jobs:
           Confirm-Source 'scripts/run-ula04a.ps1' '719231e76b2c7856b95a7be815eafbcb38634fef4c05e034c66cba38b1bf9076'
           Confirm-Source 'scripts/RUN_ULA04A.bat' '1665383888d2a1a218a30bc020fc5b0453f0f43b2b14f8579a81ed25487cfaaa'
           Confirm-Source 'docs/ula/ULA04A.md' '76e66c0fb1b1ad70014ea27944f7af5cd08ac29abdd3447bf6c4cfdf54545d9c'
-          $delta=@(git diff --name-only HEAD~2 HEAD)
-          $scope=@('test-cfgs/ula04a.cfg','scripts/ula04_tests.inl','scripts/run-ula04a.ps1','scripts/RUN_ULA04A.bat','src/game/dw_ula04.h','src/opengl/gl_d3d12raylight.cpp','src/opengl/gl_d3d12shim.cpp','docs/ula/ULA04A.md','.github/workflows/darkwolf-p04a.yml')
+          Confirm-Source 'docs/ula/ULA08A.md' '037ec11ca1beaf07083532e79c163d351e6c108ddff827726ed2b581a3c814f3'
+          Confirm-Source 'scripts/RUN_ULA08A.bat' 'c435b98e5fed2879ebfd560bffdef7bf6e0a9e01449dd8a2efe75667fb19f5a5'
+          Confirm-Source 'scripts/run-ula08a.ps1' '3d97d18eec6a2908f2972df0912035b52c67b09ef2b8046f495fe296ee67cc7b'
+          Confirm-Source 'src/game/dw_ula08a.h' '46475746c99bed26c25ed1d038fbc9aef71faf1ff2490d3fdaa5229dbe22892f'
+          Confirm-Source 'test-cfgs/ula08a.cfg' 'abf4b6d74d793aee8686e1ac162e8bb24f9ae2026e52f60d6eab8de84bbdcef9'
+          $delta=@(git diff --name-only HEAD~1 HEAD)
+          $scope=@('docs/ula/ULA08A.md','scripts/RUN_ULA08A.bat','scripts/run-ula08a.ps1','scripts/test-ula02.cpp','src/client/dw_ula02.h','src/client/dw_ula02.inl','src/client/dw_ula03.inl','src/game/dw_ula08a.h','src/opengl/gl_d3d12raylight.cpp','test-cfgs/ula08a.cfg','.github/workflows/darkwolf-p04a.yml')
           if ($LASTEXITCODE -ne 0 -or @(Compare-Object ($scope | Sort-Object) ($delta | Sort-Object)).Count) { throw 'ULA scope mismatch' }
           Confirm-Source 'scripts/run-p04b-windows.ps1' '8415c235f11aa478ab4bdeacabb60dad0ba5026c9f0a028af7ddf043bddae367'
-          git diff --exit-code 4b86807b91408d92b481f1d3b4932139bda16337 HEAD -- src ':!src/client/cl_cgame.cpp' ':!src/client/dw_ula03.inl' ':!src/game/dw_ula04.h' ':!src/opengl/gl_d3d12raylight.cpp' ':!src/opengl/gl_d3d12shim.cpp'
+          git diff --exit-code 6ace701ed0387fe5958ea2bda733ec6fd2336c5e HEAD -- src ':!src/client/dw_ula02.h' ':!src/client/dw_ula02.inl' ':!src/client/dw_ula03.inl' ':!src/game/dw_ula08a.h' ':!src/opengl/gl_d3d12raylight.cpp'
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected runtime change' }
           Confirm-Source 'docs/ula/ULA01.md' 'face798c0716ca3a0fe79d37b94c933a72bb9ec0ce93fe6eb7f165b3940ec747'
           Confirm-Source 'docs/ula/maps.csv' 'bb3f445790b545bf5d7ebeac0da7426077bef87d7635e4bd6073fe7e484fe095'
@@ -450,7 +455,7 @@ jobs:
           Confirm-Source 'scripts/ula03b_warp.inl' '29a142bd31dae31f99f734814bf2007e09517a96b7c5ba779437b56bb9746728'
           Confirm-Source 'test-cfgs/ula03e.cfg' 'a0f8753b84d1dc4be0fa2fed3eecb90553c3f854293fcc7e5ef61e2ac50ec60d'
           Confirm-Source 'docs/ula/ULA03Clean.md' '4efdc0143dba3bc1c65f72a3b364b51fa4e1e250fedc044370670d82249b35e9'
-          Confirm-Source 'src/client/dw_ula02.inl' 'a4c5a2f8e1e5cc8e60c683e72573a17a4eab648a53889315b0fe51a7631b4b5a'
+          Confirm-Source 'src/client/dw_ula02.inl' '882152cb9caa11b78a49a78725f0c35a2d3faeef83f2f8c5d7d42e12b5841fd9'
           Confirm-Source 'src/game/dw_ula03.h' 'cc93c880c873de5a9f31fc7dcb47990d338a7207210ff38bbbe4a0638193ed43'
           Confirm-Source 'docs/ula/ULA04.md' 'd64d3b3a72ad7cf69a710813f594388a3bbb5ed311645773462de2200a14354d'
           Confirm-Source 'scripts/RUN_ULA04.bat' '424f62e5499739acf1af88fcd602cf860dfe6a38db56e45e03b566a8435e40c2'
@@ -458,20 +463,20 @@ jobs:
           Confirm-Source 'scripts/test-ula03.cpp' '175bb49c55d87aafd73f5cd8ae485a82870c29aa41bc8ca51dfc4fae78f1e6a8'
           Confirm-Source 'scripts/ula04_tests.inl' '39f726a35ac6bb7fd82cc3b27111cadab9e5c615a458e98016bd5fc3d09d418a'
           Confirm-Source 'src/client/cl_cgame.cpp' 'e8ae7d6cfdbbee0f527ebcd03dfa575ca01e1c3b8812429ce9e0af0c2210699e'
-          Confirm-Source 'src/client/dw_ula03.inl' '38f599822f91c1347da1b6f6f481645e7b1566ab3e06123c9b96d804acd1beed'
+          Confirm-Source 'src/client/dw_ula03.inl' '2935828166656c4420b42f1375dcdc65d555569c776db6f8a1a7baa72fa87438'
           Confirm-Source 'src/game/dw_ula04.h' '2b0fe330b427fed5d691fa200700953665af6a2ef0e6c7fca7c1fc28b712cecc'
-          Confirm-Source 'src/opengl/gl_d3d12raylight.cpp' '3a388ce8aa2a9a03857995adf7f89f35d9f8ef29b8b700a48010c964d4729ca4'
+          Confirm-Source 'src/opengl/gl_d3d12raylight.cpp' '7909d044057eef32dc3f2a96083faaefd56b9b5d07299450398ffaa0bf752f95'
           Confirm-Source 'src/opengl/gl_d3d12shim.cpp' '7c00e7bc30ab41aa97490dbe9cfd33b2010b88c32344bbeb293ebf5b80cfe859'
           Confirm-Source 'test-cfgs/ula04.cfg' '2e3802d5ad43f694d42126c50b478c7564a0eedb2b581b4a4be1fa0fada18e76'
           Confirm-Source 'docs/ula/ULA02D.md' 'e40a2bcc4d91eea572e44068d6e38d2c7b6978cc7503d9b9cd9672f57f7b88ec'
           Confirm-Source 'docs/ula/coverage02d.csv' '1f8dcb896249661cc6d2c69f91a63e73e5fa079df247b87c55193ff364355de1'
           Confirm-Source 'scripts/RUN_ULA02D.bat' '721a0aa8fce432dbf185b0b2bc424cf8d051408bc9c416b052bcafa9cd7b3dda'
           Confirm-Source 'scripts/run-ula02d.ps1' 'e0531d3ed86598d1372322ad0d1cdf6599d7a61f39702d88bf60783f3a51943b'
-          Confirm-Source 'scripts/test-ula02.cpp' 'b753aa9c96c735071b2668c79c43088590d5865d3108ef1d894a803d4c86688d'
+          Confirm-Source 'scripts/test-ula02.cpp' '34f81fc3a6b0a83bb8509e0a0d1bb470f3e878342b6c52e6fbac768a927a29ce'
           Confirm-Source 'src/cgame/cg_ents.cpp' 'fe04f6641259d9a43ca44b7c8d0aa07674762c57875685c40ef6337ae341097a'
           Confirm-Source 'src/cgame/cg_public.h' 'c3124b7034db05c4396164194575dc08ca287041615de98bc939eaedc5210742'
           Confirm-Source 'src/cgame/cg_weapons.cpp' '3e7841961eabb88cb03ba4296d5eda7691f2ee1802a0fa3b3060542f905184f6'
-          Confirm-Source 'src/client/dw_ula02.h' 'a9ab247dac94b33b8e53d5da34eb262accfa6ea182427c0d4cd2e1e9112ace0a'
+          Confirm-Source 'src/client/dw_ula02.h' '9cfd8a3fc2406cca31d46816897a33e38103364082cefc5af323815e0670fdf5'
           Confirm-Source 'src/game/dw_ula02b.h' '1e390ad595167116d34478389b8c44d2a167262aebdbc2527a8ae9a188d422f8'
           Confirm-Source 'src/game/dw_ula02d.h' '6687eaa78217da234c3b3c1e7fe58cc96129a14383f99da21244746defcd2b99'
           Confirm-Source 'test-cfgs/ula02d.cfg' 'a33da67ccf9a2bfb11da98e4451d08fd6041ced5e39f9579bd2afe5269dfa31d'
@@ -586,10 +591,14 @@ jobs:
           $lightProbe=[regex]::Match($hlsl,'(?s)uint4 P04LightPair(.*?)void P04TraceSegment')
           if (!$lightProbe.Success -or $lightProbe.Value -match 'gShadowsEnabled|gDynamicLightShadows|gOutputTex') { throw 'F4 must run independently of the normal shadow setting' }
           if (!$source.Contains('batch.Width=32;batch.Height=18;') -or !$source.Contains('gpu_p04e2_anyhit_ms') -or !$source.Contains('gpu_p04e2_opaque_ms')) { throw 'Timed visibility passes missing' }
-          $oldSource=(git show '4b86807b91408d92b481f1d3b4932139bda16337:src/opengl/gl_d3d12raylight.cpp') -join [char]10
+          $oldSource=(git show '6ace701ed0387fe5958ea2bda733ec6fd2336c5e:src/opengl/gl_d3d12raylight.cpp') -join [char]10
           if ($LASTEXITCODE -ne 0) { throw 'Cannot read P04G reference shader' }
           $oldHlsl=([regex]::Matches($oldSource,'(?s)R"DXRHLSL\((.*?)\)DXRHLSL"') | ForEach-Object { $_.Groups[1].Value }) -join ''
-          if ($oldHlsl.Replace("`r","") -cne $hlsl.Replace("`r","")) {throw "ULA04 must preserve native lighting HLSL"}
+          $auditPattern='(?s)\n    // ULA08A_AUDIT_BEGIN.*?// ULA08A_AUDIT_END'
+          $normalized=$hlsl.Replace("`r","")
+          if ([regex]::Matches($normalized,$auditPattern).Count -ne 1) {throw "Missing ULA08A probe"}
+          $production=[regex]::Replace($normalized,$auditPattern,'')
+          if ($oldHlsl.Replace("`r","") -cne $production) {throw "Production HLSL changed"}
           function Check-Region([string]$start,[string]$end) {
             $partsToCheck = foreach ($x in @($oldHlsl,$hlsl)) {
               $v=$x.Replace("`r","")
@@ -665,16 +674,16 @@ jobs:
         run: |
           $dist = (Resolve-Path dist).Path
           $stage = $dist
-          $dist = Join-Path $env:RUNNER_TEMP 'ULA04A'
+          $dist = Join-Path $env:RUNNER_TEMP 'ULA08A'
           $runtime = @('collect-test-windows.ps1','main/p01-common.cfg','main/dxr_lab_common.cfg','WolfSP.exe','main/cgamex64.dll','main/qagamex64.dll','main/uix64.dll','OpenAL32.dll','dxcompiler.dll','dxil.dll','sl.common.dll','sl.interposer.dll','licenses/streamline/3rd-party-licenses.md','licenses/streamline/license.txt','BUILD-MANIFEST.json')
           foreach ($file in $runtime) {
             $dest = Join-Path $dist $file
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
             Copy-Item -LiteralPath (Join-Path $stage $file) -Destination $dest -ErrorAction Stop
           }
-          Copy-Item scripts/RUN_ULA04A.bat,scripts/run-ula04a.ps1 -Destination $dist
-          Copy-Item test-cfgs/ula04a.cfg -Destination (Join-Path $dist 'main')
-          $runtime += @('RUN_ULA04A.bat','run-ula04a.ps1','main/ula04a.cfg')
+          Copy-Item scripts/RUN_ULA08A.bat,scripts/run-ula08a.ps1 -Destination $dist
+          Copy-Item test-cfgs/ula08a.cfg -Destination (Join-Path $dist 'main')
+          $runtime += @('RUN_ULA08A.bat','run-ula08a.ps1','main/ula08a.cfg')
           $collector = Join-Path $dist 'collect-test-windows.ps1'
           $source = Get-Content $collector -Raw
           $anchor = '    $screenshots = Join-Path $homePath'
@@ -691,24 +700,24 @@ jobs:
           $source.Replace($anchor,$extra + [Environment]::NewLine + $anchor) | Set-Content -LiteralPath $collector -Encoding utf8BOM
           $tokens=$null
           $issues=$null
-          foreach ($script in @($collector,(Join-Path $dist 'run-ula04a.ps1'))) {
+          foreach ($script in @($collector,(Join-Path $dist 'run-ula08a.ps1'))) {
             $null=[Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$issues)
             if ($issues.Count) {throw 'Invalid PowerShell script'}
           }
           $readme = @'
-          ULA.04A diagnostics from Run 51054350004. Protected P04G 50742711305.
-          Extract all files into a separate game copy. Keep WolfSP.exe and main/cgamex64.dll together (API 10). Start RUN_ULA04A.bat. Allow time for initial map scan.
-          F2 Escape1 25s. Move back and forth across a doorway, turn 360 degrees and return.
-          F8 Factory combat with flashes and an explosion for 45s. F9 Dig normal movement for 15s.
-          F7 Escape1 return for 10 seconds before exiting. Exit normally. Send ZIP from ula04a-results.
+          ULA.08A diagnostics from Run 51241155831. Protected P04G 50742711305.
+          Extract all files into a separate game copy. Keep WolfSP.exe and main/cgamex64.dll together (API 10). Start RUN_ULA08A.bat. Allow time for initial map scan.
+          F1 F12 then F2 F12, wait 3s per mode without moving on Escape1. Stay in F2 for 40s. Move back and forth across a doorway, turn 360 degrees and return.
+          F8 Factory combat with flashes and an explosion for 30s. F9 Dig normal movement for 20s.
+          F7 Escape1 return for 10 seconds before exiting. Exit normally. Send ZIP from ula08a-results.
           '@
-          Set-Content -LiteralPath (Join-Path $dist 'README-ULA04A.txt') -Value $readme -Encoding UTF8
+          Set-Content -LiteralPath (Join-Path $dist 'README-ULA08A.txt') -Value $readme -Encoding UTF8
           $manifestPath = Join-Path $dist 'BUILD-MANIFEST.json'
           $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
-          $manifest['base'] = '4b86807b91408d92b481f1d3b4932139bda16337'
-          $manifest['candidateSourceRun'] = '51054350004'
-          $manifest['candidateSourceCommit'] = '4b86807b91408d92b481f1d3b4932139bda16337'
-          $manifest['stage'] = 'P04U-ULA04A'
+          $manifest['base'] = '6ace701ed0387fe5958ea2bda733ec6fd2336c5e'
+          $manifest['candidateSourceRun'] = '51241155831'
+          $manifest['candidateSourceCommit'] = '6ace701ed0387fe5958ea2bda733ec6fd2336c5e'
+          $manifest['stage'] = 'P04U-ULA08A'
           $manifest['profile'] = 'dw_ula 2, dw_ald 1, F3 coverage, F2 EXP recovery and clusters, F4 reference, 75 FPS'
           $manifest['protectedRun'] = '50742711305'
           $manifest['runId'] = $env:GITHUB_RUN_ID
@@ -717,9 +726,9 @@ jobs:
           $manifest['intermediateSourceRun'] = '49543693886'
           $manifest['intermediateSourceCommit'] = 'bbc6f2612ded2a0b64273b8407362e9b06159561'
           $manifest['acceptance'] = 'pending-hardware-test'
-          foreach ($file in @('src/game/dw_ula04.h','src/game/dw_ula03.h','src/client/dw_ula03.inl','src/game/dw_ula02d.h','src/cgame/cg_ents.cpp','src/game/dw_ula02b.h','src/cgame/cg_localents.cpp','src/cgame/cg_weapons.cpp','src/server/sv_game.cpp','src/client/dw_ula01.h','src/client/dw_ula02.h','src/client/dw_ula02.inl','src/renderer/tr_shader.cpp','src/renderer/dw_p04f2.h','src/renderer/dw_p04f.h','src/renderer/dw_p04b.h','src/renderer/tr_local.h','src/renderer/tr_backend.cpp','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p04a_probe.inl','src/opengl/dw_p04a_shader.h','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_slots.h','src/game/dw_p03d2.h','src/cgame/cg_public.h','src/game/dw_p03d_offscreen_brush.h','src/client/cl_cgame.cpp','src/renderer/tr_bsp.cpp','src/opengl/opengl.h','src/opengl/gl_d3d12raylight.cpp')) { $manifest['materializedSources'][$file]=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() }
+          foreach ($file in @('src/game/dw_ula08a.h','src/game/dw_ula04.h','src/game/dw_ula03.h','src/client/dw_ula03.inl','src/game/dw_ula02d.h','src/cgame/cg_ents.cpp','src/game/dw_ula02b.h','src/cgame/cg_localents.cpp','src/cgame/cg_weapons.cpp','src/server/sv_game.cpp','src/client/dw_ula01.h','src/client/dw_ula02.h','src/client/dw_ula02.inl','src/renderer/tr_shader.cpp','src/renderer/dw_p04f2.h','src/renderer/dw_p04f.h','src/renderer/dw_p04b.h','src/renderer/tr_local.h','src/renderer/tr_backend.cpp','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p04a_probe.inl','src/opengl/dw_p04a_shader.h','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_slots.h','src/game/dw_p03d2.h','src/cgame/cg_public.h','src/game/dw_p03d_offscreen_brush.h','src/client/cl_cgame.cpp','src/renderer/tr_bsp.cpp','src/opengl/opengl.h','src/opengl/gl_d3d12raylight.cpp')) { $manifest['materializedSources'][$file]=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() }
           $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
-          $expected = $runtime + @('README-ULA04A.txt','SHA256SUMS.txt')
+          $expected = $runtime + @('README-ULA08A.txt','SHA256SUMS.txt')
           New-Item -ItemType File -Path (Join-Path $dist 'SHA256SUMS.txt') | Out-Null
           $actual = @(Get-ChildItem -LiteralPath $dist -File -Force -Recurse | ForEach-Object { $_.FullName.Substring($dist.Length+1).Replace('\','/') })
           if (@(Compare-Object ($expected | Sort-Object) ($actual | Sort-Object)).Count -ne 0) { throw 'Unexpected native production package files' }
@@ -727,9 +736,9 @@ jobs:
             Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object FullName | ForEach-Object {
               '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant(), $_.FullName.Substring($dist.Length+1).Replace('\','/')
             } | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ASCII
-      - name: Upload ULA.04A diagnostics
+      - name: Upload ULA.08A diagnostics
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P04U-ULA04A-Windows-x64-${{ matrix.configuration }}
-          path: ${{ runner.temp }}/ULA04A/
+          name: DarkWolf-P04U-ULA08A-Windows-x64-${{ matrix.configuration }}
+          path: ${{ runner.temp }}/ULA08A/
           if-no-files-found: error
