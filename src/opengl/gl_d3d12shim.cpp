@@ -1,3 +1,4 @@
+#include "../game/dw_ula08a1.h"
 // gl_d3d12shim.cpp
 //
 
@@ -314,6 +315,7 @@ void QD3D12_SetPresentSyncInterval(UINT interval)
 {
 	g_presentSyncInterval.store(interval, std::memory_order_relaxed);
 }
+static unsigned ula081StraightDraws=0;
 static std::atomic<bool> g_finalCaptureRequested{ false };
 static bool g_finalCapturePresentScope = false; // renderer thread only
 bool QD3D12_IsFinalCaptureRequested(){return g_finalCaptureRequested.load(std::memory_order_acquire);}
@@ -528,6 +530,7 @@ struct P02LinearVariant {
  ComPtr<ID3D12Resource> texture;
  UINT srv=UINT_MAX;
  UINT64 bytes=0;
+ unsigned failure=0;
  bool attempted=false;
  std::array<uint64_t,13> hashes{};
 };
@@ -563,7 +566,7 @@ struct TextureResource
 	UINT srvComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 	bool gpuValid = false;
 	D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COPY_DEST;
-	P02LinearVariant p02Linear[2]; // straight / high-alpha cutout coverage
+	P02LinearVariant p02Linear[3]; // original / cutout coverage / gated opaque straight RGB
 	P02LinearVariant p02GlossMip; // legacy RGBA, separate immutable SRV
 	P02LinearVariant p02OpaqueLinearMip; // straight sRGB companion for validated opaque draws
 	int p02HasAlpha=-1;
@@ -680,6 +683,7 @@ struct BatchKey
 	UINT tex0SrvIndex = 0;
 	UINT tex1SrvIndex = 0;
 	UINT p02LinearSrv=0;
+    float ula081Tag=0;
 	UINT textureSrvIndex[QD3D12_MaxTextureUnits] = {};
 
 	bool useARBPrograms = false;
@@ -794,7 +798,7 @@ static bool BatchKeyEquals(const BatchKey& a, const BatchKey& b)
 		a.topology == b.topology &&
 		a.tex0SrvIndex == b.tex0SrvIndex &&
 		a.tex1SrvIndex == b.tex1SrvIndex &&
-		a.p02LinearSrv == b.p02LinearSrv &&
+		a.p02LinearSrv == b.p02LinearSrv && a.ula081Tag==b.ula081Tag &&
 		a.alphaRef == b.alphaRef &&
 		a.alphaFunc == b.alphaFunc &&
 		a.useTex0 == b.useTex0 &&
@@ -2020,6 +2024,14 @@ R"HLSL(        outColor = ApplyTexCombine(outColor, tex0, primary, gTexEnvMode0,
     // The independent linear companion remains in sourceColor.
     if(gFogReservedARB[0].z>0.5 && (bakedRadiance.a==-1.0 || bakedRadiance.a==-2.0))
         bakedRadiance.rgb=outColor.rgb;
+    // The verified straight-alpha companion is never admitted as ordinary HDR.
+    // Require the existing calibrated EXP base and output comparisons even in clear air.
+    if(gFogReservedARB[0].w==-1.0 && sourceColor.a==1.0 && abs(bakedRadiance.a)>=1.0 &&
+       abs(bakedRadiance.a)<=2.0){
+        bakedRadiance=float4(outColor.rgb,-abs(bakedRadiance.a));
+    }
+    if(gFogReservedARB[0].w>0.0 && sourceColor.a==0.0)
+        sourceColor.a=-32.0-gFogReservedARB[0].w;
     outColor.xyz = ApplySoftwareRendererLook(outColor.xyz);
     outColor = ApplyFog(outColor, i.fogCoord);
 
@@ -2125,6 +2137,7 @@ PSOut PSMainUntextured(VSOut i)
     PSOut o;
     o.color = ApplyFog(i.col, i.fogCoord);
     o.sourceColor = 0.0;
+    if(gFogReservedARB[0].w>0.0)o.sourceColor.a=-45.0;
     o.bakedRadiance=0.0;
     o.atmosphere=P02AtmosOutput(o.color,i.fogCoord);
     o.normal = float4(i.normal, i.attr.y);
@@ -2720,6 +2733,15 @@ static bool QD3D12_OpaqueMipEligible(const TextureResource* tex)
 		return false;
 	return true;
 }
+static bool ULA081Straight(const TextureResource* tex){
+    return tex && tex->p02HasAlpha==1 && tex->texture &&
+        tex->dxgiFormat==DXGI_FORMAT_R8G8B8A8_UNORM && QD3D12_P01Enabled() &&
+        DW_Spatial::recover() && g_currentWindow && !g_currentWindow->isPbuffer &&
+        g_gl.framePhase==QD3D12_FRAME_LOW_RES && g_gl.texture2D[0] && !QD3D12ARB_IsActive() &&
+        g_gl.texEnvMode[0]==GL_MODULATE && (!g_gl.texture2D[1] || g_gl.texEnvMode[1]==GL_MODULATE) &&
+        DW_Provenance::opaque(g_gl.p02BaseSemantic,g_gl.texture2D[1],g_gl.depthTest && g_gl.depthWrite,
+            g_gl.blend,g_gl.alphaTest,g_gl.polygonOffsetFill,(QD3D12_CurrentColorWriteMask()&15)==15);
+}
 static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource* tex0, const TextureResource* tex1, TextureResource* const* allTextures)
 {
 	const bool useTex0 = g_gl.texture2D[0];
@@ -2846,7 +2868,8 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
 		} else ++g_gl.p02GlossFallback;
 	}
 	const bool coverage=tex0 && tex0->p02HasAlpha==1 && g_gl.alphaTest && (g_gl.alphaFunc==GL_GEQUAL||g_gl.alphaFunc==GL_GREATER);
-	const P02LinearVariant* linear=tex0?&tex0->p02Linear[coverage?1:0]:nullptr;
+	const bool straight=tex0 && tex0->p02Linear[2].attempted && ULA081Straight(tex0);
+    const P02LinearVariant* linear=tex0?&tex0->p02Linear[straight?2:coverage?1:0]:nullptr;
 	const bool common=!key.useARBPrograms && key.depthTest && (key.colorWriteMask&7)==7 && useTex0 && tex0 && tex0->gpuValid && linear && linear->texture && linear->srv!=UINT_MAX;
 	key.p02LinearSrv=common?linear->srv:0;
 	key.p02BaseSemantic=0;
@@ -2863,7 +2886,15 @@ static BatchKey BuildCurrentBatchKey(GLenum originalMode, const TextureResource*
     if((semantic==3||semantic==4||semantic==7)&&key.p02BaseSemantic!=semantic && g_gl.framePhase==QD3D12_FRAME_LOW_RES)++g_gl.p02TerrainRejected;
 	if(coverage && (key.p02BaseSemantic==1||key.p02BaseSemantic==2))key.p02BaseSemantic+=4;
 	if(coverage && key.p02BaseSemantic==8)key.p02BaseSemantic=9;
-	if(QD3D12_OpaqueMipEligible(tex0) && key.p02BaseSemantic==semantic) {
+	if(QD3D12_P01Enabled() && !key.useARBPrograms && key.depthTest && key.depthWrite){
+        using namespace DW_Provenance;
+        const unsigned reason=!useTex0?Untextured:g_gl.blend?Blended:(key.colorWriteMask&7)!=7?Partial:
+            !semantic?(rejection()?rejection():NoStage):semantic>=13?Gloss:!tex0||!tex0->gpuValid?NoTexture:
+            linear && linear->failure?linear->failure:!common?Upload:!key.p02BaseSemantic?StageMismatch:
+            coverage?LowCoverage:Other;
+        key.ula081Tag=straight && common && key.p02BaseSemantic==semantic ? -1.f:float(reason);
+    }
+    if(QD3D12_OpaqueMipEligible(tex0) && key.p02BaseSemantic==semantic) {
 		const bool wantLegacy=DW_GlossMip::opaqueLegacy(g_gl.p02b7jMode);
 		const bool wantLinear=DW_GlossMip::opaqueLinear(g_gl.p02b7jMode);
 		const bool haveLegacy=tex0->p02GlossMip.texture && tex0->p02GlossMip.srv!=UINT_MAX;
@@ -5570,7 +5601,10 @@ void QD3D12_EndFrame()
 		char name[128];
 		snprintf(name, sizeof(name), "screenshots/final-%ux%u-%llu-f%llu-aa%u-lm%u.tga",
 			w.width, w.height, (unsigned long long)GetTickCount64(), frame, mode, g_p02BLightmapAuditMode);
-		const bool readOk = QD3D12_ReadFramebufferRegionRGBA8(0, 0, w.width, w.height, rgba, true);
+		auto& autoPair=DW_Provenance::pairState();
+        if(autoPair.pending)snprintf(name,sizeof(name),"screenshots/ula081-p%u-F%u-%llu.tga",
+            autoPair.attempts,autoPair.pending,frame);
+        const bool readOk = QD3D12_ReadFramebufferRegionRGBA8(0, 0, w.width, w.height, rgba, true);
 		const UINT cw=w.width,ch=w.height; // P02B.7: preserve single-pixel edges and moire evidence
 		std::vector<uint8_t> compact;
 		if(readOk && rgba.size()==size_t(w.width)*w.height*4){
@@ -5583,7 +5617,11 @@ void QD3D12_EndFrame()
 			frame,cw,ch,w.width,w.height,g_gl.textureLODMode,mode,g_gl.jitterX,g_gl.jitterY,g_gl.p02IndependentAlbedo);
 		Com_Printf("P02A_FINAL_CAPTURE frame=%llu requested=%u submitted=%u source=backbuffer size=%ux%u status=%s file=%s\n",
 			frame, g_gl.nativeEdgeAA, mode, w.width, w.height, saved ? "complete" : "failed", name);
-		QD3D12_P01Sample("final_capture_frame", 1.0);
+		if(autoPair.pending){
+            QD3D12_P01Sample("ula081_saved_leg",saved?autoPair.pending:0);
+            autoPair.finish(saved);
+        }
+        QD3D12_P01Sample("final_capture_frame", 1.0);
 	}
 	QD3D12_TransitionResource(g_gl.cmdList.Get(), w.backBuffers[w.frameIndex].Get(), w.backBufferState[w.frameIndex], D3D12_RESOURCE_STATE_PRESENT);
 	w.profile.End(g_gl.cmdList.Get(), w.frameIndex);
@@ -5811,7 +5849,9 @@ void QD3D12_SwapBuffers(HDC hdc) {
 	if (g_gl.frameOpen && g_gl.frameOwner && g_gl.frameOwner != g_currentWindow)
 		QD3D12_SubmitOpenFrameNoPresentAndWait();
 
-	g_finalCapturePresentScope = true;
+	if(QD3D12_P01Enabled())QD3D12_P01Sample("ula081_straight_draws",ula081StraightDraws);
+    ula081StraightDraws=0;
+    g_finalCapturePresentScope = true;
 	QD3D12_EndFrame();
 	g_finalCapturePresentScope = false;
 	QD3D12_Present();
@@ -6252,18 +6292,24 @@ static bool QD3D12_EnsureP02Linear(TextureResource& tex){
   if(tex.format==GL_RGBA && !tex.compressed)for(size_t i=3;i<tex.sysmem.size();i+=4)if(tex.sysmem[i]!=255){tex.p02HasAlpha=1;break;}
  }
  const bool coverage=tex.p02HasAlpha==1 && g_gl.alphaTest && (g_gl.alphaFunc==GL_GEQUAL||g_gl.alphaFunc==GL_GREATER);
- auto& variant=tex.p02Linear[coverage?1:0];
+ const bool straight=ULA081Straight(&tex) && (tex.p02Linear[2].attempted || (!tex.p02Linear[0].texture && QD3D12_CompleteTextureMipLevels(tex)>1));
+ auto& variant=tex.p02Linear[straight?2:coverage?1:0];
  if(variant.texture)return true;
  if(variant.attempted)return false;
  variant.attempted=true;
- auto skip=[&](const char* why){++g_gl.p02LinearSkipped;if(g_gl.textureAudit)Com_Printf("P02B6_LINEAR_TEXTURE id=%u status=skip reason=%s\n",tex.glId,why);return false;};
+ auto skip=[&](const char* why){
+    using namespace DW_Provenance;
+    variant.failure=!strcmp(why,"format")?Format:!strcmp(why,"npot_mips")?NonPot:
+        !strcmp(why,"alpha_mips_unproven_role")?AlphaMips:
+        (!strcmp(why,"capacity")||!strcmp(why,"budget"))?Budget:Upload;
+    ++g_gl.p02LinearSkipped;if(g_gl.textureAudit)Com_Printf("P02B6_LINEAR_TEXTURE id=%u status=skip reason=%s\n",tex.glId,why);return false;};
  if(!tex.gpuValid || tex.compressed || tex.format!=GL_RGBA || tex.forceOpaqueAlpha ||
     tex.width<=0||tex.height<=0||tex.width>4096||tex.height>4096||
     tex.sysmem.size()!=size_t(tex.width)*tex.height*4)return skip("format");
  const UINT count=QD3D12_CompleteTextureMipLevels(tex);
  if(count>1){
   if((tex.width&(tex.width-1))||(tex.height&(tex.height-1)))return skip("npot_mips");
-  if(tex.p02HasAlpha==1&&!coverage)return skip("alpha_mips_unproven_role");
+  if(tex.p02HasAlpha==1&&!coverage&&!straight)return skip("alpha_mips_unproven_role");
  }
  D3D12_RESOURCE_DESC rd{};rd.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;rd.Width=tex.width;rd.Height=tex.height;
  rd.DepthOrArraySize=1;rd.MipLevels=(UINT16)count;rd.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;rd.SampleDesc.Count=1;rd.Layout=D3D12_TEXTURE_LAYOUT_UNKNOWN;
@@ -7418,8 +7464,11 @@ static void QD3D12_FlushQueuedBatches()
 		dc->prevMvp = batch.key.prevMvp;
 		dc->geometryFlag = batch.key.geometryFlag;
 		dc->roughness = batch.key.roughness;
+        if(!batch.key.useARBPrograms && !nativeColorOnly)
+            dc->arbEnv[0][3]=batch.key.ula081Tag;
         // EXP/EXP2 already affect raster color. Keep the original stage order
         // in the auxiliary atmosphere target. Terrain and audit tags are separate.
+        if(batch.key.ula081Tag==-1.f)++ula081StraightDraws;
         const UINT fogRole=batch.key.p02BaseSemantic;
         if(!batch.key.useARBPrograms && !nativeColorOnly && !batch.key.auditWord &&
            DW_Spatial::recover() && batch.key.fogState.enabled && batch.key.fogState.mode!=0 &&

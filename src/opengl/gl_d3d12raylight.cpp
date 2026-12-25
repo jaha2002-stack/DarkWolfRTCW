@@ -1,3 +1,4 @@
+#include "../game/dw_ula08a1.h"
 #include "opengl.h"
 #include "../game/dw_ula03.h"
 #include "../game/dw_ula08a.h"
@@ -2517,6 +2518,7 @@ static void P04Collect(){
         D3D12_RANGE range{0,auditBytes};
         auto sample=[&](const char* k,double v){QD3D12_P01SampleAt(k,v,a.stamp);};
         if(FAILED(a.cpu.resource->Map(0,&range,&mapped))){sample("ula03a_map_error",1);return;}
+        unsigned causes[DW_Provenance::Count]{},badCause=0;
         DW_Composition::Evidence evidence{};
         DW_Spatial::Summary sum{};
         bool noted=false,example=false;unsigned peakLane=0,peakSource=0;
@@ -2529,6 +2531,14 @@ static void P04Collect(){
             sum.add(pair,ticket);
             if(pair.stamp==ticket && pair.route==5u){
                 evidence.add(pair.displayDelta);
+                const float packed=pair.baseDelta;
+                if(std::isfinite(packed) && packed>=0 && packed<65568 && float(unsigned(packed))==packed &&
+                   (unsigned(packed)&31u)<DW_Provenance::Count){
+                    const unsigned cause=unsigned(packed)&31u;
+                    ++causes[cause];
+                    sample("ula081_cause",cause);
+                    sample("ula081_slot",unsigned(packed)>>5);
+                }else ++badCause;
                 sample("ula08a_lane",i);
                 sample("ula08a_ticket",ticket);
                 sample("ula08a_source_word",pair.displayDelta);
@@ -2557,6 +2567,17 @@ static void P04Collect(){
         sample("ula03b_unlit",sum.routes[3]);
         sample("ula03b_no_hdr_input",sum.routes[4]);
         sample("ula03b_bad_source",sum.routes[5]);
+        static const char* labels[]={"no_writer","no_stage","gloss","blend","masked","no_tex","format","npot",
+            "alpha_mips","budget","upload","stage_mismatch","coverage","untextured","other","view","sky_decal",
+            "sort","depth_detail","tint","uv","role","lightmap","complex","secondary","terrain"};
+        static_assert(sizeof(labels)/sizeof(labels[0])==DW_Provenance::Count,"Raster cause ABI");
+        unsigned classified=0;
+        for(unsigned j=0;j<DW_Provenance::Count;++j)if(causes[j]){
+            classified+=causes[j];
+            char metric[64];snprintf(metric,sizeof(metric),"ula081_raster_%s",labels[j]);sample(metric,causes[j]);
+        }
+        sample("ula081_invalid",badCause);
+        sample("ula081_balance",double(sum.routes[5])-classified);
         sample("ula08a_decode_errors",evidence.invalid);
         sample("ula08a_unaccounted",double(sum.routes[5])-evidence.decoded);
         sample("ula08a_zero_tag",evidence.reason[1]);
@@ -4860,6 +4881,12 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
     [branch] if(p04Pass==3u && route==5u){
         float4 rawSource=gIndependentAlbedoTex.Load(int3(pixel,0));
         float tagBake=gBakedRadianceTex.Load(int3(pixel,0)).a;
+        uint cause=0u;
+        if(rawSource.a<=-33.0 && rawSource.a>=-57.0 && floor(rawSource.a)==rawSource.a){
+            cause=uint(-32.0-rawSource.a);
+            rawSource.a=0.0;
+        }
+        p04Result.Store(dstPair+56u,asuint(float((slotId<<5u)|cause)));
         uint why=!all(isfinite(rawSource))?4u:
             rawSource.a==0.0?1u:(rawSource.a>0.0 && rawSource.a<1.0)?2u:
             rawSource.a!=1.0?3u:any(rawSource.rgb<0.0)?5u:any(rawSource.rgb>1.001)?6u:7u;
