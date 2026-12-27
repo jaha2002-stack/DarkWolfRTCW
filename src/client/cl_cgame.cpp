@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include <chrono>
 #include "dw_ula02.h"
+#include "dw_ula05.h"
 #include "../game/dw_ula02d.h"
 #include "../game/dw_ula03.h"
 #include "../game/dw_ula04.h"
@@ -123,6 +124,7 @@ void ULAStop(){
     }
 }
 void ULAReset(){
+    DW_Direct::batch().begin(false);
     DW_Spatial::mode()=0;DW_Spatial::recover()=false;
     DW_Spatial::snapshot().count=0;
     DW_ALDR::clearWorld();
@@ -210,12 +212,15 @@ const DW_ULA::Frame* ULAScene(const refdef_t* fd){
     auto importStart=UClock::now();
     DW_ALDR::consume(snap,fd);
     DW_World::update(snap,DW_ALDR::dynamicRegistry.view(),fd);
+    if (DW_Direct::batch().enabled && DW_Spatial::snapshot().count==unsigned(snap.count))
+        DW_Direct::batch().publish(snap);
     QD3D12_P01Sample("ula02b_discovery_ms",std::chrono::duration<double,std::milli>(UClock::now()-importStart).count());
     return &snap;
 }
 }
 static void CL_DWBeginLightProbe()
 {
+    DW_Direct::batch().begin(false);
     ulaCollected=false;
     dwStaticLightCount=0;dwStaticSuppressed=0;dwLightProbeReady=false;
     dwLightProbeMode=0;
@@ -231,6 +236,11 @@ static void CL_DWBeginLightProbe()
     dwStaticLightCount=SV_DWCollectStationaryLights(dwStaticLights,DW_ALDR::observing?DW_ULA::Capacity:DW_StaticLight::Capacity,cl.snap.ps.clientNum,
         DW_ALDR::observing?&DW_ALDR::pending:nullptr);
     ulaCollected=true;
+    if (QD3D12_P01Enabled() && DW_ALDR::watch && DW_Spatial::mode()==1 && DW_Spatial::recover()) {
+        const bool requested=Cvar_VariableIntegerValue("dw_ula05")==1;
+        DW_Direct::batch().begin(requested);
+        QD3D12_P01Sample("ula05_requested",requested);
+    }
     // Dense maps still submit the original CGame lights. Never suppress a
     // tagged light if the complete replacement would exceed the adapter budget.
     dwLightProbeReady=DW_StaticLight::canUse(dwStaticLightCount);
@@ -996,6 +1006,11 @@ public:
 				++dwStaticSuppressed;
 				return;
 			}
+            if (DW_Direct::batch().enabled && ulaCollected) {
+                DW_Direct::Submission tag(DW_StaticLight::id(overdraw));
+                re.AddLightToScene(org, intensity, r, g, b, 0);
+                return;
+            }
 			overdraw=0; // preserve exact original submission when feature is OFF
 		}
 		re.AddLightToScene(org, intensity, r, g, b, overdraw);
@@ -1073,6 +1088,7 @@ public:
 			// their original route. No PVS or snapshot capacity changes.
 			for(int i=0;i<dwStaticLightCount;++i){
 				const auto& light=ula ? ula->lights[i].state : dwStaticLights[i];
+                DW_Direct::Submission tag(ula ? light.entity : -1);
 				re.AddLightToScene(light.origin,light.radius,light.color[0],light.color[1],light.color[2],0);
 			}
 			static int lastLog=-1000;
@@ -1538,6 +1554,7 @@ CL_CGameRendering
 */
 void CL_CGameRendering( stereoFrame_t stereo ) {
     // Impact events can precede R_ClearScene. Count over the entire CGame call.
+    DW_Direct::batch().begin(false);
     const auto profile=ULAProfile();
     DW_ALDR::watch=profile.registry==2 && !DW_ALDR::active.name.empty() &&
         !clc.demoplaying && clc.serverAddress.type==NA_LOOPBACK;
