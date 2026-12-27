@@ -722,8 +722,17 @@ jobs:
       - name: Check materialized runtime sources and stage diagnostics
         shell: pwsh
         run: |
-          git diff --exit-code HEAD -- src ':(exclude)**/*.vcxproj'
-          if ($LASTEXITCODE -ne 0) { throw 'Unexpected runtime source mutation' }
+          trap { Write-Host "::error::Package verification failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"; exit 1 }
+          # Release x64 rebuilds the tracked extractfuncs tool. Its PreLinkEvent
+          # generates the game tables. Check every changed path and manifest hash.
+          $outputs=@('src/extractfuncs/extractfuncs.exe','src/game/g_funcs.h','src/game/g_func_decs.h','src/win32/winquake.res')
+          $materialized=@(git diff --name-only HEAD -- src)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate materialized inputs' }
+          foreach ($path in $materialized) {
+            if ($path -notlike '*.vcxproj' -and $path -notin $outputs) { throw "Unexpected runtime source mutation $path" }
+            if (!(Test-Path -LiteralPath $path -PathType Leaf) -or !(Get-Item -LiteralPath $path).Length) { throw "Missing build output $path" }
+            Write-Host "Verified build output $path"
+          }
           $dist = (Resolve-Path dist).Path
           $stage = $dist
           $dist = Join-Path $env:RUNNER_TEMP 'ULA05'
@@ -772,6 +781,10 @@ jobs:
           $manifest['candidateSourceRun'] = '52080745692'
           $manifest['candidateSourceCommit'] = 'ba485387e671ae32159db97a42ba7e773ccc94c7'
           $manifest['stage'] = 'P05-ULA05'
+          $manifest['generatedFiles'] = $materialized
+          foreach ($path in $materialized) {
+            if ((Get-FileHash -LiteralPath $path).Hash -ne $manifest.materializedSources[$path]) { throw "Materialized hash mismatch $path" }
+          }
           $manifest['profile'] = 'F1 OFF, F2 dw_ula05 1, registry 2, cluster 1, guarded HDR, 75 FPS target'
           $manifest['protectedRun'] = '52080745692'
           $manifest['runId'] = $env:GITHUB_RUN_ID
@@ -806,3 +819,22 @@ jobs:
           name: DarkWolf-P05-ULA05-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/ULA05/
           if-no-files-found: error
+      - name: Retrieve the uploaded candidate for independent comparison
+        uses: actions/download-artifact@v4
+        with:
+          name: DarkWolf-P05-ULA05-Windows-x64-${{ matrix.configuration }}
+          path: ${{ runner.temp }}/P05-retrieved/
+      - name: Verify downloaded artifact against stage and checksum list
+        shell: pwsh
+        run: |
+          $stage=Join-Path $env:RUNNER_TEMP 'ULA05'
+          $received=Join-Path $env:RUNNER_TEMP 'P05-retrieved'
+          $sums=Get-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt')
+          $items=@(Get-ChildItem $received -File -Recurse -Force)
+          if ($items.Count -ne ($sums.Count+1)) { throw 'Archive size mismatch' }
+          if ((Get-FileHash (Join-Path $received 'SHA256SUMS.txt')).Hash -ne (Get-FileHash (Join-Path $stage 'SHA256SUMS.txt')).Hash) { throw 'Changed checksum list' }
+          foreach ($line in $sums) {
+            if ($line -notmatch '^([a-f0-9]{64})  (.+)$') { throw 'Invalid checksum list' }
+            if ((Get-FileHash -LiteralPath (Join-Path $received $Matches[2])).Hash -ne $Matches[1]) { throw "Artifact hash mismatch $line" }
+          }
+          Write-Host "Verified $($items.Count) files in uploaded P05 diagnostic package"

@@ -97,10 +97,13 @@ int main() {
     b.begin(false);b.publish(frame);
     copy=point(src[0]);r.bind(b,0,copy);assert(!copy.halfWidth && copy.intensity==1);
     Summary sum;
-    Pair pair{{{.25f,.125f,.0625f},2},{{.25f,.125f,.0625f},2}};
+    Pair pair{{{.25f,.125f,.0625f},2},{{.25f,.125f,.0625f},2},{.125f,.125f,.0625f},2048};
     sum.add(pair,2,17);sum.add(pair,4,18);
+    assert(sum.ownerPlusOne==2048 && sum.first[0]==.125f);
+    pair.ownerPlusOne=0;sum.add(pair,2,18);
+    pair.ownerPlusOne=2048;
     pair.reference.rgb[0]=0;sum.add(pair,2,19);
     pair.clustered.rgb[1]=std::numeric_limits<float>::quiet_NaN();sum.add(pair,2,20);
-    assert(sum.compared==2 && sum.invalid==2 && sum.mismatch==1 && sum.lane==17);
+    assert(sum.compared==2 && sum.invalid==3 && sum.mismatch==1 && sum.lane==17);
     std::puts("ULA05 owner, duplicate, near lights, RGB, grid, reset, fallback and probe PASS");
 }

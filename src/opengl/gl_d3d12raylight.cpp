@@ -2575,6 +2575,10 @@ static void P04Collect(){
             sample("ula05_mismatch",direct.mismatch);
             sample("ula05_positive",direct.positive);
             sample("ula05_peak_lane",direct.lane);
+            sample("ula05_lane_owner_plus1",direct.ownerPlusOne);
+            sample("ula05_lane_owner_r",direct.first[0]);
+            sample("ula05_lane_owner_g",direct.first[1]);
+            sample("ula05_lane_owner_b",direct.first[2]);
             sample("ula05_peak_r",direct.rgb[0]);
             sample("ula05_peak_g",direct.rgb[1]);
             sample("ula05_peak_b",direct.rgb[2]);
@@ -4352,7 +4356,7 @@ void RayGen()
     uint dstPair=(pixel.y*32u+pixel.x)*128u;
     // ULA05_BEGIN
     bool probeDirect=(p04Pass==3u || p04Pass==4u) && (gIndependentAlbedoPad.y&0x10000000u)!=0u;
-    uint directOffset=73728u+dstPair/4u+(p04Pass==4u?16u:0u);
+    uint directOffset=73728u+48u*(dstPair/128u)+(p04Pass==4u?16u:0u);
     float3 nativeRGB=0;
     if(probeDirect)p04Result.Store4(directOffset,uint4(0,0,0,ticket));
     // ULA05_END
@@ -4735,8 +4739,11 @@ R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
                     // ULA05_BEGIN
                     // Only tagged stationary points. The full pass bypasses the grid.
                     light.color=submittedRGB;
-                    if(probeDirect && nativePoint)
+                    if(probeDirect && nativePoint){
+                        if(p04Pass==3u && !any(nativeRGB) && any(contribution>0.0))
+                            p04Result.Store4(directOffset+32u,uint4(asuint(contribution),(uint)light.halfWidth));
                         nativeRGB+=contribution;
+                    }
                     // ULA05_END
 
                 }

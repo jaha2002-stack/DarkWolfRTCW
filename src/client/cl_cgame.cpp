@@ -135,6 +135,7 @@ void ULAReset(){
 const DW_ULA::Frame* ULAScene(const refdef_t* fd){
     if(!ulaCollected || !fd || (fd->rdflags&(RDF_NOWORLDMODEL|RDF_SKYBOXPORTAL)))return nullptr;
     ulaCollected=false;
+    DW_Direct::batch().frame=nullptr;
     const auto resolved=ULAProfile();
     int mode=resolved.registry;
     if(mode && ULA081Enabled()){
@@ -220,7 +221,6 @@ const DW_ULA::Frame* ULAScene(const refdef_t* fd){
 }
 static void CL_DWBeginLightProbe()
 {
-    DW_Direct::batch().begin(false);
     ulaCollected=false;
     dwStaticLightCount=0;dwStaticSuppressed=0;dwLightProbeReady=false;
     dwLightProbeMode=0;
@@ -236,11 +236,6 @@ static void CL_DWBeginLightProbe()
     dwStaticLightCount=SV_DWCollectStationaryLights(dwStaticLights,DW_ALDR::observing?DW_ULA::Capacity:DW_StaticLight::Capacity,cl.snap.ps.clientNum,
         DW_ALDR::observing?&DW_ALDR::pending:nullptr);
     ulaCollected=true;
-    if (QD3D12_P01Enabled() && DW_ALDR::watch && DW_Spatial::mode()==1 && DW_Spatial::recover()) {
-        const bool requested=Cvar_VariableIntegerValue("dw_ula05")==1;
-        DW_Direct::batch().begin(requested);
-        QD3D12_P01Sample("ula05_requested",requested);
-    }
     // Dense maps still submit the original CGame lights. Never suppress a
     // tagged light if the complete replacement would exceed the adapter budget.
     dwLightProbeReady=DW_StaticLight::canUse(dwStaticLightCount);
@@ -1554,7 +1549,6 @@ CL_CGameRendering
 */
 void CL_CGameRendering( stereoFrame_t stereo ) {
     // Impact events can precede R_ClearScene. Count over the entire CGame call.
-    DW_Direct::batch().begin(false);
     const auto profile=ULAProfile();
     DW_ALDR::watch=profile.registry==2 && !DW_ALDR::active.name.empty() &&
         !clc.demoplaying && clc.serverAddress.type==NA_LOOPBACK;
@@ -1562,6 +1556,11 @@ void CL_CGameRendering( stereoFrame_t stereo ) {
     DW_Spatial::mode()=DW_ALDR::watch?profile.cluster:0;
     DW_Spatial::recover()=DW_ALDR::watch && profile.hdr;
     DW_Spatial::snapshot().count=0;
+    // RC_RAYTRACE executes later. A HUD model can clear its own scene
+    // after world submission. Keep the world tags through that clear.
+    const bool directProfile=QD3D12_P01Enabled() && DW_ALDR::watch && profile.cluster==1 && profile.hdr;
+    DW_Direct::batch().begin(directProfile && Cvar_VariableIntegerValue("dw_ula05")==1);
+    if(directProfile)QD3D12_P01Sample("ula05_requested",DW_Direct::batch().enabled);
     DW_ALDR::presentation.begin();
     if(!DW_ALDR::watch)DW_ALDR::effects.reset();
     cgvm->DrawActiveFrame( cl.serverTime, stereo, clc.demoplaying );

@@ -100,12 +100,13 @@ struct Routing {
 
 // Disjoint tail of the existing fenced diagnostic UAV. No extra dispatch.
 struct Probe { float rgb[3]; unsigned ticket; };
-struct Pair { Probe clustered, reference; };
-static_assert(sizeof(Pair)==32,"ULA05 probe layout");
+struct Pair { Probe clustered, reference; float first[3]; unsigned ownerPlusOne; };
+static_assert(sizeof(Pair)==48,"ULA05 probe layout");
 struct Summary {
     unsigned compared=0, invalid=0, mismatch=0, positive=0;
     float peak=0, rgb[3]{};
-    unsigned lane=0;
+    unsigned lane=0, ownerPlusOne=0;
+    float first[3]{};
     void add(const Pair& p,unsigned ticket,unsigned i) {
         if (!ticket || p.clustered.ticket!=ticket || p.reference.ticket!=ticket) { ++invalid; return; }
         bool bad=false;
@@ -116,11 +117,19 @@ struct Summary {
             bad |= std::abs(a-b)>1e-5f*(1.f+b);
             energy+=a;
         }
+        if (energy>0) {
+            if (!p.ownerPlusOne || p.ownerPlusOne>DW_ULA::Capacity) { ++invalid; return; }
+            for (int k=0;k<3;++k)
+                if (!(p.first[k]>=0 && p.first[k]<=p.clustered.rgb[k])) { ++invalid; return; }
+            if (!(p.first[0]+p.first[1]+p.first[2]>0)) { ++invalid; return; }
+        }
         ++compared;
         mismatch+=bad;
         positive+=energy>0;
         if (energy>peak) {
             peak=energy; lane=i;
+            ownerPlusOne=p.ownerPlusOne;
+            std::memcpy(first,p.first,sizeof(first));
             std::memcpy(rgb,p.clustered.rgb,sizeof(rgb));
         }
     }
