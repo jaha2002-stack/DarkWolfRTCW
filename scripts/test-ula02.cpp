@@ -120,7 +120,69 @@ static void replay(){
     b.clear();render.begin();render.observed.add(Projectile,75,500,0,p,200,rgb);
     render.reconcile(r.view(),5,901,b);assert(render.stale==1 && !b.count);
 }
+#ifdef DW_TEST_CLEAN_LOADER
+// Exercise the real loader with a deterministic VFS boundary, no commercial data.
+namespace CleanTest {
+constexpr int MAX_GENTITIES=2048,MAX_QPATH=64,GT_SINGLE_PLAYER=2,qtrue=1;
+using fileHandle_t=int;
+struct Server { int integer; } server{1};
+static Server* com_sv_running=&server;
+static int Cvar_VariableIntegerValue(const char*){return GT_SINGLE_PLAYER;}
+static bool QD3D12_P01Enabled(){return false;}
+struct Profile{int registry;};
+static Profile ULAProfile(){return {2};}
+static unsigned Sys_Milliseconds(){return 0;}
+static void Com_Printf(const char*,...){}
+static void FS_WriteFile(const char*,const char*,int){assert(false);}
+static char** FS_ListFiles(const char* path,const char*,int* count){
+    assert(Text(path)=="scripts");
+    static char shader[]="a.shader";static char* list[]={shader};
+    *count=1;return list;
+}
+static void FS_FreeFileList(char**){}
+static std::map<Text,Text> basePack,overridePack;
+static const Text* current=nullptr;
+static int FS_FOpenFileRead(const char* path,int* f,int){
+    assert(!current);
+    for(auto pack:{&overridePack,&basePack}){
+        auto it=pack->find(path);
+        if(it!=pack->end()){current=&it->second;*f=1;return int(current->size());}
+    }
+    return -1;
+}
+static int FS_Read(char* out,int bytes,int){std::memcpy(out,current->data(),bytes);return bytes;}
+static void FS_FCloseFile(int){current=nullptr;}
+}
+using namespace CleanTest;
+#include "clean-loader.inc"
+static void testLoader(){
+    const char* map="maps/test.bsp";
+    const char* shader="scripts/a.shader";
+    basePack[map]=fixture();
+    basePack[shader]="sky { surfaceparm sky\n q3map_sun 1 1 0 150 90 30 }";
+    load(map);assert(active.suns==1 && active.entities.size()==4);
+    const auto original=active.fingerprint;
+    overridePack[shader]="sky { surfaceparm sky }";
+    load(map);assert(!active.suns && campaignScripts);
+    overridePack[map]=fixture()+"x";
+    load(map);assert(active.fingerprint!=original);
+    overridePack[map]="IBSP";
+    load(map);assert(active.name.empty() && active.entities.empty());
+    overridePack.clear();
+    for(int i=0;i<32;++i){
+        load(map);assert(!current && active.suns==1 && active.fingerprint==original);
+        assert(!dynamicRegistry.view().count && !previousEpoch);
+        previousEpoch=1;
+    }
+    basePack.erase(shader);
+    load(map);assert(active.name.empty() && !current);
+    puts("P04U loader reload, VFS override, restore and missing input PASS");
+}
+#endif
 int main(){
+#ifdef DW_TEST_CLEAN_LOADER
+    testLoader();
+#endif
     {
         using namespace DW_Provenance;
         Pose pose{};pose.width=1920;pose.height=1080;
