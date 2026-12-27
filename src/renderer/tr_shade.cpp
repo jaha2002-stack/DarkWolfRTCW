@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 // tr_shade.c
 
 #include "tr_local.h"
+#include "../game/dw_ula08a1.h"
 #include "../opengl/dw_p02b_color_contract.h"
 
 /*
@@ -448,7 +449,9 @@ t1 = most downstream according to spec
  }
  static GLuint RB_P02BaseSemantic(const shaderStage_t* st,int stage)
  {
+     DW_Provenance::rejection()=0;
      auto reject=[&](const char* reason)->GLuint{
+         if(reason)DW_Provenance::rejection()=DW_Provenance::stageFailure(reason);
          if(QD3D12_IsFinalCaptureRequested() && st && tess.shader){
              const auto& a=st->bundle[0];const auto& b=st->bundle[1];
              ri.Printf(PRINT_ALL,"P02B6_STAGE reason=%s shader=%s stage=%d passes=%d sort=%g rgbGen=%d state=0x%x tcGen=%d tex0=%s tex1=%s role=%u flags=%u\n",
@@ -565,7 +568,7 @@ static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 
 	glP02BaseSemanticui(RB_P02TagOpaqueMip(RB_P02BaseSemantic(pStage,stage)));
 	R_DrawElements( input->numIndexes, input->indexes );
-	glP02BaseSemanticui(0);
+	glP02BaseSemanticui(0); DW_Provenance::rejection()=0;
 
 	//
 	// disable texturing on TEXTURE1, then select TEXTURE0
@@ -892,7 +895,7 @@ static void RB_FogPass( void ) {
 		ri.Printf(PRINT_ALL,"P02B6D2_FOG_STAGE shader=%s fog=%d mode=%d sort=%g\n",tess.shader->name,tess.fogNum,(int)tess.shader->fogPass,tess.shader->sort);
 	glP02BaseSemanticui(10);
 	R_DrawElements( tess.numIndexes, tess.indexes );
-	glP02BaseSemanticui(0);
+	glP02BaseSemanticui(0); DW_Provenance::rejection()=0;
 }
 
 /*
@@ -1439,7 +1442,7 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input ) {
 			if(glossRole && QD3D12_IsFinalCaptureRequested())
 				ri.Printf(PRINT_ALL,"P02B7J_GLOSS_STAGE shader=%s stage=%d role=%u tex=%s\n",tess.shader->name,stage,glossRole,pStage->bundle[0].image[0]->imgName);
 			R_DrawElements( input->numIndexes, input->indexes );
-			glP02BaseSemanticui(0);
+			glP02BaseSemanticui(0); DW_Provenance::rejection()=0;
 		}
 		// allow skipping out to show just lightmaps during development
 		if ( r_lightmap->integer && ( pStage->bundle[0].isLightmap || pStage->bundle[1].isLightmap || pStage->bundle[0].vertexLightmap ) ) {
@@ -1621,7 +1624,7 @@ void RB_StageIteratorVertexLitTexture( void ) {
 	GL_State( tess.xstages[0]->stateBits );
 	glP02BaseSemanticui(RB_P02TagOpaqueMip(RB_P02BaseSemantic(tess.xstages[0],0)));
 	R_DrawElements( input->numIndexes, input->indexes );
-	glP02BaseSemanticui(0);
+	glP02BaseSemanticui(0); DW_Provenance::rejection()=0;
 
 	//
 	// now do any dynamic lighting needed
@@ -1730,7 +1733,7 @@ void RB_StageIteratorLightmappedMultitexture( void ) {
 
 	glP02BaseSemanticui(RB_P02TagOpaqueMip(RB_P02BaseSemantic(tess.xstages[0],0)));
 	R_DrawElements( input->numIndexes, input->indexes );
-	glP02BaseSemanticui(0);
+	glP02BaseSemanticui(0); DW_Provenance::rejection()=0;
 
 	//
 	// disable texturing on TEXTURE1, then select TEXTURE0

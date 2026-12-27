@@ -2917,7 +2917,13 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 
 			// make a dlight for the flash
 			if ( weapon->flashDlightColor[0] || weapon->flashDlightColor[1] || weapon->flashDlightColor[2] ) {
-				sys->R_AddLightToScene( flash.origin, 200 + ( rand() & 31 ), weapon->flashDlightColor[0],
+				const float flashRadius=float(200 + ( rand() & 31 ));
+                if(weaponNum!=WP_FLAMETHROWER && weaponNum!=WP_TESLA &&
+                   cent->muzzleFlashTime>=0 && cent->muzzleFlashTime<2147483600 &&
+                   cg.time>=cent->muzzleFlashTime && cg.time-cent->muzzleFlashTime<=MUZZLE_FLASH_TIME)
+                    sys->ULA02Emission(DW_Events::Muzzle,cent->currentState.number,cent->muzzleFlashTime,
+                        cent->muzzleFlashTime+MUZZLE_FLASH_TIME+1,flash.origin,flashRadius,weapon->flashDlightColor);
+                sys->R_AddLightToScene( flash.origin, flashRadius, weapon->flashDlightColor[0],
 										weapon->flashDlightColor[1], weapon->flashDlightColor[2], 0 );
 			}
 		} else {
@@ -5642,6 +5648,8 @@ void CG_Shard(centity_t *cent, vec3_t origin, vec3_t dir)
 	//
 	// create the explosion
 	//
+    // A particle impact need not instantiate a luminous local entity.
+    if(light>0)sys->ULA02Impact(weapon,cg.time,duration,origin,light,lightColor,mod!=0);
 	if ( mod ) {
 		le = CG_MakeExplosion( origin, dir,
 							   mod, shader,
@@ -5731,6 +5739,8 @@ void CG_MissileHitWallSmall( int weapon, int clientNum, vec3_t origin, vec3_t di
 	//
 	// create the explosion
 	//
+    // A particle impact need not instantiate a luminous local entity.
+    if(light>0)sys->ULA02Impact(weapon,cg.time,duration,origin,light,lightColor,mod!=0);
 	if ( mod ) {
 		le = CG_MakeExplosion( origin, dir,
 							   mod, shader,
