@@ -842,21 +842,36 @@ jobs:
           }
           Write-Host "Validated local ZIP SHA256 $((Get-FileHash $archive).Hash)"
       - name: Upload P05 ULA.05 diagnostics
+        id: candidate
         uses: actions/upload-artifact@v4
         with:
           name: DarkWolf-P05-ULA05-Impact-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/ULA05/
           if-no-files-found: error
       - name: Retrieve the uploaded candidate for independent comparison
+        id: retrieve
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.candidate.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/P05-retrieved/
+      - name: Wait for artifact indexing after a failed download
+        if: steps.retrieve.outcome == 'failure'
+        shell: pwsh
+        run: Start-Sleep -Seconds 10
+      - name: Retry candidate download by name into a clean directory
+        if: steps.retrieve.outcome == 'failure'
         uses: actions/download-artifact@v4
         with:
           name: DarkWolf-P05-ULA05-Impact-Windows-x64-${{ matrix.configuration }}
-          path: ${{ runner.temp }}/P05-retrieved/
+          path: ${{ runner.temp }}/P05-retry/
       - name: Verify downloaded artifact against stage and checksum list
         shell: pwsh
         run: |
           $stage=Join-Path $env:RUNNER_TEMP 'ULA05'
-          $received=Join-Path $env:RUNNER_TEMP 'P05-retrieved'
+          $folder=if ('${{ steps.retrieve.outcome }}' -eq 'success') { 'P05-retrieved' } else { 'P05-retry' }
+          $received=Join-Path $env:RUNNER_TEMP $folder
           $sums=Get-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt')
           $items=@(Get-ChildItem $received -File -Recurse -Force)
           if ($items.Count -ne ($sums.Count+1)) { throw 'Archive size mismatch' }
