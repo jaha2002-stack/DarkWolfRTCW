@@ -175,7 +175,7 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
     QD3D12_P01Sample("ula02d_effect_dropped_total",effects.dropped);
     if(diag)for(int i=effects.count-effects.born;i<effects.count;++i){
         const auto& e=effects.live[i];
-        Com_Printf("ULA02D_IMPACT epoch=%llu id=%llu weapon=%d start=%d duration=%d xyz=%.1f,%.1f,%.1f radius=%.1f rgb=%.3f,%.3f,%.3f local=%d profile=impact@1 activated=0\n",
+        Com_Printf("ULA02D_IMPACT epoch=%llu id=%llu weapon=%d start=%d duration=%d xyz=%.1f,%.1f,%.1f radius=%.1f rgb=%.3f,%.3f,%.3f local=%d profile=impact@1 stage=observed\n",
             static_cast<unsigned long long>(snapshot.epoch),static_cast<unsigned long long>(e.id),e.weapon,e.start,e.duration,
             e.origin[0],e.origin[1],e.origin[2],e.radius,e.rgb[0],e.rgb[1],e.rgb[2],int(e.local));
     }

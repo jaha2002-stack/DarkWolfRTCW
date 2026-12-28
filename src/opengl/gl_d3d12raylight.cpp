@@ -2268,7 +2268,7 @@ struct P04Capture {
     QD3D12ProfileStamp stamp{};
     bool pending=false;
     unsigned auditTicket=0,phase=0;
-    bool directProbe=false,fireProbe=false,spotProbe=false,eventProbe=false;
+    bool directProbe=false,fireProbe=false,spotProbe=false,eventProbe=false,impactProbe=false;
     DW_ALDR::V solarRGB{}; // snapshot at submission, not the next map
 };
 static constexpr unsigned auditBytes=576*sizeof(DW_Spatial::Pair);
@@ -2288,6 +2288,7 @@ struct glRaytracingLightingState_t
     bool worldReady=false;
     unsigned residentRows=0;
     DW_Temporal::Schedule probeSchedule{};
+    DW_Direct::ImpactAudit impactAudit{};
 	std::vector<glRaytracingLight_t> cpuLights;
 	glRaytracingLight_t cameraFill{};
 	bool hasCameraFill = false;
@@ -2587,13 +2588,27 @@ static void P04Collect(){
                 sample("ula05_sun_peak_g",a.solarRGB[1]*direct.sunPeak/255.);
                 sample("ula05_sun_peak_b",a.solarRGB[2]*direct.sunPeak/255.);
             }else if(a.fireProbe)sample("ula05_fire_range",direct.inRange);
-            sample(a.eventProbe?"ula05_event_positive":a.spotProbe?"ula05_spot_positive":a.fireProbe?"ula05_fire_positive":"ula05_lamp_positive",direct.lampPositive);
-            sample(a.eventProbe?"ula05_event_mismatch":a.spotProbe?"ula05_spot_mismatch":a.fireProbe?"ula05_fire_mismatch":"ula05_lamp_mismatch",direct.lampMismatch);
-            sample(a.eventProbe?"ula05_event_peak_lane":a.spotProbe?"ula05_spot_peak_lane":a.fireProbe?"ula05_fire_peak_lane":"ula05_lamp_peak_lane",direct.lampLane);
-            sample(a.eventProbe?"ula05_event_peak_owner_plus1":a.spotProbe?"ula05_spot_peak_owner_plus1":a.fireProbe?"ula05_fire_surface_plus1":"ula05_lamp_surface_plus1",direct.lampSurface);
-            sample(a.eventProbe?"ula05_event_peak_r":a.spotProbe?"ula05_spot_peak_r":a.fireProbe?"ula05_fire_peak_r":"ula05_lamp_peak_r",direct.lampRGB[0]);
-            sample(a.eventProbe?"ula05_event_peak_g":a.spotProbe?"ula05_spot_peak_g":a.fireProbe?"ula05_fire_peak_g":"ula05_lamp_peak_g",direct.lampRGB[1]);
-            sample(a.eventProbe?"ula05_event_peak_b":a.spotProbe?"ula05_spot_peak_b":a.fireProbe?"ula05_fire_peak_b":"ula05_lamp_peak_b",direct.lampRGB[2]);
+            struct Metrics { const char *positive,*mismatch,*lane,*owner,*r,*g,*b; };
+            static const Metrics names[]={
+                {"ula05_impact_positive","ula05_impact_mismatch","ula05_impact_peak_lane","ula05_impact_peak_owner_plus1",
+                 "ula05_impact_peak_r","ula05_impact_peak_g","ula05_impact_peak_b"},
+                {"ula05_event_positive","ula05_event_mismatch","ula05_event_peak_lane","ula05_event_peak_owner_plus1",
+                 "ula05_event_peak_r","ula05_event_peak_g","ula05_event_peak_b"},
+                {"ula05_spot_positive","ula05_spot_mismatch","ula05_spot_peak_lane","ula05_spot_peak_owner_plus1",
+                 "ula05_spot_peak_r","ula05_spot_peak_g","ula05_spot_peak_b"},
+                {"ula05_fire_positive","ula05_fire_mismatch","ula05_fire_peak_lane","ula05_fire_surface_plus1",
+                 "ula05_fire_peak_r","ula05_fire_peak_g","ula05_fire_peak_b"},
+                {"ula05_lamp_positive","ula05_lamp_mismatch","ula05_lamp_peak_lane","ula05_lamp_surface_plus1",
+                 "ula05_lamp_peak_r","ula05_lamp_peak_g","ula05_lamp_peak_b"},
+            };
+            const auto& metrics=names[a.impactProbe?0:a.eventProbe?1:a.spotProbe?2:a.fireProbe?3:4];
+            sample(metrics.positive,direct.lampPositive);
+            sample(metrics.mismatch,direct.lampMismatch);
+            sample(metrics.lane,direct.lampLane);
+            sample(metrics.owner,direct.lampSurface);
+            sample(metrics.r,direct.lampRGB[0]);
+            sample(metrics.g,direct.lampRGB[1]);
+            sample(metrics.b,direct.lampRGB[2]);
             sample("ula05_peak_lane",direct.lane);
             sample("ula05_lane_owner_plus1",direct.ownerPlusOne);
             sample("ula05_lane_owner_r",direct.first[0]);
@@ -4826,7 +4841,8 @@ R"DXRHLSL(                float pointWeight = intensity * atten * ndl;
                         nativeRGB+=contribution;
                         // Event tickets reuse the same fenced RGB pair.
                         bool events=(gIndependentAlbedoPad.y&0x01000000u)!=0u;
-                        if(events ? light.halfWidth>2048.0 : (probeSpot ? spot : (probeFire ? light.halfHeight<0.0 : light.halfHeight>0.0))){
+                        bool impact=(gIndependentAlbedoPad.y&0x00800000u)!=0u;
+                        if(impact ? light.halfWidth>4864.0 : (events ? light.halfWidth>2048.0 : (probeSpot ? spot : (probeFire ? light.halfHeight<0.0 : light.halfHeight>0.0)))){
                             if(!lampFace && any(contribution>0.0))lampFace=(events||spot)?(uint)light.halfWidth:(uint)abs(light.halfHeight);
                             lampRGB+=contribution;
                         }
@@ -5508,6 +5524,14 @@ static bool DW_UploadCurrentLights(bool allowDirect)
 	glRaytracingLightingSelectSceneIndices(lighting);
 	for (uint32_t i = 0; i < lighting.selectedSceneLightCount; ++i)
 		lighting.selectedLights[i] = lighting.cpuLights[lighting.selectedSceneIndices[i]];
+    const unsigned nativeCount=lighting.selectedSceneLightCount;
+    const auto& batch=DW_Direct::batch();
+    const bool allowImpacts=allowDirect && batch.directed && batch.frame && batch.events &&
+        DW_Spatial::mode()==1 && DW_Spatial::recover() && QD3D12_P01Enabled() &&
+        !lighting.constants.debugMode && !effects.debugEffect;
+    unsigned added=allowImpacts?batch.impacts.append(lighting.selectedLights,nativeCount,
+        effects.maxLights,GL_RAYTRACING_LIGHT_TYPE_POINT):0;
+    lighting.selectedSceneLightCount+=added;
 	lighting.selectedLightCount = lighting.selectedSceneLightCount;
 	if (lighting.hasCameraFill)
 		lighting.selectedLights[lighting.selectedLightCount++] = lighting.cameraFill;
@@ -5534,24 +5558,30 @@ static bool DW_UploadCurrentLights(bool allowDirect)
     if(QD3D12_P01Enabled()){
         QD3D12_P01Sample("ula03_gpu_mode",lighting.constants.independentAlbedoPad[0]);
         QD3D12_P01Sample("ula03_precluster_rejected",ula03Rejected);
-        QD3D12_P01Sample("ula03_precluster_budget",double(lighting.cpuLights.size()-lighting.selectedSceneLightCount));
+        QD3D12_P01Sample("ula03_precluster_budget",double(lighting.cpuLights.size()-nativeCount));
     }
     // Coverage uses depth and world position even if HDR inputs are absent.
     if(DW_Spatial::recover())pad[1]=0x80000000u;
     auto& auditState=lighting.audit;
     const auto& worldSnapshot=DW_Spatial::snapshot();
-    const auto& batch=DW_Direct::batch();
     const bool auditEnabled=spatial==1 && QD3D12_P01Enabled() && worldSnapshot.count &&
         !lighting.constants.debugMode && !effects.debugEffect;
     const bool scheduled=auditEnabled && lighting.probeSchedule.due(
         DW_Temporal::history().view.epoch,DW_Temporal::history().budget.stride());
     const bool solarCapture=auditEnabled && allowDirect && DW_Spatial::recover() &&
         batch.needsSolarScene(worldSnapshot.count,QD3D12_IsFinalCaptureRequested(),effects.sunEnabled!=0);
-    const bool due=scheduled || solarCapture;
+    const DW_Events::Impact* firstImpact=nullptr;
+    if(added){
+        const unsigned lane=unsigned(lighting.selectedLights[nativeCount].halfWidth);
+        firstImpact=&batch.impacts.rows[lane-DW_Events::limit-1];
+    }
+    const bool impactDue=auditEnabled && firstImpact &&
+        lighting.impactAudit.sample(*batch.frame,firstImpact->id,scheduled || solarCapture);
+    const bool due=scheduled || solarCapture || impactDue;
     if(due)++auditState.phase;
     DW_Direct::Routing direct{};
     if(allowDirect && batch.enabled && spatial==1 && DW_Spatial::recover() && !lighting.constants.debugMode && !effects.debugEffect){
-        for(unsigned i=0;i<lighting.selectedSceneLightCount;++i){
+        for(unsigned i=0;i<nativeCount;++i){
             auto& row=lighting.selectedLights[i];
             if(row.type==GL_RAYTRACING_LIGHT_TYPE_POINT)
                 direct.bind(batch,lighting.selectedSceneIndices[i],row);
@@ -5559,7 +5589,14 @@ static bool DW_UploadCurrentLights(bool allowDirect)
         QD3D12_P01Sample("ula05_bound",direct.bound);
         QD3D12_P01Sample("ula05_duplicate",direct.duplicates);
         QD3D12_P01Sample("ula05_fallback",direct.fallback);
-        const bool hasEvents=direct.flashes || direct.blasts;
+        const bool hasEvents=direct.flashes || direct.blasts || added;
+        if(added)pad[1]|=0x00800000u;
+        if(allowImpacts){
+            QD3D12_P01Sample("ula05_impact_candidates",batch.impacts.count);
+            QD3D12_P01Sample("ula05_impact_blocked",batch.impacts.blocked+batch.impacts.count-added);
+            QD3D12_P01Sample("ula05_impact_overflow",batch.impacts.overflow);
+            QD3D12_P01Sample("ula05_impact_extra_probe",impactDue);
+        }
         if(batch.directed){
             QD3D12_P01Sample("ula05_event_reported",batch.reported);
             QD3D12_P01Sample("ula05_event_accepted",batch.acceptedEvents);
@@ -5618,10 +5655,14 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             if(audit)QD3D12_P01Sample("ula04a_upload_failed",1);
             // No draw may consume an old SRV after a failed copy. Retry
             // the original selected rows once, preserving masks and world data.
-            if(!(direct.bound || direct.flashes || direct.blasts) || glRaytracingShouldAbortWork())return false;
-            for(unsigned i=0;i<lighting.selectedSceneLightCount;++i)
+            if(!(direct.bound || direct.flashes || direct.blasts || added) || glRaytracingShouldAbortWork())return false;
+            for(unsigned i=0;i<nativeCount;++i)
                 data[i]=lighting.selectedLights[i]=lighting.cpuLights[lighting.selectedSceneIndices[i]];
-            pad[1]&=~0x1f000000u;
+            // Keep the camera index and cluster masks stable on retry.
+            for(unsigned i=nativeCount;i<lighting.selectedSceneLightCount;++i)
+                data[i].intensity=lighting.selectedLights[i].intensity=0.f;
+            added=0;
+            pad[1]&=~0x1f800000u;
             direct.flashes=direct.blasts=0;
             direct.spots=0;
             direct.bound=direct.lamps=direct.fires=0;
@@ -5631,6 +5672,11 @@ static bool DW_UploadCurrentLights(bool allowDirect)
         }
         if(audit){
             if(batch.directed){
+                QD3D12_P01Sample("ula05_impact_uploaded",added);
+                if(added){
+                    QD3D12_P01Sample("ula05_impact_id",double(firstImpact->id));
+                    QD3D12_P01Sample("ula05_impact_weight",firstImpact->weight);
+                }
                 QD3D12_P01Sample("ula05_flash_uploaded",direct.flashes);
                 QD3D12_P01Sample("ula05_blast_uploaded",direct.blasts);
                 if(direct.flashes || direct.blasts)
@@ -5660,14 +5706,14 @@ static bool DW_UploadCurrentLights(bool allowDirect)
         static DW_Spatial::Pages pages{};
         static glRaytracingLight_t rows[auditRows]{};
         DW_Spatial::Sphere scene[256];
-        for(unsigned j=0;j<lighting.selectedSceneLightCount;++j){
+        for(unsigned j=0;j<nativeCount;++j){
             const auto& v=lighting.selectedLights[j];
             scene[j]={{v.position.x,v.position.y,v.position.z},v.radius};
         }
         DW_Spatial::Word missing[64]{};
         static DW_Temporal::Membership selected{};
         const auto& temporal=DW_Temporal::history();
-        const unsigned eligible=selected.resolve(world,scene,lighting.selectedSceneLightCount,
+        const unsigned eligible=selected.resolve(world,scene,nativeCount,
             temporal.era,temporal.budget.level,due,missing);
         if(QD3D12_P01Enabled()){
             QD3D12_P01Sample("ula04a_selected_hit",selected.hit);
@@ -5686,7 +5732,7 @@ static bool DW_UploadCurrentLights(bool allowDirect)
         QD3D12_P01Sample("ula03e_missing_as",eligible && !lighting.worldReady?1.0:0.0);
         QD3D12_P01Sample("ula03d_missing",eligible);
         QD3D12_P01Sample("ula03c_world_count",world.count);
-        QD3D12_P01Sample("ula03c_submitted",lighting.selectedSceneLightCount);
+        QD3D12_P01Sample("ula03c_submitted",nativeCount);
         }
         pages.build(world,(std::max)(effects.dynamicLightRadiusScale,.01f));
         std::memcpy(rows,lighting.selectedLights,sizeof(lighting.selectedLights));
@@ -6916,6 +6962,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
             const auto& solar=*DW_Direct::batch().sky;
             for(int k=0;k<3;++k)p04.solarRGB[k]=solar.rgb[k]*solar.strength;
         }
+        p04.impactProbe=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x00800000u)!=0;
         p04.eventProbe=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x01000000u)!=0;
         p04.spotProbe=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x04000000u)!=0;
         p04.fireProbe=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x08000000u)!=0;

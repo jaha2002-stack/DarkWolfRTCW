@@ -384,7 +384,63 @@ static void transientTest(){
     assert(!b.tags[0] && !b.reported);
     std::puts("ULA05 flash lifetime, held slots, owner reuse, collision, blast and sprite fade PASS");
 }
+// Replay the authored grenade profile from Run 52268640785. A particle
+// without a local entity must not displace an existing light or camera fill.
+static void impactTest(){
+    using namespace DW_Direct;
+    static DW_Events::Impacts live;
+    static DW_ULA::Frame frame;
+    struct Row {RGB position{},color{},axisU{};float radius=0,intensity=0,halfWidth=0;unsigned type=0;};
+    Row rows[8]{};
+    rows[0].type=1;rows[0].radius=77;
+    float pos[]={4716,7062,1152},rgb[]={.75f,.5f,.1f};
+    frame.epoch=6;
+    ImpactPlan plan;
+    ImpactAudit audit;
+    auto observe=[&](int age){
+        frame.time=81008+age;
+        live.advance(frame.epoch,frame.time);
+        plan.collect(live,frame,6,14);
+    };
+    live.add(6,81008,1000,pos,300,rgb,false);
+    for(int age:{0,500,750,999}){
+        observe(age);
+        assert(plan.count==1 && plan.append(rows,1,1,1)==0);
+        assert(plan.append(rows,1,2,1)==1 && rows[0].radius==77);
+        const auto& r=rows[1];
+        const float w=age<=500?1.f:(1000-age)/500.f;
+        assert(r.halfWidth==4865 && r.type==1 && r.radius==300 && r.intensity==1);
+        check(r.color,.75f*w*.125f,.5f*w*.125f,.1f*w*.125f);
+        check(r.axisU,r.color.x,r.color.y,r.color.z);
+        assert(plan.append(rows,2,3,1)==0);
+    }
+    observe(1000);assert(!plan.count && !plan.append(rows,1,3,1));
+    live.add(6,83000,1000,pos,300,rgb,true);
+    live.add(7,83000,1000,pos,300,rgb,false);
+    observe(1992);assert(!plan.count);
+    for(int j=0;j<6;++j){
+        pos[0]+=8;
+        live.add(14,85000,1000,pos,300,rgb,false);
+        if(!j)live.add(14,85000,1000,pos,300,rgb,false);
+    }
+    observe(3992);
+    assert(plan.count==4 && plan.blocked==1 && plan.overflow==2);
+    assert(plan.append(rows,1,3,1)==2);
+    frame.serial=10;assert(audit.sample(frame,1,false));
+    frame.serial=11;assert(!audit.sample(frame,2,false));
+    frame.serial=55;assert(!audit.sample(frame,1,false) && audit.sample(frame,2,false));
+    frame.serial=58;assert(!audit.sample(frame,3,true));
+    frame.serial=140;assert(!audit.sample(frame,3,false));
+    frame.epoch=10;plan.collect(live,frame,6,14);assert(!plan.count);
+    assert(audit.sample(frame,1,false));
+    Pair pair{{{1,0,0},2},{{1,0,0},2},{1,0,0},4865,{{1,0,0},4865},{{1,0,0},4865}};
+    Summary sum;sum.add(pair,2,0);
+    assert(sum.compared==1 && sum.lampPositive==1 && !sum.invalid);
+    pair.ownerPlusOne=4869;sum.add(pair,2,1);assert(sum.invalid==1);
+    std::puts("ULA05 particle grenade fade, expiry, collision, native priority and probe budget PASS");
+}
 int main() {
+    impactTest();
     transientTest();
     solarTest();
     directedTest();

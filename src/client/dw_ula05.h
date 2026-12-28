@@ -1,6 +1,6 @@
 #pragma once
 #include "dw_ula02.h"
-#include "../game/dw_ula02b.h"
+#include "../game/dw_ula02d.h"
 #include "../game/dw_ula08a.h"
 
 // One synchronous SP submission, not a second light list. RE_AddLightToScene
@@ -9,7 +9,78 @@
 namespace DW_Direct {
 constexpr unsigned Limit = DW_StaticLight::Capacity;
 static_assert(DW_ULA::Capacity==DW_Events::owners && DW_Events::limit<65535,"ULA05 owner lanes");
+// Particle-only grenade impacts carry an authored light but no native row.
+// Reuse the client impact lifetime. No extra entity, particle tracking or history.
+struct ImpactPlan {
+    static constexpr unsigned capacity=4;
+    static constexpr float gain=.125f; // conservative diagnostic exposure
+    DW_Events::Impact rows[capacity]{};
+    unsigned count=0,blocked=0,overflow=0;
+    void clear(){count=blocked=overflow=0;}
+    static bool sameOrigin(const DW_Events::Impact& a,const DW_Events::Impact& b){
+        return a.origin[0]==b.origin[0] && a.origin[1]==b.origin[1] && a.origin[2]==b.origin[2];
+    }
+    void collect(const DW_Events::Impacts& live,const DW_ULA::Frame& frame,int grenade,int pineapple){
+        clear();
+        if(live.epoch!=frame.epoch || live.now!=frame.time)return;
+        for(int i=0;i<live.count;++i){
+            const auto& e=live.live[i];
+            if(e.local || (e.weapon!=grenade && e.weapon!=pineapple))continue;
+            const auto age=std::int64_t(frame.time)-e.start;
+            if(!e.id || age<0 || age>=e.duration || !(e.weight>0 && e.weight<=1))continue;
+            if(count==capacity){++overflow;continue;}
+            bool conflict=false;
+            for(unsigned j=0;j<count;++j){
+                const auto& prev=rows[j];
+                if(prev.id==e.id || (prev.start==e.start && sameOrigin(prev,e)))conflict=true;
+            }
+            if(conflict){++blocked;continue;}
+            rows[count++]=e;
+        }
+    }
+    // Append only after native selection, before camera fill and cluster masks.
+    template<class Point>
+    unsigned append(Point* scene,unsigned native,unsigned budget,unsigned pointType)const{
+        unsigned added=0;
+        for(unsigned i=0;i<count && native+added<(std::min)(budget,Limit);++i){
+            const auto& e=rows[i];
+            bool occupied=false;
+            for(unsigned j=0;j<native;++j){
+                const auto& p=scene[j];
+                if(p.type==pointType && p.position.x==e.origin[0] &&
+                   p.position.y==e.origin[1] && p.position.z==e.origin[2]){occupied=true;break;}
+            }
+            if(occupied)continue;
+            auto& dst=scene[native+added++];
+            dst=Point{};
+            dst.type=pointType;
+            dst.position={e.origin[0],e.origin[1],e.origin[2]};
+            dst.radius=e.radius;
+            dst.intensity=1.f;
+            const float weight=e.weight*gain;
+            dst.color={weight*e.rgb[0],weight*e.rgb[1],weight*e.rgb[2]};
+            dst.axisU=dst.color;
+            dst.halfWidth=float(DW_Events::limit+1+i);
+        }
+        return added;
+    }
+};
+// Sample one active impact early without rebuilding the scene for visibility.
+// Limit extra probes even when several grenades arrive in consecutive frames.
+struct ImpactAudit {
+    std::uint64_t epoch=0,lastSerial=0,lastId=0;
+    bool sample(const DW_ULA::Frame& frame,std::uint64_t id,bool regular){
+        if(epoch!=frame.epoch || frame.serial<lastSerial){
+            epoch=frame.epoch;lastSerial=lastId=0;
+        }
+        if(!id || id==lastId)return false;
+        if(!regular && lastSerial && frame.serial-lastSerial<45)return false;
+        lastSerial=frame.serial;lastId=id;
+        return !regular;
+    }
+};
 struct Batch {
+    ImpactPlan impacts;
     // CGame reports the event immediately before the corresponding renderer call.
     // Only the accepted row keeps a key. A held registry slot cannot emit alone.
     const DW_Events::Sample* nextEvent=nullptr;
@@ -41,6 +112,7 @@ struct Batch {
     unsigned short tags[Limit]{}; // CPU light index -> entity + 1, zero = unrelated
 
     void begin(bool on,bool useLamps=false,bool useFire=false,bool useDirected=false) {
+        impacts.clear();
         nextEvent=nullptr;events=nullptr;reported=acceptedEvents=0;
         solarAxis={};sky=nullptr;
         directed=on && useLamps && useFire && useDirected;
@@ -64,6 +136,7 @@ struct Batch {
     }
     void publish(const DW_ULA::Frame& f,const DW_ALDR::Fixture* faces=nullptr,DW_ALDR::V sun={},const DW_ALDR::Solar* geometry=nullptr,
                  const DW_Events::View* live=nullptr) {
+        impacts.clear();
         events=nullptr;nextEvent=nullptr;
         frame = nullptr;sky=nullptr;solarAxis={};
         if (!enabled || !f.epoch || !f.serial || f.count <= 0 || f.count > DW_ULA::Capacity) return;
@@ -285,7 +358,7 @@ struct Summary {
             energy+=a;
         }
         if (energy>0) {
-            if (!p.ownerPlusOne || p.ownerPlusOne>DW_Events::limit) { ++invalid; return; }
+            if (!p.ownerPlusOne || p.ownerPlusOne>DW_Events::limit+ImpactPlan::capacity) { ++invalid; return; }
             for (int k=0;k<3;++k)
                 if (!(p.first[k]>=0 && p.first[k]<=p.clustered.rgb[k])) { ++invalid; return; }
             if (!(p.first[0]+p.first[1]+p.first[2]>0)) { ++invalid; return; }
