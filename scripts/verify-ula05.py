@@ -23,8 +23,17 @@ draw = client.split("void CL_CGameRendering(", 1)[1].split("cgvm->DrawActiveFram
 if "DW_Direct::batch().begin" in clear or draw.count("DW_Direct::batch().begin") != 1:
     raise ValueError("HUD clear must preserve queued world light ownership")
 
-old = shader(subprocess.check_output(["git", "show", BASE + ":" + RAY], text=True))
-new = shader(Path(RAY).read_text(encoding="utf-8"))
+parent = subprocess.check_output(["git", "show", BASE + ":" + RAY], text=True)
+candidate = Path(RAY).read_text(encoding="utf-8")
+# The WARP harness also uses raw-string boundaries to extract standalone functions.
+for start in ("float P02EncodeLinear(", "uint ULA03EVisibility(", "uint ULA03CNext("):
+    def warp_slice(source):
+        pos = source.index(start)
+        return source[pos:source.index("\n)DXRHLSL", pos)]
+    if warp_slice(parent) != warp_slice(candidate):
+        raise ValueError("Changed WARP shader input " + start)
+old = shader(parent)
+new = shader(candidate)
 clean, count = re.subn(r'(?ms)^ +// ULA05_BEGIN\n.*?^ +// ULA05_END\n', '', new)
 if count != 4 or clean != old:
     raise ValueError("Unexpected changes to protected P04U HLSL")

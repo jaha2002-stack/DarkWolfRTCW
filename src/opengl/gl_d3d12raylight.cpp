@@ -4278,7 +4278,8 @@ R"DXRHLSL(uint ULA03CNext(float3 p,uint count,inout uint cursor,inout uint pendi
     pending&=pending-1u;
     return min(index,count);
 }
-// Only probe lanes traverse every overlapping source. Never extend the scene loop.
+)DXRHLSL",
+R"DXRHLSL(// Only probe lanes traverse every overlapping source. Never extend the scene loop.
 uint4 ULA03EReference(float3 p,float3 n){
     uint4 extra=0;
     if(!all(isfinite(p)))return extra;
@@ -4355,8 +4356,7 @@ void RayGen()
         P04TraceSegment(lane.y*32u+lane.x);
         return;
     }
-)DXRHLSL",
-R"DXRHLSL(    uint2 pixel = DispatchRaysIndex().xy;
+    uint2 pixel = DispatchRaysIndex().xy;
         // ULA03A_BEGIN
     bool auditPair=p04Pass>=3u && p04Pass<=5u;
     uint ticket=gIndependentAlbedoPad.z;
@@ -4462,15 +4462,15 @@ R"DXRHLSL(    uint2 pixel = DispatchRaysIndex().xy;
         return;
     }
 
-    float3 baseAlbedo = albedoSample.rgb;
+)DXRHLSL",
+R"DXRHLSL(    float3 baseAlbedo = albedoSample.rgb;
     float4 positionSample = gPositionTex.Load(int3(pixel, 0));
     float3 worldPos = positionSample.xyz;
     float3 N = normalize(gNormalTex.Load(int3(pixel, 0)).xyz);
     float3 V = normalize(gCameraPos.xyz - worldPos);
     // P04B unpack begin
     uint payload=asuint(positionSample.w)-0x90000000u;
-)DXRHLSL",
-R"DXRHLSL(    bool tagged=payload<0x40000000u;
+    bool tagged=payload<0x40000000u;
     uint slotId=tagged ? 1u+(payload>>19u) : 0u;
     uint semantic=(payload>>15u)&15u;
     uint packedFlags=tagged ? (((payload>>8u)&127u)|((payload&255u)<<8u))
