@@ -439,7 +439,80 @@ static void impactTest(){
     pair.ownerPlusOne=4869;sum.add(pair,2,1);assert(sum.invalid==1);
     std::puts("ULA05 particle grenade fade, expiry, collision, native priority and probe budget PASS");
 }
+static void styleTest(){
+    using namespace DW_Direct;
+    static DW_ULA::Registry<DW_ULA::Capacity> registry;
+    static DW_ULA::Frame f;
+    static DW_Events::Registry live;
+    static DW_Events::Batch input;
+    DW_ULA::Source anchor{7,{0,0,0},128,{1,.5f,.25f}};
+    DW_ULA::Source lamp{2047,{328,448,-532},500,{117.f/255,221.f/255,1}};
+    static_assert(!DW_StaticLight::tagged(DW_StaticLight::style(2047)));
+    static_assert(!DW_StaticLight::styled(DW_StaticLight::encode(7)));
+    static_assert(DW_StaticLight::style(-1)==0 && DW_StaticLight::style(2048)==0);
+    static_assert(DW_StaticLight::styled(DW_StaticLight::style(0)));
+    auto& b=batch();
+    std::uint64_t first=0;
+    for(int t:{0,3000,3100,3200,7000,9000,13000}){
+        const bool on=(t>=3000 && t<7000) || t==9000;
+        input.clear();
+        if(on)input.add(DW_Events::Constant,lamp.entity,0,0,lamp.origin,lamp.radius,lamp.color);
+        assert(registry.publish(&anchor,1,2,t,f));
+        const auto& v=live.publish(f.epoch,t,input);
+        b.begin(true,true,true,true);
+        tag(0,StyleBase+lamp.entity);tag(1,StyleBase+lamp.entity);
+        b.publish(f,nullptr,{},nullptr,&v);
+        Routing r;
+        auto p=point(lamp);
+        p.radius=t==3100?0:216.67f;
+        auto copy=p;
+        r.bind(b,0,p);
+        if(!on || !p.radius){
+            assert(!r.styles && r.styleFallback && !p.halfWidth && p.intensity==1);
+            if(t==7000 || t==13000)assert(v.expired==1);
+            continue;
+        }
+        assert(r.styles==1 && r.styleOwner==2047 && p.halfWidth==2048 && p.radius==copy.radius);
+        assert(direct(p,400).x==direct(copy,400).x && direct(p,400).x>0);
+        if(t==3000)first=r.styleGeneration;
+        if(t==3200)assert(first==r.styleGeneration);
+        if(t==9000)assert(first!=r.styleGeneration);
+        r.bind(b,1,copy);
+        assert(r.duplicates==1 && copy.intensity==0);
+        auto wrong=point(lamp);wrong.position.x+=1;
+        r.bind(b,0,wrong);
+        assert(r.styleFallback==1 && !wrong.halfWidth && wrong.intensity==1);
+        b.begin(true,true,true,false);
+        tag(0,StyleBase+lamp.entity);
+        assert(!b.tags[0]);
+    }
+    // Escape1 alarm_box t295. Four red dlights share RGB but not identity.
+    DW_ULA::Source red[]={{21,{-924,444,-300},500,{1,0,0}},{22,{-155,819,-298},500,{1,0,0}},
+                          {23,{-160,344,564},500,{1,0,0}},{24,{112,152,536},500,{1,0,0}}};
+    for(int time:{115580,115581,137047}){
+        const bool on=time==115581;
+        input.clear();
+        b.begin(true,true,true,true);
+        assert(registry.publish(&anchor,1,2,time,f));
+        if(on)for(const auto& s:red){
+            input.add(DW_Events::Constant,s.entity,0,0,s.origin,s.radius,s.color);
+            tag(s.entity,StyleBase+s.entity);
+        }
+        const auto& v=live.publish(f.epoch,time,input);
+        b.publish(f,nullptr,{},nullptr,&v);
+        Routing r;
+        for(const auto& s:red){
+            auto p=point(s);p.radius=100;
+            r.bind(b,s.entity,p);
+            assert(p.intensity==1 && p.halfWidth==(on?s.entity+1:0));
+        }
+        assert(r.styles==(on?4u:0u) && r.redStyles==r.styles && !r.duplicates);
+        if(time==137047)assert(v.expired==4);
+    }
+    std::puts("ULA05 lightstyle ON/OFF, generation, radius, duplicate and fallback PASS");
+}
 int main() {
+    styleTest();
     impactTest();
     transientTest();
     solarTest();

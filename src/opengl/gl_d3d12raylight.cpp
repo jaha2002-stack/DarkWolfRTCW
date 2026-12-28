@@ -5603,7 +5603,7 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             QD3D12_P01Sample("ula05_event_fallback",direct.eventFallback);
         }
         if(hasEvents)pad[1]|=0x01000000u;
-        if(direct.bound || hasEvents)pad[1]|=0x10000000u;
+        if(direct.bound || direct.styles || hasEvents)pad[1]|=0x10000000u;
         if(direct.bound && batch.fire)pad[1]|=0x08000000u;
         if(batch.directed && (direct.bound || due)){
             pad[1]|=0x04000000u;
@@ -5655,7 +5655,7 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             if(audit)QD3D12_P01Sample("ula04a_upload_failed",1);
             // No draw may consume an old SRV after a failed copy. Retry
             // the original selected rows once, preserving masks and world data.
-            if(!(direct.bound || direct.flashes || direct.blasts || added) || glRaytracingShouldAbortWork())return false;
+            if(!(direct.bound || direct.styles || direct.flashes || direct.blasts || added) || glRaytracingShouldAbortWork())return false;
             for(unsigned i=0;i<nativeCount;++i)
                 data[i]=lighting.selectedLights[i]=lighting.cpuLights[lighting.selectedSceneIndices[i]];
             // Keep the camera index and cluster masks stable on retry.
@@ -5664,7 +5664,7 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             added=0;
             pad[1]&=~0x1f800000u;
             direct.flashes=direct.blasts=0;
-            direct.spots=0;
+            direct.redStyles=direct.styles=direct.spots=0;
             direct.bound=direct.lamps=direct.fires=0;
             written=count;
             if(!glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),data,count*sizeof(*data)))return false;
@@ -5672,6 +5672,14 @@ static bool DW_UploadCurrentLights(bool allowDirect)
         }
         if(audit){
             if(batch.directed){
+                QD3D12_P01Sample("ula05_style_uploaded",direct.styles);
+                QD3D12_P01Sample("ula05_style_red",direct.redStyles);
+                QD3D12_P01Sample("ula05_style_fallback",direct.styleFallback);
+                if(direct.styles){
+                    QD3D12_P01Sample("ula05_style_owner",direct.styleOwner);
+                    QD3D12_P01Sample("ula05_style_generation",double(direct.styleGeneration));
+                    QD3D12_P01Sample("ula05_style_radius",direct.styleRadius);
+                }
                 QD3D12_P01Sample("ula05_impact_uploaded",added);
                 if(added){
                     QD3D12_P01Sample("ula05_impact_id",double(firstImpact->id));

@@ -179,7 +179,26 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
             static_cast<unsigned long long>(snapshot.epoch),static_cast<unsigned long long>(e.id),e.weapon,e.start,e.duration,
             e.origin[0],e.origin[1],e.origin[2],e.radius,e.rgb[0],e.rgb[1],e.rgb[2],int(e.local));
     }
+    // Registry alternates two buffers. Compare complete server memberships
+    // before the next publish. A dark style sample or PVS loss is not unlink.
+    const auto& prior=dynamicRegistry.view();
     const auto& live=dynamicRegistry.publish(snapshot.epoch,snapshot.time,pending);
+    if(diag && !live.overflow && !live.invalid && (live.born || live.expired)){
+        const bool continuous=prior.epoch==live.epoch && prior.time<=live.time && !prior.overflow && !prior.invalid;
+        auto changes=[&](const DW_Events::View& source,const DW_Events::View& other,int linked){
+            for(int i=0;i<source.count;++i){
+                const auto& slot=source.entries[i];const auto& s=slot.value;
+                if(s.kind!=DW_Events::Constant)continue;
+                const int j=other.byLane[s.owner]-1;
+                if(continuous && j>=0 && other.entries[j].generation==slot.generation)continue;
+                Com_Printf("ULA05_CONSTANT epoch=%llu time=%d owner=%d gen=%llu linked=%d xyz=%.1f,%.1f,%.1f\n",
+                    static_cast<unsigned long long>(live.epoch),live.time,s.owner,
+                    static_cast<unsigned long long>(slot.generation),linked,s.pos[0],s.pos[1],s.pos[2]);
+            }
+        };
+        if(continuous && live.expired)changes(prior,live,0);
+        if(live.born)changes(live,prior,1);
+    }
     if(!diag){previousSet=signature;previousEpoch=snapshot.epoch;return;}
     if(live.rocketBorn || presentation.bridged || presentation.missing){
         for(int i=0;i<live.count;++i){

@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "cg_local.h"
+#include "../game/dw_p02_static_light.h"
 
 ///////////////////////
 extern int propellerModel;
@@ -464,7 +465,7 @@ void CG_AddLightstyle( centity_t *cent ) {
 	g = ( cl >> 8 ) & 255;
 	b = ( cl >> 16 ) & 255;
 
-	sys->R_AddLightToScene( cent->lerpOrigin, lightval, (float)r / 255.0f, (float)g / 255.0f, (float)b / 255.0f, 0 ); // overdraw forced to 0 for now
+	sys->R_AddLightToScene( cent->lerpOrigin, lightval, (float)r / 255.0f, (float)g / 255.0f, (float)b / 255.0f, DW_StaticLight::style(cent->currentState.number) );
 }
 
 

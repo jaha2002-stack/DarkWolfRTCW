@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 Remove-Item Env:DARKWOLF_DEF005_LEGACY -ErrorAction SilentlyContinue
 Remove-Item Env:DARKWOLF_P04A -ErrorAction SilentlyContinue
-Write-Host 'P05 ULA.05 diagnostics. Start OFF. F1 P04U, F2 native points, F3 linked lamps, F4 fire, F6 Forest, F7 Assault (start), F8 Factory, F9 Dig. F10 sun direction. Compare F4 and F11 outdoors, F12 each. In F11 walk 20s, throw two grenades 3s apart at a visible surface. F12 capture. Exit normally for evidence ZIP.'
+Write-Host 'ULA.05 lightstyles. Escape1 starts in F11. Compare F4 and F11 near the alarm with F12 from the same pose. Stay in F11, toggle the alarm on for 8s and off for 5s without captures. F1 P04U, F5 Escape1, F6 Forest, F7 Assault. Exit normally for evidence ZIP.'
 $results=Join-Path $root 'ula05-results'
 $prior=@(Get-ChildItem -LiteralPath $results -Filter '*-ULA05.zip' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 try {

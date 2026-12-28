@@ -79,6 +79,9 @@ struct ImpactAudit {
         return !regular;
     }
 };
+// CPU-only range above event lanes. GPU points use the entity lane.
+constexpr int StyleBase=DW_Events::limit;
+static_assert(StyleBase+DW_Events::owners<=65535,"style tag storage");
 struct Batch {
     ImpactPlan impacts;
     // CGame reports the event immediately before the corresponding renderer call.
@@ -128,6 +131,8 @@ struct Batch {
         nextEvent=nullptr;
         if (!enabled || index>=Limit)return;
         tags[index]=submitting>=0 && submitting<DW_ULA::Capacity ? submitting+1 : 0;
+        if(directed && submitting>=StyleBase && submitting<StyleBase+DW_Events::owners)
+            tags[index]=submitting+1;
         if(s && submitting<0 && directed){
             tags[index]=DW_Events::View::lane(*s)+1;
             keys[index]={s->kind,s->birth,s->until};
@@ -208,6 +213,38 @@ inline DW_ALDR::V flameGain(unsigned seed,int time){
 }
 
 struct Routing {
+    unsigned styles=0,styleFallback=0,styleOwner=0,redStyles=0;
+    std::uint64_t styleGeneration=0;
+    float styleRadius=0;
+    template<class Point>
+    bool bindStyle(const Batch& b,unsigned index,Point& p){
+        const int owner=b.tags[index]-1-StyleBase;
+        const auto* v=b.events;
+        if(!b.directed || !b.frame || !v || v->epoch!=b.frame->epoch || v->time!=b.frame->time ||
+           unsigned(owner)>=DW_Events::owners || p.persistant || p.skipLegacyShadow ||
+           p.halfWidth!=0 || p.halfHeight!=0 || p.intensity!=1 || !(p.radius>0 && p.radius<=1000))return false;
+        const int j=v->byLane[owner]-1;
+        if(j<0 || j>=v->count)return false;
+        const auto& slot=v->entries[j];
+        const auto& s=slot.value;
+        // Packed constantLight is only the initial style sample. Preserve the
+        // live radius from CG_AddLightstyle, including its dark intervals.
+        if(!slot.generation || slot.seen!=v->time || s.presentationOnly ||
+           s.kind!=DW_Events::Constant || s.owner!=owner ||
+           p.position.x!=s.pos[0] || p.position.y!=s.pos[1] || p.position.z!=s.pos[2] ||
+           p.color.x!=s.rgb[0] || p.color.y!=s.rgb[1] || p.color.z!=s.rgb[2])return false;
+        const unsigned bit=1u<<(owner&31);
+        auto& word=seen[owner>>5];
+        if(word&bit){p.intensity=0;++duplicates;return true;}
+        word|=bit;
+        p.axisU={s.rgb[0],s.rgb[1],s.rgb[2]};
+        p.halfWidth=float(owner+1);
+        if(!styles){styleOwner=owner;styleGeneration=slot.generation;styleRadius=p.radius;}
+        // Colour is a diagnostic subset only, never a binding criterion.
+        if(s.rgb[0]==1.f && s.rgb[1]==0.f && s.rgb[2]==0.f)++redStyles;
+        ++styles;
+        return true;
+    }
     unsigned seen[(DW_Events::limit+31)/32]{};
     unsigned flashes=0,blasts=0,eventFallback=0;
     std::uint64_t firstEvent=0;
@@ -242,6 +279,7 @@ struct Routing {
     template<class Point>
     void bind(const Batch& b, unsigned index, Point& point) {
         if (!b.enabled || index>=Limit || !b.tags[index]) return;
+        if(b.tags[index]>StyleBase){if(!bindStyle(b,index,point))++styleFallback;return;}
         if(b.tags[index]>DW_ULA::Capacity){bindEvent(b,index,point);return;}
         const auto* l=b.find(index);
         if (!l || point.persistant || point.skipLegacyShadow || point.intensity!=1.f ||

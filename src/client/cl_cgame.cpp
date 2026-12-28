@@ -1003,7 +1003,14 @@ public:
         auto& direct=DW_Direct::batch();
         if(!ulaCollected || dwLightProbeMode==3 || DW_StaticLight::tagged(overdraw))direct.nextEvent=nullptr;
 		if(dwLightProbeMode==3)return;
-		if(DW_StaticLight::tagged(overdraw)){
+		if(DW_StaticLight::styled(overdraw)){
+            direct.nextEvent=nullptr;
+            const int owner=DW_StaticLight::id(overdraw);
+            DW_Direct::Submission style(ulaCollected && direct.directed ? DW_Direct::StyleBase+owner : -1);
+            re.AddLightToScene(org,intensity,r,g,b,0);
+            return;
+        }
+        if(DW_StaticLight::tagged(overdraw)){
 			if(CL_DWHasStationaryLight(DW_StaticLight::id(overdraw))){
 				++dwStaticSuppressed;
 				return;
