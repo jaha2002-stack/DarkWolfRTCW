@@ -94,6 +94,8 @@ static void load(const char* mapname){
         active.lampCandidates,unsigned(active.fixtures.size()),active.lampConflicts,int(active.lampLimit));
     active.indexFire();
     active.indexDirected();
+    Com_Printf("ULA05_SUN map=%s sources=%d triangles=%u incomplete=%d preserveBake=1\n",
+        active.name.c_str(),active.suns,unsigned(active.solar.triangles.size()),int(active.solar.incomplete));
     Com_Printf("ULA05_FIRE groups=%u links=%u conflicts=%u rejected=%u limit=%d preserveBake=1 newEmitters=0\n",
         active.fireCandidates,active.fireLinks,active.fireConflicts,active.fireRejected,int(active.fireLimit));
     report(campaignDone?"ula02/reload.txt":"ula02/campaign.txt",out.str());
@@ -234,6 +236,12 @@ static void overlay(const DW_ULA::Frame& snap,const refdef_t* fd){
         re.DrawStretchPic(fd->x+.5f*(fd->width*(1-x)-size),fd->y+.5f*(fd->height*(1-y)-size),
             size,size,0,0,1,1,cls.whiteShader);
     };
+    if(Cvar_VariableIntegerValue("dw_ula05Markers")==2){
+        re.SetColor(amber);
+        if(active.solarAxis[2]>0)draw(active.solarAxis.data(),14,true);
+        re.SetColor(nullptr);
+        return;
+    }
     if(Cvar_VariableIntegerValue("dw_ula05Markers")==1){
         re.SetColor(amber);
         for(int i=0;i<snap.count;++i){

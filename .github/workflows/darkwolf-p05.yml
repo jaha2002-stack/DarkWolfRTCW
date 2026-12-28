@@ -1,8 +1,8 @@
-name: DarkWolf P05 ULA05 Directional and Spot Win64
+name: DarkWolf P05 ULA05 Sun Visibility Win64
 
 on:
   push:
-    branches: [research/p05-ula05-directional]
+    branches: [research/p05-ula05-sun]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -640,7 +640,7 @@ jobs:
           git merge-base --is-ancestor $base HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Missing P04U ancestor' }
           if ((git rev-parse "$base^{tree}") -ne (git rev-parse 'ba485387e671ae32159db97a42ba7e773ccc94c7^{tree}')) { throw 'Production source mismatch' }
-          $scope=@('.github/workflows/darkwolf-p05.yml','docs/ula/ULA05.md','docs/HANDOFF.md','scripts/RUN_ULA05.bat','scripts/run-ula05.ps1','scripts/test-ula05.cmd','scripts/test-ula05.cpp','scripts/verify-ula05.py','scripts/verify-dxr-cleanvisual-rt-effects-lab.ps1','src/client/cl_cgame.cpp','src/client/dw_ula05.h','src/client/dw_ula02.h','src/client/dw_ula02.inl','src/opengl/gl_d3d12raylight.cpp','test-cfgs/ula05.cfg')
+          $scope=@('.github/workflows/darkwolf-p05.yml','docs/ula/ULA05.md','docs/HANDOFF.md','scripts/RUN_ULA05.bat','scripts/run-ula05.ps1','scripts/test-ula05.cmd','scripts/test-ula05.cpp','scripts/ula03b_warp.inl','scripts/verify-ula05.py','scripts/verify-dxr-cleanvisual-rt-effects-lab.ps1','src/client/cl_cgame.cpp','src/client/dw_ula05.h','src/client/dw_ula02.h','src/client/dw_ula02.inl','src/opengl/gl_d3d12raylight.cpp','test-cfgs/ula05.cfg')
           $changed=@(git diff --name-only $base HEAD)
           if ($LASTEXITCODE -ne 0 -or @(Compare-Object ($scope | Sort-Object) ($changed | Sort-Object)).Count) { throw 'P05 scope mismatch' }
           python scripts/verify-ula05.py
@@ -707,7 +707,7 @@ jobs:
           } finally { Remove-Item scripts/clean-loader.inc }
 
 
-      - name: ULA.04A scheduling, resource replay, ULA.03E visibility and WARP HDR
+      - name: ULA.04A scheduling, resource replay, ULA.03E visibility, WARP HDR and ULA.05 sky
         shell: cmd
         run: scripts\test-ula03.cmd
       - name: ULA05 directed sources, fire time, crossing cards, cage links, runtime identity, direct RGB and fallback
@@ -794,10 +794,10 @@ jobs:
             if ($issues.Count) {throw 'Invalid PowerShell script'}
           }
           $readme = @'
-          P05 ULA.05 directional visibility and spot cones. Protected P04U Run 52080745692. No promotion.
+          P05 ULA.05 sun visibility on Assault and Forest. Protected P04U Run 52080745692. No promotion.
           Extract into a separate copy with original game data. Keep all DLLs together. Launch RUN_ULA05.bat.
-          Crypt2 starts OFF. F10 shows fire (amber) and spots (green source and smaller target) through walls. Compare F4 and F11 at a green pair. Wait 10s in each mode then F12 without moving.
-          F11 adds spot shaping and sparse sun visibility probes only. F6 Crypt1 optional fire range check in F4.
+          Assault starts OFF. Aim at sunlit ground near shade. Hold F4 mode for 10s, F12, then F11 mode for 10s and F12 at the same pose.
+          F11 retains spot shaping and measures sky visibility without adding baked light. Walk into shade. F6 Forest, repeat. F7 Assault. F10 sun direction marker.
           Exit normally. Inspect ula05-results. For large ZIPs use all numbered files from the matching .parts folder.
           F1 = accepted P04U routing. F2 = native points. F3 = cage links. F4 = F3 plus subtle game-time fire modulation, bake preserved. No new ULA.06 shadows or global brightness change expected.
           '@
@@ -808,7 +808,7 @@ jobs:
           $manifest['base'] = '145dc686278ae14b275eb47907b7a967a4e9b3cb'
           $manifest['candidateSourceRun'] = '52080745692'
           $manifest['candidateSourceCommit'] = 'ba485387e671ae32159db97a42ba7e773ccc94c7'
-          $manifest['stage'] = 'P05-ULA05-Directional'
+          $manifest['stage'] = 'P05-ULA05-Sun'
           $manifest['generatedFiles'] = $materialized
           foreach ($path in $materialized) {
             if ((Get-FileHash -LiteralPath $path).Hash -ne $manifest.materializedSources[$path]) { throw "Materialized hash mismatch $path" }
@@ -844,13 +844,13 @@ jobs:
       - name: Upload P05 ULA.05 diagnostics
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P05-ULA05-Directional-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA05-Sun-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/ULA05/
           if-no-files-found: error
       - name: Retrieve the uploaded candidate for independent comparison
         uses: actions/download-artifact@v4
         with:
-          name: DarkWolf-P05-ULA05-Directional-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA05-Sun-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/P05-retrieved/
       - name: Verify downloaded artifact against stage and checksum list
         shell: pwsh

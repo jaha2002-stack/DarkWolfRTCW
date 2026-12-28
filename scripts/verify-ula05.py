@@ -35,9 +35,9 @@ for start in ("float P02EncodeLinear(", "uint ULA03EVisibility(", "uint ULA03CNe
 old = shader(parent)
 new = shader(candidate)
 clean, count = re.subn(r'(?ms)^ +// ULA05_BEGIN\n.*?^ +// ULA05_END\n', '', new)
-if count != 4 or clean != old:
+if count != 5 or clean != old:
     raise ValueError("Unexpected changes to protected P04U HLSL")
-for token in ("light.color=light.axisU", "smoothstep(outer,inner,cosine)", "TraceVisibility(origin,gSunDirection.xyz,131072.0)", "light.color*=light.axisV", "probeFire ? light.halfHeight<0.0 : light.halfHeight>0.0", "light.color=submittedRGB", "nativeRGB+=contribution",
+for token in ("light.color=light.axisU", "smoothstep(outer,inner,cosine)", "TraceVisibility(origin,L,closest-0.002)", "evidence|=ULA05Solar(origin,N)", "gLights[1121u+world+j]", "light.color*=light.axisV", "probeFire ? light.halfHeight<0.0 : light.halfHeight>0.0", "light.color=submittedRGB", "nativeRGB+=contribution",
               "73728u+80u*(dstPair/128u)", "lampRGB+=contribution", "asuint(lampRGB),lampFace", "p04Pass!=4u", "lightingAccum+=contribution;"):
     if new.count(token) != 1:
         raise ValueError(token)

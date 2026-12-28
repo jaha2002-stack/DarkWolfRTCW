@@ -247,7 +247,73 @@ static void directedTest(){
     sum.add(pair,6,1);assert(sum.invalid==1);
     std::puts("ULA05 Crypt2 spot geometry, transitions, bounds and sparse flags PASS");
 }
+static void solarTest(){
+    using namespace DW_ALDR;
+    using namespace DW_Direct;
+    auto put=[](Text& dst,int at,int v){std::memcpy(&dst[at],&v,4);};
+    Text bsp(152,0);bsp.replace(0,4,"IBSP");put(bsp,4,47);
+    auto lump=[&](int id,Text bytes){
+        put(bsp,8+8*id,int(bsp.size()));put(bsp,12+8*id,int(bytes.size()));bsp+=bytes;
+    };
+    lump(0,R"({"classname" "worldspawn"})");
+    Text materials(144,0),model(40,0),vertices(6*44,0),indices(24,0),faces(208,0);
+    materials.replace(0,3,"sky");materials.replace(72,5,"block");
+    put(model,28,2);
+    for(int n=0;n<2;++n){
+        put(materials,72*n+64,4);
+        int f=104*n;
+        put(faces,f,n);put(faces,f+8,1);put(faces,f+12,n*3);put(faces,f+16,3);
+        put(faces,f+20,n*3);put(faces,f+24,3);
+        for(int j=0;j<3;++j){
+            V v={float(j==1),float(j==2),float(6-n)};
+            std::memcpy(&vertices[44*(3*n+j)],v.data(),12);put(indices,4*(3*n+j),j);
+        }
+    }
+    lump(1,materials);lump(7,model);lump(10,vertices);lump(11,indices);lump(13,faces);
+    const Text emitter="sky { surfaceparm sky q3map_sun 1 .8 .6 130 220 50 } ";
+    const Text aux="block { surfaceparm sky } ";
+    auto load=[&](const Text& script){
+        Rules rules;parse(rules,script);
+        World w;std::ostringstream log;
+        assert(scan("synthetic",bsp,rules,w,log));w.indexDirected();return w;
+    };
+    auto forest=load(emitter+aux);
+    assert(forest.suns==1 && std::abs(forest.solarAxis[2]-.76604444f)<1e-5f);
+    assert(forest.solar.strength==130 && forest.solar.triangles.size()==2);
+    assert(forest.solar.triangles[0].emitter && !forest.solar.triangles[1].emitter);
+    assert(forest.solar.fits(2046) && !forest.solar.fits(2047));
+    assert(!load(emitter).suns && !load(emitter+aux+aux).suns);
+    assert(!load(emitter+"block { surfaceparm sky q3map_sun 1 1 1 50 0 45 }").suns);
+    assert(!load(emitter+"block { surfaceparm sky q3map_sun 0 0 0 50 0 45 }").suns);
+    put(bsp,get(bsp,8+11*8)+12,3);
+    assert(!load(emitter+aux).solar.fits(1));
+    put(bsp,get(bsp,8+7*8)+28,1);put(bsp,12+13*8,104);
+    auto assault=load("sky { surfaceparm sky q3map_sun 1 .8 .8 160 -65 15 }");
+    assert(assault.suns==1 && assault.solar.fits(417) && assault.solar.triangles.size()==1);
+    static DW_ULA::Frame frame;
+    static DW_ULA::Registry<DW_ULA::Capacity> registry;
+    DW_ULA::Source s{1,{0,0,1},5,{1,1,1}};
+    assert(registry.publish(&s,1,1,0,frame));
+    auto& b=batch();
+    b.begin(true,true,true,true);
+    b.publish(frame,nullptr,forest.solarAxis,&forest.solar);
+    assert(b.solarReady(112) && !b.solarReady(2047));
+    b.begin(true,true,true);
+    assert(!b.solarReady(112));
+    Summary sum;
+    Pair p{};p.clustered.ticket=p.reference.ticket=6;
+    for(unsigned flags:{28u|(255u<<6),20u,44u,12u}){
+        p.lampReference.surfacePlusOne=flags<<18;
+        sum.add(p,6,0);
+    }
+    assert(sum.sunFacing==4 && sum.sunClear==3 && sum.sunSky==2 && sum.sunAux==1);
+    assert(sum.sunVisible==1 && sum.sunPeak==255 && !sum.invalid && sum.compared==4);
+    p.lampReference.surfacePlusOne=(44u|(1u<<6))<<18;
+    sum.add(p,6,0);assert(sum.invalid==1);
+    std::puts("ULA05 dual sky, authored source, conflicts, missing geometry and probe decode PASS");
+}
 int main() {
+    solarTest();
     directedTest();
     fireTest();
     lampTest();

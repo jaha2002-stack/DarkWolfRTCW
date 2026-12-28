@@ -214,7 +214,7 @@ const DW_ULA::Frame* ULAScene(const refdef_t* fd){
     DW_ALDR::consume(snap,fd);
     DW_World::update(snap,DW_ALDR::dynamicRegistry.view(),fd);
     if (DW_Direct::batch().enabled && DW_Spatial::snapshot().count==unsigned(snap.count))
-        DW_Direct::batch().publish(snap,DW_ALDR::fixtureSurface,DW_ALDR::active.solarAxis);
+        DW_Direct::batch().publish(snap,DW_ALDR::fixtureSurface,DW_ALDR::active.solarAxis,&DW_ALDR::active.solar);
     QD3D12_P01Sample("ula02b_discovery_ms",std::chrono::duration<double,std::milli>(UClock::now()-importStart).count());
     return &snap;
 }

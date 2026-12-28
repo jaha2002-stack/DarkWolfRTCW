@@ -11,12 +11,16 @@ struct Batch {
     const DW_ULA::Frame* frame = nullptr; // static client frame, valid until next begin/reset
     bool enabled = false, lamps = false, fire = false, directed = false;
     DW_ALDR::V solarAxis{};
+    const DW_ALDR::Solar* sky=nullptr; // consumed synchronously before map unload
+    bool solarReady(unsigned count)const{
+        return directed && frame && sky && solarAxis[2]>0 && sky->fits(count);
+    }
     const DW_ALDR::Fixture* surfaces = nullptr; // same lifetime as client frame
     int submitting = -1;
     unsigned short tags[Limit]{}; // CPU light index -> entity + 1, zero = unrelated
 
     void begin(bool on,bool useLamps=false,bool useFire=false,bool useDirected=false) {
-        solarAxis={};
+        solarAxis={};sky=nullptr;
         directed=on && useLamps && useFire && useDirected;
         fire=on && useLamps && useFire;
         lamps=on && useLamps;surfaces=nullptr;
@@ -29,8 +33,8 @@ struct Batch {
         if (enabled && index < Limit)
             tags[index] = submitting >= 0 && submitting < DW_ULA::Capacity ? submitting + 1 : 0;
     }
-    void publish(const DW_ULA::Frame& f,const DW_ALDR::Fixture* faces=nullptr,DW_ALDR::V sun={}) {
-        frame = nullptr;
+    void publish(const DW_ULA::Frame& f,const DW_ALDR::Fixture* faces=nullptr,DW_ALDR::V sun={},const DW_ALDR::Solar* geometry=nullptr) {
+        frame = nullptr;sky=nullptr;solarAxis={};
         if (!enabled || !f.epoch || !f.serial || f.count <= 0 || f.count > DW_ULA::Capacity) return;
         // SV_DWCollectStationaryLights emits strictly increasing entity numbers.
         for (int i=0; i<f.count; ++i) {
@@ -41,7 +45,7 @@ struct Batch {
         }
         frame = &f;
         surfaces=lamps?faces:nullptr;
-        if(directed && sun[2]>0 && DW_ALDR::unit(sun))solarAxis=sun;
+        if(directed && sun[2]>0 && DW_ALDR::unit(sun)){solarAxis=sun;sky=geometry;}
     }
     const DW_ULA::Light* find(unsigned index) const {
         if (!frame || index >= Limit || !tags[index]) return nullptr;
@@ -183,12 +187,21 @@ struct Summary {
     unsigned lampPositive=0,lampMismatch=0,lampSurface=0,lampLane=0;
     float lampPeak=0,lampRGB[3]{};
     unsigned inRange=0,inCone=0,sunFacing=0,sunClear=0;
+    unsigned sunSky=0,sunAux=0,sunVisible=0,sunPeak=0;
     void add(Pair p,unsigned ticket,unsigned i) {
         if (!ticket || p.clustered.ticket!=ticket || p.reference.ticket!=ticket) { ++invalid; return; }
         // Low 18 bits hold a surface or owner. Flags come from full traversal.
         const unsigned flags=p.lampReference.surfacePlusOne>>18;
         p.lampReference.surfacePlusOne&=0x3ffffu;
-        if(flags>15 || ((flags&2) && !(flags&1)) || ((flags&8) && !(flags&4))){++invalid;return;}
+        // Bits 4..5 identify the first BSP sky. Bits 6..13 carry
+        // quantized Lambert response only for unobstructed emitter hits.
+        const unsigned hit=(flags>>4)&3u, response=flags>>6;
+        if(((flags&2) && !(flags&1)) || ((flags&~3u) && !(flags&4)) ||
+           hit==3 || (response && (hit!=1 || !(flags&8)))){++invalid;return;}
+        sunSky+=hit==1;
+        sunAux+=hit==2;
+        sunVisible+=hit==1 && (flags&8);
+        sunPeak=(std::max)(sunPeak,response);
         inRange+=flags&1;
         inCone+=(flags>>1)&1;
         sunFacing+=(flags>>2)&1;

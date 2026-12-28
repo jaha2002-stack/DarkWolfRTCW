@@ -235,6 +235,23 @@ struct Fixture {
             !std::memcmp(rgb.data(),s.color,sizeof(s.color));
     }
 };
+// Static BSP sky triangles only. An auxiliary sky can block a ray but
+// never supplies energy. Keep this list separate from all light budgets.
+struct SkyTriangle {
+    V a,b,c;
+    bool emitter;
+};
+struct Solar {
+    static constexpr unsigned limit=1536;
+    std::vector<SkyTriangle> triangles;
+    V rgb{};
+    float strength=0;
+    bool incomplete=false;
+    bool fits(unsigned count)const{
+        return strength>0 && !incomplete && !triangles.empty() &&
+               triangles.size()<=limit && count<=2048 && triangles.size()<=2048-count;
+    }
+};
 struct World {
     Text name; U fingerprint=0;
     std::vector<Evidence> entities;
@@ -324,6 +341,7 @@ struct World {
             ++fireLinks;
         }
     }
+    Solar solar;
     V solarAxis{};
     void indexDirected(){
         solarAxis={};
@@ -499,7 +517,23 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
         const Rule& r=it->second;
         if(seen.insert(mat).second)out<<"MATERIAL "<<name<<' '<<mat<<" hash="<<r.fingerprint<<" definitions="<<r.definitions<<" stages="<<r.stages<<" image="<<r.image<<"\n";
         if((get(b,sh+64)&4) || r.sky){
-            skies.insert(mat);continue;
+            skies.insert(mat);
+            auto& sky=w.solar;
+            const int first=get(b,f+20),count=get(b,f+24);
+            if(owners[i]!=0 || (get(b,f+8)!=1 && get(b,f+8)!=3) ||
+               !range(first,count,len[11]/4) || count<3 || count%3 ||
+               sky.triangles.size()+count/3>Solar::limit)sky.incomplete=true;
+            for(int j=0;!sky.incomplete && j<count;j+=3){
+                V v[3]{};
+                for(int k=0;k<3;++k){
+                    const int vi=get(b,at[11]+4*(first+j+k));
+                    if(vi<0 || vi>=n){sky.incomplete=true;break;}
+                    std::memcpy(v[k].data(),b.data()+at[10]+44*(start+vi),12);
+                    for(float x:v[k])if(!std::isfinite(x) || std::abs(x)>1e7f)sky.incomplete=true;
+                }
+                if(!sky.incomplete)sky.triangles.push_back({v[0],v[1],v[2],r.solarOK()});
+            }
+            continue;
         }
         if(n<3 || (!r.add && r.power<=0 && r.image.empty()))continue;
         if(n>budget)return false;
@@ -561,10 +595,22 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
         // An area candidate describes geometry only. No invented radius or additive light.
         w.groups.push_back(g);
     }
+    // Verify every referenced definition before accepting the sole sun.
+    // A missing, duplicate or malformed companion must not resolve a conflict.
+    bool resolved=true;
+    unsigned emitters=0;
+    for(const auto& mat:skies){
+        const auto it=rules.find(mat);
+        if(it==rules.end()){resolved=false;break;}
+        const auto& r=it->second;
+        if(r.definitions!=1 || !r.sky || r.bad || (r.suns && !r.solarOK()))resolved=false;
+        emitters+=r.solarOK();
+    }
     for(const auto& mat:skies){
         const Rule missing{};const Rule& r=rules.count(mat)?rules.at(mat):missing;Candidate g;g.material=mat;g.family=Sun;
         g.direction=r.dir;g.rgb=r.sunRGB;g.strength=r.solar;
-        g.verified=skies.size()==1 && r.solarOK();
+        g.verified=resolved && emitters==1 && r.solarOK();
+        if(g.verified){w.solar.rgb=g.rgb;w.solar.strength=g.strength;}
         w.suns+=g.verified;w.groups.push_back(g);
     }
     std::set<Text> ids;
@@ -575,7 +621,7 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
         const Text id=std::to_string(w.fingerprint)+":"+(g.family==Sun?"sky:"+g.material:
                 "surface:"+std::to_string(g.owner)+":"+std::to_string(g.first));
         if(!ids.insert(id).second)return false;
-        const char* reason=g.verified?"unique_sky":g.family==Sun?"sky_conflict_or_incomplete":
+        const char* reason=g.verified?"unique_sun":g.family==Sun && resolved && emitters==1?"auxiliary_sky":g.family==Sun?"sky_conflict_or_incomplete":
             evidence.definitions>1 && g.family==Baked?"shared_bake_only":
             evidence.definitions!=1?"shader_conflict":evidence.bad?"invalid_rule":
             g.family==Decoration?"visual_only":g.family==Baked?"bake_only":
@@ -592,7 +638,7 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
     }
     out<<"WORLD "<<name<<" hash="<<w.fingerprint<<" entities="<<index<<" authoredRows="<<w.entities.size()
        <<" models="<<len[7]/40<<" lightmaps="<<len[14]/49152<<" gridBytes="<<len[15]<<" groups="<<w.groups.size()
-       <<" skies="<<skies.size()<<" sun="<<w.suns<<" activated=0\n";
+       <<" skyTriangles="<<w.solar.triangles.size()<<" skyIncomplete="<<w.solar.incomplete<<" skies="<<skies.size()<<" sun="<<w.suns<<" activated=0\n";
     world=std::move(w);return true;
 }
 }

@@ -2269,6 +2269,7 @@ struct P04Capture {
     bool pending=false;
     unsigned auditTicket=0,phase=0;
     bool directProbe=false,fireProbe=false,spotProbe=false;
+    DW_ALDR::V solarRGB{}; // snapshot at submission, not the next map
 };
 static constexpr unsigned auditBytes=576*sizeof(DW_Spatial::Pair);
 static constexpr unsigned directBytes=auditBytes+576*sizeof(DW_Direct::Pair);
@@ -2579,6 +2580,12 @@ static void P04Collect(){
                 sample("ula05_spot_cone",direct.inCone);
                 sample("ula05_sun_facing",direct.sunFacing);
                 sample("ula05_sun_clear",direct.sunClear);
+                sample("ula05_sun_sky",direct.sunSky);
+                sample("ula05_sun_aux",direct.sunAux);
+                sample("ula05_sun_visible",direct.sunVisible);
+                sample("ula05_sun_peak_r",a.solarRGB[0]*direct.sunPeak/255.);
+                sample("ula05_sun_peak_g",a.solarRGB[1]*direct.sunPeak/255.);
+                sample("ula05_sun_peak_b",a.solarRGB[2]*direct.sunPeak/255.);
             }else if(a.fireProbe)sample("ula05_fire_range",direct.inRange);
             sample(a.spotProbe?"ula05_spot_positive":a.fireProbe?"ula05_fire_positive":"ula05_lamp_positive",direct.lampPositive);
             sample(a.spotProbe?"ula05_spot_mismatch":a.fireProbe?"ula05_fire_mismatch":"ula05_lamp_mismatch",direct.lampMismatch);
@@ -4186,6 +4193,40 @@ R"DXRHLSL(        p04Result.Store(dst+28,h.hit!=0u?1u:0u);
 // Cursor and pending bits are local to one receiver. Never truncate at the scene budget.
 )DXRHLSL",
 R"DXRHLSL(// The strongest missing source replaces a fraction of visibility, never adds a second baked term.
+    // ULA05_BEGIN
+// Nearest two-sided BSP sky intersection along the authored direction.
+// Auxiliary skies win shared edges. A TLAS miss alone never admits sunlight.
+uint ULA05Solar(float3 origin,float3 N){
+    float3 L=gSunDirection.xyz;
+    uint world=min(gIndependentAlbedoPad.y&65535u,2048u);
+    uint count=min((uint)gSunDirection.w,2048u-world);
+    float closest=131072.0;
+    uint hit=0;
+    [loop] for(uint j=0;j<count;++j){
+        Light sky=gLights[1121u+world+j];
+        float3 p=cross(L,sky.axisV);
+        float det=dot(sky.axisU,p);
+        if(abs(det)<1e-7)continue;
+        float3 s=origin-sky.position;
+        float3 q=cross(s,sky.axisU);
+        float u=dot(s,p)/det,v=dot(L,q)/det;
+        if(u<0 || v<0 || u+v>1)continue;
+        float t=dot(sky.axisV,q)/det;
+        if(t<=0.01 || t>131072.0)continue;
+        uint kind=sky.radius>0?1u:2u;
+        if(t<closest-0.001 || (abs(t-closest)<=0.001 && kind>hit)){
+            closest=t;
+            hit=kind;
+        }
+    }
+    uint flags=4u|(hit<<4);
+    if(TraceVisibility(origin,L,closest-0.002)>0){
+        flags|=8u;
+        if(hit==1u)flags|=((uint)round(saturate(dot(N,L))*255.0))<<6;
+    }
+    return flags;
+}
+    // ULA05_END
 float ULA03DWeight(Light l,float3 p,float3 n){
     float3 d=l.position-p;
     float r=max(l.radius*max(gDynamicLightRadiusScale,.01),.01);
@@ -4875,9 +4916,9 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
     if(probeDirect){
         // Only sparse full-loop lanes. A clear TLAS ray is not proof of a sky hit.
         if(p04Pass==4u && (gIndependentAlbedoPad.y&0x02000000u)!=0u &&
-           geoFlag!=GEOMETRY_FLAG_UNLIT && dot(N,gSunDirection.xyz)>0){
+           !firstPersonViewModel && geoFlag!=GEOMETRY_FLAG_UNLIT && all(isfinite(worldPos)) && dot(N,gSunDirection.xyz)>0){
             float3 origin=worldPos+N*max(gShadowBias,0.002);
-            evidence|=TraceVisibility(origin,gSunDirection.xyz,131072.0)>0?12u:4u;
+            evidence|=ULA05Solar(origin,N);
         }
         lampFace|=evidence<<18;
         p04Result.Store4(directOffset,uint4(asuint(nativeRGB),ticket));
@@ -5378,6 +5419,7 @@ static void glRaytracingLightingUploadConstants(void)
     if(upload.independentAlbedoPad[1]&0x02000000u){
         const auto& axis=DW_Direct::batch().solarAxis;
         std::memcpy(upload.effects.sunDirection,axis.data(),3*sizeof(float));
+        upload.effects.sunDirection[3]=float(DW_Direct::batch().sky->triangles.size());
     }
 	upload.historyValid = g_glRaytracingLighting.historyValid ? 1u : 0u;
 	glRaytracingMapCopy(
@@ -5512,11 +5554,15 @@ static bool DW_UploadCurrentLights(bool allowDirect)
         QD3D12_P01Sample("ula05_fallback",direct.fallback);
         if(direct.bound)pad[1]|=0x10000000u;
         if(direct.bound && batch.fire)pad[1]|=0x08000000u;
-        if(direct.bound && batch.directed){
+        if(batch.directed && (direct.bound || due)){
             pad[1]|=0x04000000u;
             if(due){
-                const bool solar=batch.solarAxis[2]>0 && !effects.sunEnabled && lighting.worldReady;
-                if(solar)pad[1]|=0x02000000u;
+                const bool ready=batch.solarReady(worldSnapshot.count);
+                const bool solar=ready && !effects.sunEnabled && lighting.worldReady;
+                // Global source, independent of selected point owners.
+                if(solar)pad[1]|=0x12000000u;
+                QD3D12_P01Sample("ula05_sun_ready",ready);
+                QD3D12_P01Sample("ula05_sun_triangles",solar?double(batch.sky->triangles.size()):0.);
                 QD3D12_P01Sample("ula05_sun_probe",solar);
                 QD3D12_P01Sample("ula05_spot_owner_plus1",direct.firstSpot);
             }
@@ -5653,7 +5699,18 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             QD3D12_P01Sample("ula08a_unready",eligible && integrate && !lighting.worldReady);
         }
         pad[1]|=world.count | (lighting.worldReady?0x20000000u:0u) | (allowHybrid?0x40000000u:0u);pad[2]=ticket;
-        return sendRows(rows,auditWorld+world.count,true);
+        unsigned end=auditWorld+world.count;
+        if(pad[1]&0x02000000u){
+            // Unused SRV tail on audit frames only, outside all cluster masks.
+            for(const auto& tri:batch.sky->triangles){
+                auto& dst=rows[end++];
+                dst.position={tri.a[0],tri.a[1],tri.a[2]};
+                dst.axisU={tri.b[0]-tri.a[0],tri.b[1]-tri.a[1],tri.b[2]-tri.a[2]};
+                dst.axisV={tri.c[0]-tri.a[0],tri.c[1]-tri.a[1],tri.c[2]-tri.a[2]};
+                dst.radius=tri.emitter?1.f:0.f;
+            }
+        }
+        return sendRows(rows,end,true);
     }
     return !lighting.selectedLightCount ||
         sendRows(lighting.selectedLights,cluster?ULA03Storage:lighting.selectedLightCount,false);
@@ -6832,6 +6889,11 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
     if (!glRaytracingEndCmd())return false;
     if(ticket){
         p04.stamp=QD3D12_CurrentProfileStamp();p04.auditTicket=ticket;p04.directProbe=directProbe;
+        p04.solarRGB={};
+        if(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x02000000u){
+            const auto& solar=*DW_Direct::batch().sky;
+            for(int k=0;k<3;++k)p04.solarRGB[k]=solar.rgb[k]*solar.strength;
+        }
         p04.spotProbe=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x04000000u)!=0;
         p04.fireProbe=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x08000000u)!=0;
         QD3D12_P01Sample("ula03a_issued",1);

@@ -55,6 +55,16 @@ uint TraceShadowHit(float3 origin,float3 dir,float maxT,bool closest,uint mask){
     return t>.001 && t<maxT?1u:0u;
 }
 )";
+    shader+=slice(ray,"struct Light\n{","struct ShadowPayload");
+    shader+=R"(
+static const float4 gSunDirection=float4(1,0,0,2);
+static const uint3 gIndependentAlbedoPad=uint3(0,1,0);
+StructuredBuffer<Light> gLights : register(t0);
+float TraceVisibility(float3 o,float3 d,float t){
+    return TraceShadowHit(o,d,t,false,255u)==0u?1.0:0.0;
+}
+)";
+    shader+=slice(ray,"uint ULA05Solar(","    // ULA05_END");
     shader+=slice(ray,"uint ULA03EVisibility(","\n)DXRHLSL");
     shader+=slice(ray,"uint ULA03CNext(","\n)DXRHLSL");
     shader+=R"(
@@ -79,6 +89,11 @@ RWStructuredBuffer<float4> values : register(u0);
 void main(uint3 id:SV_DispatchThreadID){
     uint n=id.x;
     float3 p=float3(0,0,0),normal=float3(1,0,0);
+    // Wall x=2. Emitter x=6 and a smaller non-emitting sky x=5.
+    if(ULA05Solar(float3(3,2,1),normal)!=(28u|(255u<<6)) ||
+       ULA05Solar(float3(0,2,1),normal)!=20u ||
+       ULA05Solar(float3(3,.25,.25),normal)!=44u ||
+       ULA05Solar(float3(3,-2,0),normal)!=12u){values[n]=0;return;}
     float3 lamp=float3((n&1u)?4.0:1.0,0,0);
     uint state=ULA03EVisibility(p,normal,lamp,true,.02,16);
     float factor=ULA03EFactor(state,.5,1,1);
@@ -137,6 +152,18 @@ void main(uint3 id:SV_DispatchThreadID){
     assert(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&dev,nullptr,&ctx)));
     ComPtr<ID3D11ComputeShader> cs;
     assert(SUCCEEDED(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cs)));
+    static float sky[1124][24]{};
+    sky[1122][0]=6;sky[1122][3]=1;sky[1122][13]=sky[1122][18]=4;
+    sky[1123][0]=5;sky[1123][13]=sky[1123][18]=1;
+    D3D11_BUFFER_DESC sd{sizeof(sky),D3D11_USAGE_IMMUTABLE,D3D11_BIND_SHADER_RESOURCE,0,D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,96};
+    D3D11_SUBRESOURCE_DATA init{sky,0,0};
+    ComPtr<ID3D11Buffer> triangles;
+    assert(SUCCEEDED(dev->CreateBuffer(&sd,&init,&triangles)));
+    ComPtr<ID3D11ShaderResourceView> srv;
+    D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+    view.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;view.Buffer.NumElements=1124;
+    assert(SUCCEEDED(dev->CreateShaderResourceView(triangles.Get(),&view,&srv)));
+    ctx->CSSetShaderResources(0,1,srv.GetAddressOf());
     D3D11_BUFFER_DESC b{512,D3D11_USAGE_DEFAULT,D3D11_BIND_UNORDERED_ACCESS,0,D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,16};
     ComPtr<ID3D11Buffer> out,read;
     assert(SUCCEEDED(dev->CreateBuffer(&b,nullptr,&out)));
@@ -155,6 +182,7 @@ void main(uint3 id:SV_DispatchThreadID){
         if(n&1)assert(v[2]<=2.f/255 && v[3]>0 && v[3]<=1);
     }
     ctx->Unmap(read.Get(),0);
+    puts("ULA.05 WARP directional sky, wall, auxiliary occluder and gap PASS");
     puts("ULA.03E WARP finite segment, wall, endpoint, bypass and visibility bounds PASS");
     puts("ULA.03D WARP peak limit, FP16 accepted and rejected exchange PASS");
     puts("ULA.03B WARP 16 original fog rejections and 16 recovered EXP/EXP2 cases PASS");
