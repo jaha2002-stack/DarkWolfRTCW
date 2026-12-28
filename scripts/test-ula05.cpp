@@ -190,7 +190,65 @@ static void fireTest(){
     check(run(300,5,true),on.x,on.y,on.z); // owner re-created
     std::puts("ULA05 fire cross, ambiguity, time, range, replay, duplicate and RGB PASS");
 }
+static void directedTest(){
+    using namespace DW_Direct;
+    using namespace DW_ALDR;
+    World w;
+    Candidate sun{};
+    sun.family=Sun;sun.verified=true;sun.direction={0,0,1};
+    w.groups.push_back(sun);w.suns=1;
+    Evidence e{};
+    e.valid=e.steady=e.aimed=true;e.index=529;e.target="t515";
+    e.p={320,-384,312};e.end={320,-384,256};e.axis={0,0,-1};
+    e.radius=175;e.width=64;e.rgb={1,.623529017f,.25097999f};
+    w.entities.push_back(e);
+    for(int i=0;i<5;++i){
+        auto bad=w;
+        auto& a=bad.entities.front();
+        if(i==0)a.aimed=false;
+        if(i==1)a.end=a.p;
+        if(i==2)a.width=0;
+        if(i==3)a.steady=false;
+        if(i==4)a.legacyComma=true;
+        bad.suns=2;bad.indexDirected();
+        assert(bad.fixtures.empty() && bad.solarAxis==V{});
+    }
+    w.indexDirected();
+    DW_ULA::Source s{652,{320,-384,312},175,{1,.623529017f,.25097999f}};
+    static Fixture links[DW_ULA::Capacity];
+    links[s.entity]=w.fixtureFor(w.match(s));
+    static DW_ULA::Registry<DW_ULA::Capacity> registry;
+    static DW_ULA::Frame frame;
+    assert(registry.publish(&s,1,1,0,frame));
+    auto& b=batch();
+    for(bool enabled:{false,true,false}){
+        b.begin(true,true,true,enabled);tag(1,s.entity);tag(2,s.entity);
+        b.publish(frame,links,w.solarAxis);
+        Routing route;
+        Point p=point(s),duplicate=p;
+        route.bind(b,1,p);route.bind(b,2,duplicate);
+        assert(route.spots==unsigned(enabled) && !route.lamps && !route.fires && !duplicate.intensity);
+        assert(b.solarAxis[2]==float(enabled));
+        if(!enabled){assert(!p.halfHeight);continue;}
+        assert(p.axisV.z==-1 && std::abs(p.halfHeight-56/std::hypot(56.,64.))<1e-6);
+        const float outer=p.halfHeight,inner=outer+.36f*(1-outer);
+        auto gain=[&](float cosine){
+            const float t=std::clamp((cosine-outer)/(inner-outer),0.f,1.f);
+            return .98f+.02f*t*t*(3-2*t);
+        };
+        assert(gain(-1)==gain(outer) && gain(outer)==.98f && gain(inner)==1 && gain(1)==1);
+        assert(std::abs(gain((outer+inner)*.5f)-.99f)<1e-6f);
+    }
+    Pair pair{{{1,0,0},6},{{1,0,0},6},{1,0,0},653,{{1,0,0},653},{{1,0,0},653|(15u<<18)}};
+    Summary sum;
+    sum.add(pair,6,0);
+    assert(sum.compared && !sum.lampMismatch && sum.inRange && sum.inCone && sum.sunFacing && sum.sunClear);
+    pair.lampReference.surfacePlusOne=653|(8u<<18);
+    sum.add(pair,6,1);assert(sum.invalid==1);
+    std::puts("ULA05 Crypt2 spot geometry, transitions, bounds and sparse flags PASS");
+}
 int main() {
+    directedTest();
     fireTest();
     lampTest();
     using namespace DW_Direct;

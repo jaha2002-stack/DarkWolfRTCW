@@ -13,11 +13,11 @@ static U previousEpoch=0,previousSet=0;
 static int matched=0,ambiguous=0,nextID=0;
 static int linkHint[MAX_GENTITIES]{};
 static Fixture fixtureSurface[MAX_GENTITIES]{};
-static unsigned lampLinked=0,fireLinked=0;
+static unsigned lampLinked=0,spotLinked=0,fireLinked=0;
 static U generations[MAX_GENTITIES]{};
 static void clearWorld(){
     dynamicRegistry.reset();pending.clear();effects.reset();presentation.begin();observing=watch=false;
-    std::fill_n(fixtureSurface,MAX_GENTITIES,Fixture{});lampLinked=0;
+    std::fill_n(fixtureSurface,MAX_GENTITIES,Fixture{});lampLinked=spotLinked=0;
     fireLinked=0;
     active=World{};previousEpoch=previousSet=0;matched=ambiguous=0;
 }
@@ -93,6 +93,7 @@ static void load(const char* mapname){
     Com_Printf("ULA05_LAMPS cages=%u links=%u conflicts=%u limit=%d preserveBake=1 newEmitters=0\n",
         active.lampCandidates,unsigned(active.fixtures.size()),active.lampConflicts,int(active.lampLimit));
     active.indexFire();
+    active.indexDirected();
     Com_Printf("ULA05_FIRE groups=%u links=%u conflicts=%u rejected=%u limit=%d preserveBake=1 newEmitters=0\n",
         active.fireCandidates,active.fireLinks,active.fireConflicts,active.fireRejected,int(active.fireLimit));
     report(campaignDone?"ula02/reload.txt":"ula02/campaign.txt",out.str());
@@ -122,7 +123,7 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
         if(diag && reset)Com_Printf("ULA02C_ROUTE map=%s registry=%d adapter=%d dense=%d count=%d\n",
             active.name.c_str(),DW_ULA::Capacity,DW_StaticLight::Capacity,int(DW_ULA::legacyRoute(snapshot.count)),snapshot.count);
         matched=ambiguous=0;
-        std::fill_n(fixtureSurface,MAX_GENTITIES,Fixture{});lampLinked=0;
+        std::fill_n(fixtureSurface,MAX_GENTITIES,Fixture{});lampLinked=spotLinked=0;
         fireLinked=0;
         std::map<int,int> multiplicity;
         auto& link=linkHint;
@@ -137,7 +138,8 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
             fixtureSurface[owner]=active.fixtureFor(link[owner]);
             if(!fixtureSurface[owner].exact(snapshot.lights[i].state))fixtureSurface[owner]={};
             const auto& fixture=fixtureSurface[owner];
-            if(fixture.fireSeed)++fireLinked;
+            if(fixture.outer>0)++spotLinked;
+            else if(fixture.fireSeed)++fireLinked;
             else lampLinked+=fixture.face!=0;
             matched+=link[owner]>=0;ambiguous+=link[owner]==-2;
         }
@@ -157,6 +159,7 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
     }
     if(diag){
         QD3D12_P01Sample("ula05_lamp_linked",lampLinked);
+        QD3D12_P01Sample("ula05_spot_linked",spotLinked);
         QD3D12_P01Sample("ula05_fire_linked",fireLinked);
     }
     QD3D12_P01Sample("ula02_matched",matched);
@@ -236,7 +239,14 @@ static void overlay(const DW_ULA::Frame& snap,const refdef_t* fd){
         for(int i=0;i<snap.count;++i){
             const auto& s=snap.lights[i].state;
             const auto& fixture=fixtureSurface[s.entity];
-            if(fixture.fireSeed && fixture.exact(s))draw(s.origin,10,false);
+            if(!fixture.exact(s))continue;
+            if(fixture.fireSeed)draw(s.origin,10,false);
+            if(fixture.outer>0){
+                re.SetColor(green);
+                draw(s.origin,10,false);
+                draw(fixture.target.data(),5,false);
+                re.SetColor(amber);
+            }
         }
         re.SetColor(nullptr);
         return;

@@ -214,7 +214,7 @@ const DW_ULA::Frame* ULAScene(const refdef_t* fd){
     DW_ALDR::consume(snap,fd);
     DW_World::update(snap,DW_ALDR::dynamicRegistry.view(),fd);
     if (DW_Direct::batch().enabled && DW_Spatial::snapshot().count==unsigned(snap.count))
-        DW_Direct::batch().publish(snap,DW_ALDR::fixtureSurface);
+        DW_Direct::batch().publish(snap,DW_ALDR::fixtureSurface,DW_ALDR::active.solarAxis);
     QD3D12_P01Sample("ula02b_discovery_ms",std::chrono::duration<double,std::milli>(UClock::now()-importStart).count());
     return &snap;
 }
@@ -1560,9 +1560,10 @@ void CL_CGameRendering( stereoFrame_t stereo ) {
     // after world submission. Keep the world tags through that clear.
     const bool directProfile=QD3D12_P01Enabled() && DW_ALDR::watch && profile.cluster==1 && profile.hdr;
     const int directMode=directProfile?Cvar_VariableIntegerValue("dw_ula05"):0;
-    DW_Direct::batch().begin(directMode>=1 && directMode<=3,directMode==2 || directMode==3,directMode==3);
-    if(directProfile)QD3D12_P01Sample("ula05_fire_requested",directMode==3);
-    if(directProfile)QD3D12_P01Sample("ula05_lamp_requested",directMode==2 || directMode==3);
+    DW_Direct::batch().begin(directMode>=1 && directMode<=4,directMode>=2,directMode>=3,directMode==4);
+    if(directProfile)QD3D12_P01Sample("ula05_directed_requested",directMode==4);
+    if(directProfile)QD3D12_P01Sample("ula05_fire_requested",DW_Direct::batch().fire);
+    if(directProfile)QD3D12_P01Sample("ula05_lamp_requested",DW_Direct::batch().lamps);
     if(directProfile)QD3D12_P01Sample("ula05_requested",DW_Direct::batch().enabled);
     DW_ALDR::presentation.begin();
     if(!DW_ALDR::watch)DW_ALDR::effects.reset();

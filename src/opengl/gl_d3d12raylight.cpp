@@ -2268,7 +2268,7 @@ struct P04Capture {
     QD3D12ProfileStamp stamp{};
     bool pending=false;
     unsigned auditTicket=0,phase=0;
-    bool directProbe=false,fireProbe=false;
+    bool directProbe=false,fireProbe=false,spotProbe=false;
 };
 static constexpr unsigned auditBytes=576*sizeof(DW_Spatial::Pair);
 static constexpr unsigned directBytes=auditBytes+576*sizeof(DW_Direct::Pair);
@@ -2574,13 +2574,19 @@ static void P04Collect(){
             sample("ula05_invalid",direct.invalid);
             sample("ula05_mismatch",direct.mismatch);
             sample("ula05_positive",direct.positive);
-            sample(a.fireProbe?"ula05_fire_positive":"ula05_lamp_positive",direct.lampPositive);
-            sample(a.fireProbe?"ula05_fire_mismatch":"ula05_lamp_mismatch",direct.lampMismatch);
-            sample(a.fireProbe?"ula05_fire_peak_lane":"ula05_lamp_peak_lane",direct.lampLane);
-            sample(a.fireProbe?"ula05_fire_surface_plus1":"ula05_lamp_surface_plus1",direct.lampSurface);
-            sample(a.fireProbe?"ula05_fire_peak_r":"ula05_lamp_peak_r",direct.lampRGB[0]);
-            sample(a.fireProbe?"ula05_fire_peak_g":"ula05_lamp_peak_g",direct.lampRGB[1]);
-            sample(a.fireProbe?"ula05_fire_peak_b":"ula05_lamp_peak_b",direct.lampRGB[2]);
+            if(a.spotProbe){
+                sample("ula05_spot_range",direct.inRange);
+                sample("ula05_spot_cone",direct.inCone);
+                sample("ula05_sun_facing",direct.sunFacing);
+                sample("ula05_sun_clear",direct.sunClear);
+            }else if(a.fireProbe)sample("ula05_fire_range",direct.inRange);
+            sample(a.spotProbe?"ula05_spot_positive":a.fireProbe?"ula05_fire_positive":"ula05_lamp_positive",direct.lampPositive);
+            sample(a.spotProbe?"ula05_spot_mismatch":a.fireProbe?"ula05_fire_mismatch":"ula05_lamp_mismatch",direct.lampMismatch);
+            sample(a.spotProbe?"ula05_spot_peak_lane":a.fireProbe?"ula05_fire_peak_lane":"ula05_lamp_peak_lane",direct.lampLane);
+            sample(a.spotProbe?"ula05_spot_peak_owner_plus1":a.fireProbe?"ula05_fire_surface_plus1":"ula05_lamp_surface_plus1",direct.lampSurface);
+            sample(a.spotProbe?"ula05_spot_peak_r":a.fireProbe?"ula05_fire_peak_r":"ula05_lamp_peak_r",direct.lampRGB[0]);
+            sample(a.spotProbe?"ula05_spot_peak_g":a.fireProbe?"ula05_fire_peak_g":"ula05_lamp_peak_g",direct.lampRGB[1]);
+            sample(a.spotProbe?"ula05_spot_peak_b":a.fireProbe?"ula05_fire_peak_b":"ula05_lamp_peak_b",direct.lampRGB[2]);
             sample("ula05_peak_lane",direct.lane);
             sample("ula05_lane_owner_plus1",direct.ownerPlusOne);
             sample("ula05_lane_owner_r",direct.first[0]);
@@ -4365,6 +4371,8 @@ void RayGen()
     bool probeDirect=(p04Pass==3u || p04Pass==4u) && (gIndependentAlbedoPad.y&0x10000000u)!=0u;
     uint directOffset=73728u+80u*(dstPair/128u)+(p04Pass==4u?16u:0u);
     float3 nativeRGB=0;
+    uint evidence=0;
+    bool probeSpot=(gIndependentAlbedoPad.y&0x04000000u)!=0u;
     bool probeFire=(gIndependentAlbedoPad.y&0x08000000u)!=0u;
     float3 lampRGB=0;
     uint lampFace=0;
@@ -4725,8 +4733,7 @@ R"DXRHLSL(    float cavity = ComputeCavity(pixel, worldPos, N);
             if (light.type == GL_RAYTRACING_LIGHT_TYPE_POINT)
             {
                 float3 L = toCenter / max(dist, 1e-5);
-)DXRHLSL",
-R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
+                float atten = saturate((radius - dist) / radius);
                 atten *= atten;
                 float ndl = saturate((dot(N, L) + 0.35) / 1.35);
                 float shadow = 1.0;
@@ -4737,7 +4744,8 @@ R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
                 if (ndl > 0.0001 && atten > 0.0)
                     shadow = PointLightShadow(worldPos, N, light, toCenter, dist, pixel, mask, pointLightBlockers,rawVisibility);
                 debugShadow = min(debugShadow, shadow);
-                float pointWeight = intensity * atten * ndl;
+)DXRHLSL",
+R"DXRHLSL(                float pointWeight = intensity * atten * ndl;
                 if (!splitCamera){
                     // ULA05_BEGIN
                     // In-place native diffuse. Point rows have no area axes.
@@ -4747,6 +4755,21 @@ R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
                     float3 submittedRGB=light.color;
                     if(nativePoint && p04Pass!=4u)light.color=light.axisU;
                     else if(nativePoint && probeFire && light.halfHeight<0.0)light.color*=light.axisV;
+                    bool spot=nativePoint && probeSpot && light.halfHeight>0 && light.halfHeight<1;
+                    if(spot){
+                        float outer=light.halfHeight;
+                        float inner=lerp(outer,1.0,0.36);
+                        float cosine=dot(-L,light.axisV);
+                        float cone=smoothstep(outer,inner,cosine);
+                        if(p04Pass==4u){
+                            float t=saturate((dot(-toCenter,light.axisV)/max(dist,1e-5)-outer)/(inner-outer));
+                            cone=t*t*(3-2*t);
+                            evidence|=cosine>outer?3u:1u;
+                        }
+                        light.color*=lerp(0.98,1.0,cone);
+                    }
+                    if(probeDirect && p04Pass==4u && !probeSpot && probeFire && nativePoint && light.halfHeight<0)
+                        evidence|=1u;
                     // ULA05_END
                     float3 contribution=light.color*(pointWeight*shadow*sceneGain);
                     lightingAccum+=contribution;
@@ -4758,8 +4781,8 @@ R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
                             p04Result.Store4(directOffset+32u,uint4(asuint(contribution),(uint)light.halfWidth));
                         nativeRGB+=contribution;
                         // Reuse the fixture probe pair for fire in F4, cages in F3.
-                        if(probeFire ? light.halfHeight<0.0 : light.halfHeight>0.0){
-                            if(!lampFace && any(contribution>0.0))lampFace=(uint)abs(light.halfHeight);
+                        if(probeSpot ? spot : (probeFire ? light.halfHeight<0.0 : light.halfHeight>0.0)){
+                            if(!lampFace && any(contribution>0.0))lampFace=spot?(uint)light.halfWidth:(uint)abs(light.halfHeight);
                             lampRGB+=contribution;
                         }
                     }
@@ -4850,6 +4873,13 @@ R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
 R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a, 0.0), luminance);
     // ULA05_BEGIN
     if(probeDirect){
+        // Only sparse full-loop lanes. A clear TLAS ray is not proof of a sky hit.
+        if(p04Pass==4u && (gIndependentAlbedoPad.y&0x02000000u)!=0u &&
+           geoFlag!=GEOMETRY_FLAG_UNLIT && dot(N,gSunDirection.xyz)>0){
+            float3 origin=worldPos+N*max(gShadowBias,0.002);
+            evidence|=TraceVisibility(origin,gSunDirection.xyz,131072.0)>0?12u:4u;
+        }
+        lampFace|=evidence<<18;
         p04Result.Store4(directOffset,uint4(asuint(nativeRGB),ticket));
         p04Result.Store4(directOffset+48u,uint4(asuint(lampRGB),lampFace));
     }
@@ -5345,6 +5375,10 @@ static void glRaytracingLightingUploadConstants(void)
 	const uint32_t sceneLights = g_glRaytracingLighting.selectedSceneLightCount;
 	upload.cameraFillIndex = upload.lightCount > sceneLights ? sceneLights : UINT32_MAX;
 	upload.passMode = 0;
+    if(upload.independentAlbedoPad[1]&0x02000000u){
+        const auto& axis=DW_Direct::batch().solarAxis;
+        std::memcpy(upload.effects.sunDirection,axis.data(),3*sizeof(float));
+    }
 	upload.historyValid = g_glRaytracingLighting.historyValid ? 1u : 0u;
 	glRaytracingMapCopy(
 		g_glRaytracingLighting.constantBuffer.resource.Get(),
@@ -5478,6 +5512,15 @@ static bool DW_UploadCurrentLights(bool allowDirect)
         QD3D12_P01Sample("ula05_fallback",direct.fallback);
         if(direct.bound)pad[1]|=0x10000000u;
         if(direct.bound && batch.fire)pad[1]|=0x08000000u;
+        if(direct.bound && batch.directed){
+            pad[1]|=0x04000000u;
+            if(due){
+                const bool solar=batch.solarAxis[2]>0 && !effects.sunEnabled && lighting.worldReady;
+                if(solar)pad[1]|=0x02000000u;
+                QD3D12_P01Sample("ula05_sun_probe",solar);
+                QD3D12_P01Sample("ula05_spot_owner_plus1",direct.firstSpot);
+            }
+        }
         if(due && direct.fires){
             QD3D12_P01Sample("ula05_fire_owner_plus1",direct.firstFire);
             QD3D12_P01Sample("ula05_fire_first_surface_plus1",direct.fireFace);
@@ -5517,7 +5560,8 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             if(!direct.bound || glRaytracingShouldAbortWork())return false;
             for(unsigned i=0;i<lighting.selectedSceneLightCount;++i)
                 data[i]=lighting.selectedLights[i]=lighting.cpuLights[lighting.selectedSceneIndices[i]];
-            pad[1]&=~0x18000000u;
+            pad[1]&=~0x1e000000u;
+            direct.spots=0;
             direct.bound=direct.lamps=direct.fires=0;
             written=count;
             if(!glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),data,count*sizeof(*data)))return false;
@@ -5526,6 +5570,7 @@ static bool DW_UploadCurrentLights(bool allowDirect)
         if(audit){
             QD3D12_P01Sample("ula05_uploaded",direct.bound);
             QD3D12_P01Sample("ula05_lamp_uploaded",direct.lamps);
+            QD3D12_P01Sample("ula05_spot_uploaded",direct.spots);
             QD3D12_P01Sample("ula05_fire_uploaded",direct.fires);
         }
         if(written)std::memcpy(prior,data,written*sizeof(*data));
@@ -6787,6 +6832,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
     if (!glRaytracingEndCmd())return false;
     if(ticket){
         p04.stamp=QD3D12_CurrentProfileStamp();p04.auditTicket=ticket;p04.directProbe=directProbe;
+        p04.spotProbe=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x04000000u)!=0;
         p04.fireProbe=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x08000000u)!=0;
         QD3D12_P01Sample("ula03a_issued",1);
         QD3D12_P01Sample("ula03a_ticket",ticket);

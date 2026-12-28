@@ -1,8 +1,8 @@
-name: DarkWolf P05 ULA05 Torches and Fire Win64
+name: DarkWolf P05 ULA05 Directional and Spot Win64
 
 on:
   push:
-    branches: [research/p05-ula05-fire]
+    branches: [research/p05-ula05-directional]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -710,7 +710,7 @@ jobs:
       - name: ULA.04A scheduling, resource replay, ULA.03E visibility and WARP HDR
         shell: cmd
         run: scripts\test-ula03.cmd
-      - name: ULA05 fire time, crossing cards, cage links, runtime identity, direct RGB and fallback
+      - name: ULA05 directed sources, fire time, crossing cards, cage links, runtime identity, direct RGB and fallback
         shell: cmd
         run: scripts\test-ula05.cmd
       - name: Verify evidence splitting without starting the game
@@ -794,10 +794,10 @@ jobs:
             if ($issues.Count) {throw 'Invalid PowerShell script'}
           }
           $readme = @'
-          P05 ULA.05 stationary fire and torches. Protected P04U Run 52080745692. No promotion.
+          P05 ULA.05 directional visibility and spot cones. Protected P04U Run 52080745692. No promotion.
           Extract into a separate copy with original game data. Keep all DLLs together. Launch RUN_ULA05.bat.
-          Crypt2 starts OFF. F10 shows linked fire through walls. F3 and F4 clear markers. Wait 10s in each mode then F12 without moving.
-          Turn around, pause, cross a doorway. F6 Crypt1. F8 Factory negative control, walk the same path in F3 and F4. F7 return.
+          Crypt2 starts OFF. F10 shows fire (amber) and spots (green source and smaller target) through walls. Compare F4 and F11 at a green pair. Wait 10s in each mode then F12 without moving.
+          F11 adds spot shaping and sparse sun visibility probes only. F6 Crypt1 optional fire range check in F4.
           Exit normally. Inspect ula05-results. For large ZIPs use all numbered files from the matching .parts folder.
           F1 = accepted P04U routing. F2 = native points. F3 = cage links. F4 = F3 plus subtle game-time fire modulation, bake preserved. No new ULA.06 shadows or global brightness change expected.
           '@
@@ -808,12 +808,12 @@ jobs:
           $manifest['base'] = '145dc686278ae14b275eb47907b7a967a4e9b3cb'
           $manifest['candidateSourceRun'] = '52080745692'
           $manifest['candidateSourceCommit'] = 'ba485387e671ae32159db97a42ba7e773ccc94c7'
-          $manifest['stage'] = 'P05-ULA05-Fire'
+          $manifest['stage'] = 'P05-ULA05-Directional'
           $manifest['generatedFiles'] = $materialized
           foreach ($path in $materialized) {
             if ((Get-FileHash -LiteralPath $path).Hash -ne $manifest.materializedSources[$path]) { throw "Materialized hash mismatch $path" }
           }
-          $manifest['profile'] = 'F1 OFF, F2 dw_ula05 1, F3 dw_ula05 2, F4 dw_ula05 3, registry 2, cluster 1, guarded HDR, 75 FPS target'
+          $manifest['profile'] = 'F1 OFF, F2 dw_ula05 1, F3 dw_ula05 2, F4 dw_ula05 3, F11 dw_ula05 4, registry 2, cluster 1, guarded HDR, 75 FPS target'
           $manifest['protectedRun'] = '52080745692'
           $manifest['runId'] = $env:GITHUB_RUN_ID
           $manifest['promotion'] = $false
@@ -844,13 +844,13 @@ jobs:
       - name: Upload P05 ULA.05 diagnostics
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P05-ULA05-Fire-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA05-Directional-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/ULA05/
           if-no-files-found: error
       - name: Retrieve the uploaded candidate for independent comparison
         uses: actions/download-artifact@v4
         with:
-          name: DarkWolf-P05-ULA05-Fire-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA05-Directional-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/P05-retrieved/
       - name: Verify downloaded artifact against stage and checksum list
         shell: pwsh

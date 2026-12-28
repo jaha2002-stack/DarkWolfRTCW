@@ -9,12 +9,15 @@ namespace DW_Direct {
 constexpr unsigned Limit = DW_StaticLight::Capacity;
 struct Batch {
     const DW_ULA::Frame* frame = nullptr; // static client frame, valid until next begin/reset
-    bool enabled = false, lamps = false, fire = false;
+    bool enabled = false, lamps = false, fire = false, directed = false;
+    DW_ALDR::V solarAxis{};
     const DW_ALDR::Fixture* surfaces = nullptr; // same lifetime as client frame
     int submitting = -1;
     unsigned short tags[Limit]{}; // CPU light index -> entity + 1, zero = unrelated
 
-    void begin(bool on,bool useLamps=false,bool useFire=false) {
+    void begin(bool on,bool useLamps=false,bool useFire=false,bool useDirected=false) {
+        solarAxis={};
+        directed=on && useLamps && useFire && useDirected;
         fire=on && useLamps && useFire;
         lamps=on && useLamps;surfaces=nullptr;
         frame = nullptr;
@@ -26,7 +29,7 @@ struct Batch {
         if (enabled && index < Limit)
             tags[index] = submitting >= 0 && submitting < DW_ULA::Capacity ? submitting + 1 : 0;
     }
-    void publish(const DW_ULA::Frame& f,const DW_ALDR::Fixture* faces=nullptr) {
+    void publish(const DW_ULA::Frame& f,const DW_ALDR::Fixture* faces=nullptr,DW_ALDR::V sun={}) {
         frame = nullptr;
         if (!enabled || !f.epoch || !f.serial || f.count <= 0 || f.count > DW_ULA::Capacity) return;
         // SV_DWCollectStationaryLights emits strictly increasing entity numbers.
@@ -38,6 +41,7 @@ struct Batch {
         }
         frame = &f;
         surfaces=lamps?faces:nullptr;
+        if(directed && sun[2]>0 && DW_ALDR::unit(sun))solarAxis=sun;
     }
     const DW_ULA::Light* find(unsigned index) const {
         if (!frame || index >= Limit || !tags[index]) return nullptr;
@@ -84,6 +88,7 @@ struct Routing {
     unsigned bound=0, duplicates=0, fallback=0;
     DW_ULA::LightID first{};
     unsigned lamps=0,firstLamp=0,firstSurface=0;
+    unsigned spots=0,firstSpot=0;
     unsigned fires=0,firstFire=0,fireFace=0,fireSeed=0;
     DW_ALDR::V fireGain{};
     // Called after scene admission and sorting. Leave ambiguous or divergent
@@ -132,6 +137,15 @@ struct Routing {
             // Authoritative switch state is still the live entity. Transfer
             // diffuse ownership only after exact physical parity with the BSP.
             const unsigned face=fixture->face;
+            if(fixture->outer>0){
+                if(!b.directed || face || fixture->fireSeed)return;
+                const auto& axis=fixture->axis;
+                point.axisV={axis[0],axis[1],axis[2]};
+                point.halfHeight=fixture->outer; // (0,1), below every lamp ID
+                if(!spots)firstSpot=s.entity+1;
+                ++spots;
+                return;
+            }
             if(fixture->fireSeed){
                 if(!b.fire)return;
                 const auto gain=flameGain(fixture->fireSeed,b.frame->time);
@@ -168,8 +182,17 @@ struct Summary {
     float first[3]{};
     unsigned lampPositive=0,lampMismatch=0,lampSurface=0,lampLane=0;
     float lampPeak=0,lampRGB[3]{};
-    void add(const Pair& p,unsigned ticket,unsigned i) {
+    unsigned inRange=0,inCone=0,sunFacing=0,sunClear=0;
+    void add(Pair p,unsigned ticket,unsigned i) {
         if (!ticket || p.clustered.ticket!=ticket || p.reference.ticket!=ticket) { ++invalid; return; }
+        // Low 18 bits hold a surface or owner. Flags come from full traversal.
+        const unsigned flags=p.lampReference.surfacePlusOne>>18;
+        p.lampReference.surfacePlusOne&=0x3ffffu;
+        if(flags>15 || ((flags&2) && !(flags&1)) || ((flags&8) && !(flags&4))){++invalid;return;}
+        inRange+=flags&1;
+        inCone+=(flags>>1)&1;
+        sunFacing+=(flags>>2)&1;
+        sunClear+=(flags>>3)&1;
         bool bad=false;
         float energy=0;
         for (int k=0;k<3;++k) {

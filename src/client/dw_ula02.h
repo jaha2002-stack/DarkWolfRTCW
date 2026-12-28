@@ -183,7 +183,7 @@ struct Candidate {
 };
 struct Evidence {
     Text target;
-    bool staticPoint=false;
+    bool staticPoint=false,steady=false;
     V axis{},end{};float width=64;bool aimed=false,located=false;
     V p{},rgb{};float radius=0;int index=0;bool valid=false,legacyComma=false;
     bool agrees(const DW_ULA::Source& s)const{
@@ -227,8 +227,10 @@ struct Fixture {
     V origin{},rgb{};
     float radius=0;
     unsigned fireSeed=0; // zero denotes a steady lamp
+    V axis{},target{};
+    float outer=0; // spot cosine, mutually exclusive with surface fixtures
     bool exact(const DW_ULA::Source& s)const{
-        return face && face<=200000 && s.radius==radius &&
+        return ((face && face<=200000) || (outer>0 && outer<1)) && s.radius==radius &&
             !std::memcmp(origin.data(),s.origin,sizeof(s.origin)) &&
             !std::memcmp(rgb.data(),s.color,sizeof(s.color));
     }
@@ -320,6 +322,24 @@ struct World {
             const unsigned seed=(unsigned(fingerprint)^unsigned(fingerprint>>32)^(face*2654435761u))|1u;
             fixtures[e.index]={face,e.p,e.rgb,e.radius,seed};
             ++fireLinks;
+        }
+    }
+    V solarAxis{};
+    void indexDirected(){
+        solarAxis={};
+        for(const auto& g:groups)
+            if(suns==1 && g.family==Sun && g.verified && g.direction[2]>0)
+                solarAxis=g.direction;
+        for(const auto& e:entities){
+            if(!e.steady || !e.aimed || e.legacyComma || !(e.width>0))continue;
+            double d2=0;
+            for(int k=0;k<3;++k){
+                const double delta=double(e.end[k])-e.p[k];
+                d2+=delta*delta;
+            }
+            const float outer=float(std::sqrt(d2/(d2+double(e.width)*e.width)));
+            if(!(outer>0 && outer<.99999f))continue;
+            fixtures.emplace(e.index,Fixture{0,e.p,e.rgb,e.radius,0,e.axis,e.end,outer});
         }
     }
     Fixture fixtureFor(int bspHint) const {
@@ -420,9 +440,10 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
             if(a.valid)a.radius=float(int(raw));
         }
         a.target=e["target"];
-        a.staticPoint=a.valid && a.target.empty() && e["targetname"].empty() &&
+        a.steady=a.valid && e["targetname"].empty() &&
             e["scriptname"].empty() && e["style"].empty() && e["stylestring"].empty() &&
             (e["spawnflags"].empty() || e["spawnflags"]=="0");
+        a.staticPoint=a.steady && a.target.empty();
         if(e.count("radius") && !number(e["radius"],a.width))a.width=0;
         w.entities.push_back(a);
         out<<"ENTITY "<<name<<' '<<a.index<<' '<<e["classname"]<<" xyz="<<xyz(a.p)<<" rgb="<<xyz(a.rgb)
