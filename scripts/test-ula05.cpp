@@ -511,7 +511,72 @@ static void styleTest(){
     }
     std::puts("ULA05 lightstyle ON/OFF, generation, radius, duplicate and fallback PASS");
 }
+static void motionTest(){
+    using namespace DW_Direct;
+    static DW_ULA::Registry<DW_ULA::Capacity> registry;
+    static DW_ULA::Frame f;
+    static DW_Events::Registry live;
+    static DW_Events::Batch input;
+    static DW_Events::Presentation view;
+    DW_ULA::Source anchor{7,{0,0,0},128,{1,.5f,.25f}};
+    DW_ULA::Source light{2047,{10,1,2},200,{.75f,.3f,0}};
+    auto& b=batch();
+    static_assert(DW_StaticLight::mobile(DW_StaticLight::moving(2047)));
+    static_assert(!DW_StaticLight::styled(DW_StaticLight::moving(0)));
+    static_assert(!DW_StaticLight::tagged(DW_StaticLight::moving(1)));
+    static_assert(!DW_StaticLight::moving(-1) && !DW_StaticLight::moving(2048));
+    std::uint64_t generation=0;
+    for(int t:{100,110,120,130,230,231,240,250}){
+        const bool rocket=t>=120;
+        assert(registry.publish(&anchor,1,9,t,f));
+        b.begin(true,true,true,true);
+        input.clear();view.begin();
+        light.origin[0]=float(t);
+        auto row=point(light);
+        row.position.x+=8; // client interpolation differs from authoritative pose
+        const float pos[]={row.position.x,1,2};
+        if(!rocket){
+            input.add(DW_Events::Mobile,light.entity,t==100?10:0,0,light.origin,200,light.color);
+            tag(0,(t==100?0:MovingBase)+light.entity);
+            tag(1,(t==100?0:MovingBase)+light.entity);
+        }else{
+            if(t<=130 || t>=240)
+                input.add(DW_Events::Projectile,light.entity,t>=240?240:120,0,light.origin,200,light.color);
+            view.observed.add(DW_Events::Projectile,light.entity,t==250?240:120,0,pos,200,light.color);
+            for(int i:{0,1}){b.arm(view.observed.data[0]);b.accepted(i);}
+        }
+        view.reconcile(live.view(),f.epoch,t,input);
+        const auto& v=live.publish(f.epoch,t,input);
+        b.publish(f,nullptr,{},nullptr,&v);
+        Routing r;
+        auto copy=row,wrong=row;
+        wrong.radius=201;
+        Routing reject;
+        reject.bind(b,0,wrong);
+        assert(!wrong.halfWidth && wrong.intensity==1);
+        r.bind(b,0,row);
+        if(t==231 || t==240){
+            assert(!row.halfWidth && row.intensity==1 && r.motionFallback==1);
+            continue;
+        }
+        assert(row.position.x==pos[0] && row.halfWidth==2048 && r.motionOwner==2047);
+        assert(r.motionPosition[0]==pos[0] && r.motionPosition[1]==1 && r.motionPosition[2]==2);
+        assert(direct(row,pos[0]+10).x==direct(copy,pos[0]+10).x);
+        assert(r.moving==unsigned(!rocket) && r.attached==unsigned(t==100));
+        assert(r.rockets==unsigned(rocket) && r.bridged==unsigned(t==230));
+        if(t==120)generation=r.motionGeneration;
+        if(t==130 || t==230)assert(generation==r.motionGeneration);
+        if(t==250)assert(generation!=r.motionGeneration);
+        r.bind(b,1,copy);
+        assert(r.duplicates==1 && copy.intensity==0);
+        b.begin(true,true,true,false);
+        tag(0,MovingBase+light.entity);
+        assert(!b.tags[0]);
+    }
+    std::puts("ULA05 mover, trajectory, interpolation, rocket reuse and 100ms boundary PASS");
+}
 int main() {
+    motionTest();
     styleTest();
     impactTest();
     transientTest();

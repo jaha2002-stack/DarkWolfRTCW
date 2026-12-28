@@ -9,7 +9,7 @@ void CG_Light(centity_t* cent) {
 
 	s1 = &cent->currentState;
 	const int route=(s1->pos.trType==TR_STATIONARY && s1->number>=0 && s1->number<MAX_GENTITIES)
-        ? DW_StaticLight::encode(s1->number):0;
+        ? DW_StaticLight::encode(s1->number):DW_StaticLight::moving(s1->number);
     sys->R_AddLightToScene(cent->lerpOrigin, s1->light.lightRadius, s1->light.lightColor[0], s1->light.lightColor[1], s1->light.lightColor[2], route);
 }
 

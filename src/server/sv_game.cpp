@@ -95,7 +95,8 @@ int SV_DWCollectStationaryLights(DW_StaticLight::Record* out,int capacity,int cl
         const bool attached=ground>=0 && ground<sv.num_entities && SV_GentityNum(ground)->s.eType==ET_MOVER;
         if(events){
             if(state.eType==ET_LIGHT && (attached || state.pos.trType!=TR_STATIONARY) && state.light.lightRadius>0){
-                events->add(DW_Events::Mobile,i,0,0,ent->r.currentOrigin,float(state.light.lightRadius),state.light.lightColor);
+                // Mobile has no timed expiry. Key its generation by mover (zero for free motion).
+                events->add(DW_Events::Mobile,i,attached?ground+1:0,0,ent->r.currentOrigin,float(state.light.lightRadius),state.light.lightColor);
             }else if(state.eType==ET_MISSILE && state.weapon==WP_PANZERFAUST){
                 // Verified CG_RegisterWeapon profile. Track authoritative origin even outside PVS.
                 const float rocket[3]={.75f,.3f,0};

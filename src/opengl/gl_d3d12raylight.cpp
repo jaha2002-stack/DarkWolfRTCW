@@ -5603,7 +5603,7 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             QD3D12_P01Sample("ula05_event_fallback",direct.eventFallback);
         }
         if(hasEvents)pad[1]|=0x01000000u;
-        if(direct.bound || direct.styles || hasEvents)pad[1]|=0x10000000u;
+        if(direct.bound || direct.styles || direct.moving || direct.rockets || hasEvents)pad[1]|=0x10000000u;
         if(direct.bound && batch.fire)pad[1]|=0x08000000u;
         if(batch.directed && (direct.bound || due)){
             pad[1]|=0x04000000u;
@@ -5655,7 +5655,7 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             if(audit)QD3D12_P01Sample("ula04a_upload_failed",1);
             // No draw may consume an old SRV after a failed copy. Retry
             // the original selected rows once, preserving masks and world data.
-            if(!(direct.bound || direct.styles || direct.flashes || direct.blasts || added) || glRaytracingShouldAbortWork())return false;
+            if(!(direct.bound || direct.styles || direct.moving || direct.rockets || direct.flashes || direct.blasts || added) || glRaytracingShouldAbortWork())return false;
             for(unsigned i=0;i<nativeCount;++i)
                 data[i]=lighting.selectedLights[i]=lighting.cpuLights[lighting.selectedSceneIndices[i]];
             // Keep the camera index and cluster masks stable on retry.
@@ -5664,6 +5664,7 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             added=0;
             pad[1]&=~0x1f800000u;
             direct.flashes=direct.blasts=0;
+            direct.moving=direct.attached=direct.rockets=direct.bridged=0;
             direct.redStyles=direct.styles=direct.spots=0;
             direct.bound=direct.lamps=direct.fires=0;
             written=count;
@@ -5672,6 +5673,20 @@ static bool DW_UploadCurrentLights(bool allowDirect)
         }
         if(audit){
             if(batch.directed){
+                if(direct.moving || direct.rockets || direct.motionFallback){
+                    QD3D12_P01Sample("ula05_mobile_uploaded",direct.moving);
+                    QD3D12_P01Sample("ula05_attached_uploaded",direct.attached);
+                    QD3D12_P01Sample("ula05_rocket_uploaded",direct.rockets);
+                    QD3D12_P01Sample("ula05_rocket_bridged",direct.bridged);
+                    QD3D12_P01Sample("ula05_motion_fallback",direct.motionFallback);
+                    if(direct.moving || direct.rockets){
+                        QD3D12_P01Sample("ula05_motion_owner",direct.motionOwner);
+                        QD3D12_P01Sample("ula05_motion_x",direct.motionPosition[0]);
+                        QD3D12_P01Sample("ula05_motion_y",direct.motionPosition[1]);
+                        QD3D12_P01Sample("ula05_motion_z",direct.motionPosition[2]);
+                        QD3D12_P01Sample("ula05_motion_generation",double(direct.motionGeneration));
+                    }
+                }
                 QD3D12_P01Sample("ula05_style_uploaded",direct.styles);
                 QD3D12_P01Sample("ula05_style_red",direct.redStyles);
                 QD3D12_P01Sample("ula05_style_fallback",direct.styleFallback);

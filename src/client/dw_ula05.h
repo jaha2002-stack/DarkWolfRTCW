@@ -81,7 +81,9 @@ struct ImpactAudit {
 };
 // CPU-only range above event lanes. GPU points use the entity lane.
 constexpr int StyleBase=DW_Events::limit;
-static_assert(StyleBase+DW_Events::owners<=65535,"style tag storage");
+constexpr int MovingBase=StyleBase+DW_Events::owners;
+constexpr int RocketBase=MovingBase+DW_Events::owners;
+static_assert(RocketBase+DW_Events::owners<=65535,"dynamic tag storage");
 struct Batch {
     ImpactPlan impacts;
     // CGame reports the event immediately before the corresponding renderer call.
@@ -93,9 +95,9 @@ struct Batch {
     unsigned reported=0,acceptedEvents=0;
     void arm(const DW_Events::Sample& s){
         nextEvent=nullptr;
-        if(directed && s.kind>=DW_Events::Muzzle && DW_Events::finite(s)){
+        if(directed && s.kind>=DW_Events::Projectile && DW_Events::finite(s)){
             nextEvent=&s;
-            ++reported;
+            if(s.kind!=DW_Events::Projectile)++reported;
         }
     }
     const DW_ULA::Frame* frame = nullptr; // static client frame, valid until next begin/reset
@@ -131,12 +133,13 @@ struct Batch {
         nextEvent=nullptr;
         if (!enabled || index>=Limit)return;
         tags[index]=submitting>=0 && submitting<DW_ULA::Capacity ? submitting+1 : 0;
-        if(directed && submitting>=StyleBase && submitting<StyleBase+DW_Events::owners)
+        if(directed && submitting>=StyleBase && submitting<RocketBase)
             tags[index]=submitting+1;
         if(s && submitting<0 && directed){
-            tags[index]=DW_Events::View::lane(*s)+1;
+            const bool rocket=s->kind==DW_Events::Projectile;
+            tags[index]=(rocket?RocketBase+s->owner:DW_Events::View::lane(*s))+1;
             keys[index]={s->kind,s->birth,s->until};
-            ++acceptedEvents;
+            if(!rocket)++acceptedEvents;
         }
     }
     void publish(const DW_ULA::Frame& f,const DW_ALDR::Fixture* faces=nullptr,DW_ALDR::V sun={},const DW_ALDR::Solar* geometry=nullptr,
@@ -213,6 +216,47 @@ inline DW_ALDR::V flameGain(unsigned seed,int time){
 }
 
 struct Routing {
+    unsigned moving=0,attached=0,rockets=0,bridged=0,motionFallback=0;
+    std::uint64_t motionGeneration=0;
+    int motionOwner=-1;
+    DW_ALDR::V motionPosition{};
+    // A stationary trajectory on a mover is absent from the stationary
+    // snapshot. Only a current Mobile slot can claim that submission.
+    template<class Point>
+    bool bindMotion(const Batch& b,unsigned index,Point& p,int owner,bool rocket,bool stationary){
+        const auto* v=b.events;
+        if(!b.directed || !b.frame || !v || v->epoch!=b.frame->epoch || v->time!=b.frame->time ||
+           unsigned(owner)>=DW_Events::owners || p.persistant || p.skipLegacyShadow ||
+           p.halfWidth!=0 || p.halfHeight!=0 || p.intensity!=1 ||
+           !std::isfinite(p.position.x) || !std::isfinite(p.position.y) || !std::isfinite(p.position.z))return false;
+        const int j=v->byLane[owner]-1;
+        if(j<0 || j>=v->count)return false;
+        const auto& slot=v->entries[j];
+        const auto& s=slot.value;
+        if(!slot.generation || s.owner!=owner || s.kind!=(rocket?DW_Events::Projectile:DW_Events::Mobile) ||
+           p.radius!=s.radius || p.color.x!=s.rgb[0] || p.color.y!=s.rgb[1] || p.color.z!=s.rgb[2] ||
+           s.rgb[0]<0 || s.rgb[1]<0 || s.rgb[2]<0)return false;
+        if(stationary && !s.birth)return false;
+        if(rocket && (b.keys[index].kind!=s.kind || b.keys[index].birth!=s.birth))return false;
+        if(s.presentationOnly){
+            if(!rocket || slot.seen>v->time || std::int64_t(v->time)-slot.seen>100 ||
+               p.position.x!=s.pos[0] || p.position.y!=s.pos[1] || p.position.z!=s.pos[2])return false;
+        }else if(slot.seen!=v->time)return false;
+        const unsigned bit=1u<<(owner&31);
+        auto& word=seen[owner>>5];
+        if(word&bit){p.intensity=0;++duplicates;return true;}
+        word|=bit;
+        // Keep lerpOrigin from the accepted row, including mover correction.
+        p.axisU={s.rgb[0],s.rgb[1],s.rgb[2]};
+        p.halfWidth=float(owner+1);
+        if(motionOwner<0){
+            motionOwner=owner;motionGeneration=slot.generation;
+            motionPosition={p.position.x,p.position.y,p.position.z};
+        }
+        if(rocket){++rockets;if(s.presentationOnly)++bridged;}
+        else {++moving;if(s.birth)++attached;}
+        return true;
+    }
     unsigned styles=0,styleFallback=0,styleOwner=0,redStyles=0;
     std::uint64_t styleGeneration=0;
     float styleRadius=0;
@@ -279,9 +323,16 @@ struct Routing {
     template<class Point>
     void bind(const Batch& b, unsigned index, Point& point) {
         if (!b.enabled || index>=Limit || !b.tags[index]) return;
+        if(b.tags[index]>MovingBase){
+            const bool rocket=b.tags[index]>RocketBase;
+            const int owner=b.tags[index]-1-(rocket?RocketBase:MovingBase);
+            if(!bindMotion(b,index,point,owner,rocket,false))++motionFallback;
+            return;
+        }
         if(b.tags[index]>StyleBase){if(!bindStyle(b,index,point))++styleFallback;return;}
         if(b.tags[index]>DW_ULA::Capacity){bindEvent(b,index,point);return;}
         const auto* l=b.find(index);
+        if(!l && bindMotion(b,index,point,b.tags[index]-1,false,true))return;
         if (!l || point.persistant || point.skipLegacyShadow || point.intensity!=1.f ||
             point.halfWidth!=0.f || DW_Composition::resolve(DW_Composition::Policy::Native,
                 DW_Composition::Receiver::World,true,false,false)!=DW_Composition::Route::Existing) {

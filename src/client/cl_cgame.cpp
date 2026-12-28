@@ -1003,10 +1003,11 @@ public:
         auto& direct=DW_Direct::batch();
         if(!ulaCollected || dwLightProbeMode==3 || DW_StaticLight::tagged(overdraw))direct.nextEvent=nullptr;
 		if(dwLightProbeMode==3)return;
-		if(DW_StaticLight::styled(overdraw)){
+		if(DW_StaticLight::styled(overdraw) || DW_StaticLight::mobile(overdraw)){
             direct.nextEvent=nullptr;
             const int owner=DW_StaticLight::id(overdraw);
-            DW_Direct::Submission style(ulaCollected && direct.directed ? DW_Direct::StyleBase+owner : -1);
+            const int base=DW_StaticLight::mobile(overdraw)?DW_Direct::MovingBase:DW_Direct::StyleBase;
+            DW_Direct::Submission tag(ulaCollected && direct.directed ? base+owner : -1);
             re.AddLightToScene(org,intensity,r,g,b,0);
             return;
         }
@@ -1084,7 +1085,10 @@ public:
     void ULA02Rocket(int owner,int birth,const float* origin,float radius,const float* rgb) override {
         if(!DW_ALDR::watch)return;
         ++DW_ALDR::submitted;
-        DW_ALDR::presentation.observed.add(DW_Events::Projectile,owner,birth,0,origin,radius,rgb);
+        auto& observed=DW_ALDR::presentation.observed;
+        const int before=observed.count;
+        observed.add(DW_Events::Projectile,owner,birth,0,origin,radius,rgb);
+        if(ulaCollected && observed.count>before)DW_Direct::batch().arm(observed.data[before]);
     }
     void ULA02Emission(DW_Events::Kind kind,int owner,int birth,int until,const float* origin,float radius,const float* rgb) override {
         auto& direct=DW_Direct::batch();
