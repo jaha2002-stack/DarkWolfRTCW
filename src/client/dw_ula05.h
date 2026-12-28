@@ -109,6 +109,9 @@ struct Batch {
     }
     // F12 already prevents deferral. Periodic audits may use a fresh scene
     // required by gameplay, but must never force a synchronous rebuild.
+    bool needsHardScene(unsigned count,bool capture)const{
+        return capture && directed && frame && count && unsigned(frame->count)==count;
+    }
     bool needsSolarScene(unsigned count,bool capture,bool engineSun)const{
         return capture && !engineSun && solarReady(count);
     }
@@ -411,7 +414,25 @@ struct Pair {
     LampProbe lamp{}, lampReference{};
 };
 static_assert(sizeof(Pair)==80,"ULA05 probe layout");
+// ULA.06A. Clustered lamp metadata has 14 spare bits. The independent
+// reference keeps its existing solar flags. No change to the UAV stride.
+struct HardSummary {
+    unsigned clear=0,blocked=0,invalid=0,range=0,asymmetric=0;
+    unsigned offBrush=0,hiddenNPC=0,brush=0,personal=0;
+    unsigned signature=0;
+    bool decode(unsigned word,unsigned lane,unsigned owner){
+        if(!word)return true;
+        const unsigned state=word&7u,tag=word>>3;
+        if(!owner || owner>DW_Events::limit+ImpactPlan::capacity || !state || state>5 ||
+           tag>63 || (state!=2 && tag))return false;
+        clear+=state==1;blocked+=state==2;invalid+=state==3;range+=state==4;asymmetric+=state==5;
+        brush+=tag==4;personal+=tag==8;offBrush+=tag==16;hiddenNPC+=tag==32;
+        signature=signature*16777619u ^ ((lane<<22)|(owner<<9)|word);
+        return true;
+    }
+};
 struct Summary {
+    HardSummary hard{};
     unsigned compared=0, invalid=0, mismatch=0, positive=0;
     float peak=0, rgb[3]{};
     unsigned lane=0, ownerPlusOne=0;
@@ -452,6 +473,9 @@ struct Summary {
                 if (!(p.first[k]>=0 && p.first[k]<=p.clustered.rgb[k])) { ++invalid; return; }
             if (!(p.first[0]+p.first[1]+p.first[2]>0)) { ++invalid; return; }
         }
+        const unsigned hardWord=p.lamp.surfacePlusOne>>18;
+        p.lamp.surfacePlusOne&=0x3ffffu;
+        if((hardWord && !energy) || !hard.decode(hardWord,i,p.ownerPlusOne)){++invalid;return;}
         float lampEnergy=0;
         bool lampBad=p.lamp.surfacePlusOne!=p.lampReference.surfacePlusOne;
         for(int k=0;k<3;++k){

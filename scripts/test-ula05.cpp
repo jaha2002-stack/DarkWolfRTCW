@@ -575,7 +575,45 @@ static void motionTest(){
     }
     std::puts("ULA05 mover, trajectory, interpolation, rocket reuse and 100ms boundary PASS");
 }
+static void hardTest(){
+    using namespace DW_Direct;
+    static DW_ULA::Frame frame;
+    static DW_ULA::Registry<DW_ULA::Capacity> registry;
+    DW_ULA::Source light{17,{100,0,5},200,{1,.8f,.4f}};
+    assert(registry.publish(&light,1,1,50,frame));
+    auto& b=batch();
+    for(bool enabled:{false,true}){
+        b.begin(true,true,true,enabled);
+        b.publish(frame);
+        assert(!b.needsHardScene(0,true) && !b.needsHardScene(2,true));
+        assert(b.needsHardScene(1,true)==enabled);
+        for(int i=0;i<18000;++i)assert(!b.needsHardScene(1,false));
+    }
+    b.begin(true,true,true,true);
+    assert(!b.needsHardScene(1,true));
+    // Validate both metadata halves on the same 80-byte lane.
+    Pair p{{{1,0,0},2},{{1,0,0},2},{1,0,0},18,{{1,0,0},18},{{1,0,0},18|(28u<<18)}};
+    Summary a,repeat;
+    unsigned lane=0;
+    for(unsigned word:{1u,2u,2u|(4u<<3),2u|(16u<<3),2u|(32u<<3),3u,4u,5u}){
+        p.lamp.surfacePlusOne=18|(word<<18);
+        a.add(p,2,lane);repeat.add(p,2,lane++);
+    }
+    const auto& h=a.hard;
+    assert(h.clear==1 && h.blocked==4 && h.brush==1 && h.hiddenNPC==1 && h.offBrush==1);
+    assert(h.invalid==1 && h.range==1 && h.asymmetric==1 && !h.personal);
+    assert(h.signature==repeat.hard.signature && h.signature && a.sunVisible==8);
+    assert(a.compared==8 && !a.invalid && !a.lampMismatch && !a.mismatch);
+    p.lamp.surfacePlusOne=18|(9u<<18);
+    a.add(p,2,8);
+    assert(a.invalid==1 && a.hard.signature==repeat.hard.signature);
+    p.lamp.surfacePlusOne=18|(1u<<18);
+    a.add(p,4,8);
+    assert(a.invalid==2 && a.hard.clear==1);
+    std::puts("ULA06 capture gate, offscreen tags, paired metadata and stale ticket PASS");
+}
 int main() {
+    hardTest();
     motionTest();
     styleTest();
     impactTest();

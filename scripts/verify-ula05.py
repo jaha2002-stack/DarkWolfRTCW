@@ -35,9 +35,13 @@ for start in ("float P02EncodeLinear(", "uint ULA03EVisibility(", "uint ULA03CNe
 old = shader(parent)
 new = shader(candidate)
 clean, count = re.subn(r'(?ms)^ +// ULA05_BEGIN\n.*?^ +// ULA05_END\n', '', new)
-if count != 5 or clean != old:
+clean, hard_count = re.subn(r'(?ms)^ +// ULA06_BEGIN\n.*?^ +// ULA06_END\n', '', clean)
+if hard_count != 2 or count != 5 or clean != old:
     raise ValueError("Unexpected changes to protected P04U HLSL")
-for token in ("light.color=light.axisU", "events ? light.halfWidth>2048.0", "impact ? light.halfWidth>4864.0", "smoothstep(outer,inner,cosine)", "TraceVisibility(origin,L,closest-0.002)", "evidence|=ULA05Solar(origin,N)", "gLights[1121u+world+j]", "light.color*=light.axisV", "probeFire ? light.halfHeight<0.0 : light.halfHeight>0.0", "light.color=submittedRGB", "nativeRGB+=contribution",
+for token in ("if((gIndependentAlbedoPad.y&0x400000u)!=0)seed=1;", "if(payload.hit==0x40000000u)", "payload.hit=2u|((InstanceID()&63u)<<3)",
+              "TraceRay(gSceneBVH,RAY_FLAG_FORCE_OPAQUE,0x7fu,0,1,0,ray,h)",
+              "uint r=ULA06Hit(a+dir*(stop+.001),-dir,stop)", "evidence=ULA06Hard(worldPos,N,hPos)",
+              "(gIndependentAlbedoPad.y&0x20400000u)==0x20400000u", "light.color=light.axisU", "events ? light.halfWidth>2048.0", "impact ? light.halfWidth>4864.0", "smoothstep(outer,inner,cosine)", "TraceVisibility(origin,L,closest-0.002)", "evidence|=ULA05Solar(origin,N)", "gLights[1121u+world+j]", "light.color*=light.axisV", "probeFire ? light.halfHeight<0.0 : light.halfHeight>0.0", "light.color=submittedRGB", "nativeRGB+=contribution",
               "73728u+80u*(dstPair/128u)", "lampRGB+=contribution", "asuint(lampRGB),lampFace", "p04Pass!=4u", "lightingAccum+=contribution;"):
     if new.count(token) != 1:
         raise ValueError(token)

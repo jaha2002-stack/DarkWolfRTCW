@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 Remove-Item Env:DARKWOLF_DEF005_LEGACY -ErrorAction SilentlyContinue
 Remove-Item Env:DARKWOLF_P04A -ErrorAction SilentlyContinue
-Write-Host 'ULA.05 moving lights. Assault starts in F11. F5 gives weapons and selects Panzerfaust. Fire twice at a distant shaded wall, wait 5s between shots and after the last one. Do not capture during flight. Exit normally.'
+Write-Host 'ULA.06A visibility. Assault F11. Face a lit wall near a doorway. F12 twice, 3s apart. Turn away, return and press F12. Walk 20s without captures. Exit normally.'
 $results=Join-Path $root 'ula05-results'
 $prior=@(Get-ChildItem -LiteralPath $results -Filter '*-ULA05.zip' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 try {
