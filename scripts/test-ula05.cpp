@@ -323,7 +323,73 @@ static void solarTest(){
     sum.add(p,6,0);assert(sum.invalid==1);
     std::puts("ULA05 dual sky, authored source, conflicts, missing geometry and probe decode PASS");
 }
+static void transientTest(){
+    using namespace DW_Direct;
+    static DW_ULA::Registry<DW_ULA::Capacity> registry;
+    static DW_ULA::Frame f;
+    static DW_Events::Registry live;
+    static DW_Events::Batch input;
+    DW_ULA::Source s{7,{0,0,0},128,{1,.5f,.25f}};
+    auto& b=batch();
+    std::uint64_t generation=0;
+    for(int time:{100,105,110,120,130}){
+        assert(registry.publish(&s,1,2,time,f));
+        b.begin(true,true,true,true);
+        input.clear();
+        if(time!=105 && time!=120){
+            const int birth=time==130?130:100;
+            input.add(DW_Events::Muzzle,7,birth,birth+20,s.origin,s.radius,s.color);
+            b.arm(input.data[0]);b.accepted(4);
+            b.arm(input.data[0]);b.accepted(5);
+        }
+        b.accepted(6);tag(3,s.entity);
+        const auto& v=live.publish(f.epoch,time,input);
+        b.publish(f,nullptr,{},nullptr,&v);
+        Routing r;
+        Point flash=point(s),other=flash,steady=flash;
+        r.bind(b,3,steady);r.bind(b,4,flash);r.bind(b,5,other);
+        assert(!b.event(6) && !b.event(3) && steady.halfWidth==8 && r.bound==1);
+        if(time==105 || time==120){
+            assert(!r.flashes && !flash.halfWidth && !r.firstEvent);
+            assert(time==105?v.held==1:v.expired==1);
+            continue;
+        }
+        assert(r.flashes==1 && flash.halfWidth==2056 && r.duplicates==1 && !other.intensity);
+        check(direct(flash,64),.25f,.125f,.0625f);
+        if(time==100)generation=r.firstEvent;
+        if(time==110)assert(r.firstEvent==generation);
+        if(time==130)assert(r.firstEvent!=generation);
+        Point changed=point(s);changed.radius+=1;
+        Routing fallback;fallback.bind(b,4,changed);
+        assert(fallback.eventFallback==1 && !changed.halfWidth && changed.intensity==1);
+    }
+    for(auto kind:{DW_Events::Blast,DW_Events::Sprite}){
+        live.reset();
+        for(int t:{150,175,200}){
+            b.begin(true,true,true,true);input.clear();
+            assert(registry.publish(&s,1,2,t,f));
+            auto p=point(s);
+            const float k=t==150?1.f:.5f;
+            if(kind==DW_Events::Blast)p.radius*=k;
+            else p.color={k,k*.5f,k*.25f};
+            const float rgb[]={p.color.x,p.color.y,p.color.z};
+            input.add(kind,767,100,200,s.origin,p.radius,rgb);
+            b.arm(input.data[0]);b.accepted(0);
+            const auto& v=live.publish(f.epoch,t,input);
+            b.publish(f,nullptr,{},nullptr,&v);
+            Routing r;r.bind(b,0,p);
+            if(t==200){assert(!p.halfWidth && !r.blasts && r.eventFallback);continue;}
+            assert(r.blasts && p.halfWidth==DW_Events::limit);
+            auto expected=direct(p,32,true);
+            check(direct(p,32),expected.x,expected.y,expected.z);
+        }
+    }
+    b.begin(true,true,true,false);b.arm(input.data[0]);b.accepted(0);
+    assert(!b.tags[0] && !b.reported);
+    std::puts("ULA05 flash lifetime, held slots, owner reuse, collision, blast and sprite fade PASS");
+}
 int main() {
+    transientTest();
     solarTest();
     directedTest();
     fireTest();

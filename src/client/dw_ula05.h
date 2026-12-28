@@ -1,5 +1,6 @@
 #pragma once
 #include "dw_ula02.h"
+#include "../game/dw_ula02b.h"
 #include "../game/dw_ula08a.h"
 
 // One synchronous SP submission, not a second light list. RE_AddLightToScene
@@ -7,7 +8,22 @@
 // The client, renderer and GL adapter link into WolfSP. No DLL ABI changes.
 namespace DW_Direct {
 constexpr unsigned Limit = DW_StaticLight::Capacity;
+static_assert(DW_ULA::Capacity==DW_Events::owners && DW_Events::limit<65535,"ULA05 owner lanes");
 struct Batch {
+    // CGame reports the event immediately before the corresponding renderer call.
+    // Only the accepted row keeps a key. A held registry slot cannot emit alone.
+    const DW_Events::Sample* nextEvent=nullptr;
+    const DW_Events::View* events=nullptr;
+    struct Key {DW_Events::Kind kind;int birth,until;};
+    Key keys[Limit]{};
+    unsigned reported=0,acceptedEvents=0;
+    void arm(const DW_Events::Sample& s){
+        nextEvent=nullptr;
+        if(directed && s.kind>=DW_Events::Muzzle && DW_Events::finite(s)){
+            nextEvent=&s;
+            ++reported;
+        }
+    }
     const DW_ULA::Frame* frame = nullptr; // static client frame, valid until next begin/reset
     bool enabled = false, lamps = false, fire = false, directed = false;
     DW_ALDR::V solarAxis{};
@@ -26,6 +42,7 @@ struct Batch {
     unsigned short tags[Limit]{}; // CPU light index -> entity + 1, zero = unrelated
 
     void begin(bool on,bool useLamps=false,bool useFire=false,bool useDirected=false) {
+        nextEvent=nullptr;events=nullptr;reported=acceptedEvents=0;
         solarAxis={};sky=nullptr;
         directed=on && useLamps && useFire && useDirected;
         fire=on && useLamps && useFire;
@@ -36,10 +53,19 @@ struct Batch {
         enabled = on;
     }
     void accepted(unsigned index) {
-        if (enabled && index < Limit)
-            tags[index] = submitting >= 0 && submitting < DW_ULA::Capacity ? submitting + 1 : 0;
+        const auto* s=nextEvent;
+        nextEvent=nullptr;
+        if (!enabled || index>=Limit)return;
+        tags[index]=submitting>=0 && submitting<DW_ULA::Capacity ? submitting+1 : 0;
+        if(s && submitting<0 && directed){
+            tags[index]=DW_Events::View::lane(*s)+1;
+            keys[index]={s->kind,s->birth,s->until};
+            ++acceptedEvents;
+        }
     }
-    void publish(const DW_ULA::Frame& f,const DW_ALDR::Fixture* faces=nullptr,DW_ALDR::V sun={},const DW_ALDR::Solar* geometry=nullptr) {
+    void publish(const DW_ULA::Frame& f,const DW_ALDR::Fixture* faces=nullptr,DW_ALDR::V sun={},const DW_ALDR::Solar* geometry=nullptr,
+                 const DW_Events::View* live=nullptr) {
+        events=nullptr;nextEvent=nullptr;
         frame = nullptr;sky=nullptr;solarAxis={};
         if (!enabled || !f.epoch || !f.serial || f.count <= 0 || f.count > DW_ULA::Capacity) return;
         // SV_DWCollectStationaryLights emits strictly increasing entity numbers.
@@ -50,8 +76,24 @@ struct Batch {
                 (i && f.lights[i-1].id.owner >= l.id.owner)) return;
         }
         frame = &f;
+        if(directed && live && live->epoch==f.epoch && live->time==f.time &&
+           !live->overflow && !live->invalid)events=live;
         surfaces=lamps?faces:nullptr;
         if(directed && sun[2]>0 && DW_ALDR::unit(sun)){solarAxis=sun;sky=geometry;}
+    }
+    const DW_Events::Slot* event(unsigned index)const{
+        if(!frame || !events || index>=Limit || tags[index]<=DW_ULA::Capacity ||
+           tags[index]>DW_Events::limit || events->epoch!=frame->epoch || events->time!=frame->time)return nullptr;
+        const int lane=tags[index]-1;
+        const int pos=events->byLane[lane]-1;
+        if(pos<0 || pos>=events->count)return nullptr;
+        const auto& slot=events->entries[pos];
+        const auto& s=slot.value;
+        const auto& key=keys[index];
+        if(!slot.generation || slot.seen!=frame->time || s.presentationOnly ||
+           s.kind!=key.kind || s.birth!=key.birth || s.until!=key.until ||
+           frame->time<s.birth || frame->time>=s.until || DW_Events::View::lane(s)!=lane)return nullptr;
+        return &slot;
     }
     const DW_ULA::Light* find(unsigned index) const {
         if (!frame || index >= Limit || !tags[index]) return nullptr;
@@ -94,7 +136,29 @@ inline DW_ALDR::V flameGain(unsigned seed,int time){
 }
 
 struct Routing {
-    unsigned seen[DW_ULA::Capacity/32]{};
+    unsigned seen[(DW_Events::limit+31)/32]{};
+    unsigned flashes=0,blasts=0,eventFallback=0;
+    std::uint64_t firstEvent=0;
+    template<class Point>
+    void bindEvent(const Batch& b,unsigned index,Point& p){
+        const auto* slot=b.event(index);
+        if(!slot || p.persistant || p.skipLegacyShadow || p.intensity!=1.f ||
+           p.halfWidth!=0 || p.halfHeight!=0){++eventFallback;return;}
+        const auto& s=slot->value;
+        if(p.radius!=s.radius || p.position.x!=s.pos[0] || p.position.y!=s.pos[1] || p.position.z!=s.pos[2] ||
+           p.color.x!=s.rgb[0] || p.color.y!=s.rgb[1] || p.color.z!=s.rgb[2] ||
+           s.rgb[0]<0 || s.rgb[1]<0 || s.rgb[2]<0){++eventFallback;return;}
+        const unsigned lane=b.tags[index]-1;
+        const unsigned bit=1u<<(lane&31);
+        auto& word=seen[lane>>5];
+        if(word&bit){p.intensity=0.f;++duplicates;return;}
+        word|=bit;
+        // Preserve gameplay's radius fade (Blast) or RGB fade (Sprite).
+        p.axisU={s.rgb[0],s.rgb[1],s.rgb[2]};
+        p.halfWidth=float(lane+1);
+        if(!firstEvent)firstEvent=slot->generation;
+        if(s.kind==DW_Events::Muzzle)++flashes;else ++blasts;
+    }
     unsigned bound=0, duplicates=0, fallback=0;
     DW_ULA::LightID first{};
     unsigned lamps=0,firstLamp=0,firstSurface=0;
@@ -106,6 +170,7 @@ struct Routing {
     template<class Point>
     void bind(const Batch& b, unsigned index, Point& point) {
         if (!b.enabled || index>=Limit || !b.tags[index]) return;
+        if(b.tags[index]>DW_ULA::Capacity){bindEvent(b,index,point);return;}
         const auto* l=b.find(index);
         if (!l || point.persistant || point.skipLegacyShadow || point.intensity!=1.f ||
             point.halfWidth!=0.f || DW_Composition::resolve(DW_Composition::Policy::Native,
@@ -221,7 +286,7 @@ struct Summary {
             energy+=a;
         }
         if (energy>0) {
-            if (!p.ownerPlusOne || p.ownerPlusOne>DW_ULA::Capacity) { ++invalid; return; }
+            if (!p.ownerPlusOne || p.ownerPlusOne>DW_Events::limit) { ++invalid; return; }
             for (int k=0;k<3;++k)
                 if (!(p.first[k]>=0 && p.first[k]<=p.clustered.rgb[k])) { ++invalid; return; }
             if (!(p.first[0]+p.first[1]+p.first[2]>0)) { ++invalid; return; }

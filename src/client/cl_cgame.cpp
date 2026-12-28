@@ -214,7 +214,7 @@ const DW_ULA::Frame* ULAScene(const refdef_t* fd){
     DW_ALDR::consume(snap,fd);
     DW_World::update(snap,DW_ALDR::dynamicRegistry.view(),fd);
     if (DW_Direct::batch().enabled && DW_Spatial::snapshot().count==unsigned(snap.count))
-        DW_Direct::batch().publish(snap,DW_ALDR::fixtureSurface,DW_ALDR::active.solarAxis,&DW_ALDR::active.solar);
+        DW_Direct::batch().publish(snap,DW_ALDR::fixtureSurface,DW_ALDR::active.solarAxis,&DW_ALDR::active.solar,&DW_ALDR::dynamicRegistry.view());
     QD3D12_P01Sample("ula02b_discovery_ms",std::chrono::duration<double,std::milli>(UClock::now()-importStart).count());
     return &snap;
 }
@@ -232,6 +232,7 @@ static void CL_DWBeginLightProbe()
     dwLightProbeMode=Cvar_VariableIntegerValue("dw_p02LightSource");
     if(dwLightProbeMode!=1)return;
     DW_ALDR::observing=DW_ALDR::watch;
+    DW_Direct::batch().nextEvent=nullptr;
     DW_ALDR::pending.clear();
     dwStaticLightCount=SV_DWCollectStationaryLights(dwStaticLights,DW_ALDR::observing?DW_ULA::Capacity:DW_StaticLight::Capacity,cl.snap.ps.clientNum,
         DW_ALDR::observing?&DW_ALDR::pending:nullptr);
@@ -995,6 +996,8 @@ public:
 	virtual void R_AddLightToScene(const vec3_t org, float intensity, float r, float g, float b, int overdraw) override
 	{
 		// Mode 3 is the explicit camera-fill-only control, not a production fix.
+        auto& direct=DW_Direct::batch();
+        if(!ulaCollected || dwLightProbeMode==3 || DW_StaticLight::tagged(overdraw))direct.nextEvent=nullptr;
 		if(dwLightProbeMode==3)return;
 		if(DW_StaticLight::tagged(overdraw)){
 			if(CL_DWHasStationaryLight(DW_StaticLight::id(overdraw))){
@@ -1009,6 +1012,7 @@ public:
 			overdraw=0; // preserve exact original submission when feature is OFF
 		}
 		re.AddLightToScene(org, intensity, r, g, b, overdraw);
+        direct.nextEvent=nullptr; // renderer can reject without calling accepted()
 	}
 
 	virtual void R_AddCoronaToScene(const vec3_t org, float r, float g, float b, float scale, int id, int flags) override
@@ -1072,8 +1076,14 @@ public:
         DW_ALDR::presentation.observed.add(DW_Events::Projectile,owner,birth,0,origin,radius,rgb);
     }
     void ULA02Emission(DW_Events::Kind kind,int owner,int birth,int until,const float* origin,float radius,const float* rgb) override {
-        if(ulaCollected && DW_ALDR::observing)
-            DW_ALDR::pending.add(kind,owner,birth,until,origin,radius,rgb);
+        auto& direct=DW_Direct::batch();
+        direct.nextEvent=nullptr;
+        if(ulaCollected && DW_ALDR::observing){
+            auto& input=DW_ALDR::pending;
+            const int before=input.count;
+            input.add(kind,owner,birth,until,origin,radius,rgb);
+            if(input.count>before)direct.arm(input.data[before]);
+        }
     }
     virtual void R_RenderScene(const refdef_t* fd) override
 	{
