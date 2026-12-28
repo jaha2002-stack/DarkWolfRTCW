@@ -1,5 +1,5 @@
 #pragma once
-#include "dw_ula01.h"
+#include "dw_ula02.h"
 #include "../game/dw_ula08a.h"
 
 // One synchronous SP submission, not a second light list. RE_AddLightToScene
@@ -9,11 +9,13 @@ namespace DW_Direct {
 constexpr unsigned Limit = DW_StaticLight::Capacity;
 struct Batch {
     const DW_ULA::Frame* frame = nullptr; // static client frame, valid until next begin/reset
-    bool enabled = false;
+    bool enabled = false, lamps = false;
+    const DW_ALDR::Lamp* surfaces = nullptr; // same lifetime as client frame
     int submitting = -1;
     unsigned short tags[Limit]{}; // CPU light index -> entity + 1, zero = unrelated
 
-    void begin(bool on) {
+    void begin(bool on,bool useLamps=false) {
+        lamps=on && useLamps;surfaces=nullptr;
         frame = nullptr;
         submitting = -1;
         if (on) std::memset(tags, 0, sizeof(tags));
@@ -23,7 +25,7 @@ struct Batch {
         if (enabled && index < Limit)
             tags[index] = submitting >= 0 && submitting < DW_ULA::Capacity ? submitting + 1 : 0;
     }
-    void publish(const DW_ULA::Frame& f) {
+    void publish(const DW_ULA::Frame& f,const DW_ALDR::Lamp* faces=nullptr) {
         frame = nullptr;
         if (!enabled || !f.epoch || !f.serial || f.count <= 0 || f.count > DW_ULA::Capacity) return;
         // SV_DWCollectStationaryLights emits strictly increasing entity numbers.
@@ -34,6 +36,7 @@ struct Batch {
                 (i && f.lights[i-1].id.owner >= l.id.owner)) return;
         }
         frame = &f;
+        surfaces=lamps?faces:nullptr;
     }
     const DW_ULA::Light* find(unsigned index) const {
         if (!frame || index >= Limit || !tags[index]) return nullptr;
@@ -58,6 +61,7 @@ struct Routing {
     unsigned seen[DW_ULA::Capacity/32]{};
     unsigned bound=0, duplicates=0, fallback=0;
     DW_ULA::LightID first{};
+    unsigned lamps=0,firstLamp=0,firstSurface=0;
     // Called after scene admission and sorting. Leave ambiguous or divergent
     // submissions untouched. The point-only halfWidth field labels GPU probes.
     template<class Point>
@@ -95,18 +99,39 @@ struct Routing {
         // Keep the submitted color intact for the independent full-loop reference.
         point.axisU={s.color[0],s.color[1],s.color[2]};
         point.halfWidth=float(s.entity+1);
+        // A linked cage shares this exact native row. The authored surface
+        // remains baked, including when its runtime partner is absent.
+        const auto* lamp=b.surfaces?&b.surfaces[s.entity]:nullptr;
+        if(lamp && lamp->exact(s) && point.halfHeight==0.f &&
+           DW_Composition::resolve(DW_Composition::Policy::Hybrid,
+              DW_Composition::Receiver::World,true,true,true)==DW_Composition::Route::Keep){
+            // Authoritative switch state is still the live entity. Transfer
+            // diffuse ownership only after exact physical parity with the BSP.
+            const unsigned face=lamp->face;
+            point.axisU={lamp->rgb[0],lamp->rgb[1],lamp->rgb[2]};
+            point.halfHeight=float(face);
+            if(!lamps){firstLamp=s.entity+1;firstSurface=face;}
+            ++lamps;
+        }
     }
 };
 
 // Disjoint tail of the existing fenced diagnostic UAV. No extra dispatch.
 struct Probe { float rgb[3]; unsigned ticket; };
-struct Pair { Probe clustered, reference; float first[3]; unsigned ownerPlusOne; };
-static_assert(sizeof(Pair)==48,"ULA05 probe layout");
+struct LampProbe { float rgb[3]; unsigned surfacePlusOne; };
+struct Pair {
+    Probe clustered, reference;
+    float first[3]; unsigned ownerPlusOne;
+    LampProbe lamp{}, lampReference{};
+};
+static_assert(sizeof(Pair)==80,"ULA05 probe layout");
 struct Summary {
     unsigned compared=0, invalid=0, mismatch=0, positive=0;
     float peak=0, rgb[3]{};
     unsigned lane=0, ownerPlusOne=0;
     float first[3]{};
+    unsigned lampPositive=0,lampMismatch=0,lampSurface=0,lampLane=0;
+    float lampPeak=0,lampRGB[3]{};
     void add(const Pair& p,unsigned ticket,unsigned i) {
         if (!ticket || p.clustered.ticket!=ticket || p.reference.ticket!=ticket) { ++invalid; return; }
         bool bad=false;
@@ -122,6 +147,24 @@ struct Summary {
             for (int k=0;k<3;++k)
                 if (!(p.first[k]>=0 && p.first[k]<=p.clustered.rgb[k])) { ++invalid; return; }
             if (!(p.first[0]+p.first[1]+p.first[2]>0)) { ++invalid; return; }
+        }
+        float lampEnergy=0;
+        bool lampBad=p.lamp.surfacePlusOne!=p.lampReference.surfacePlusOne;
+        for(int k=0;k<3;++k){
+            const float a=p.lamp.rgb[k],b=p.lampReference.rgb[k];
+            if(!std::isfinite(a) || !std::isfinite(b) || a<0 || b<0 ||
+               a>p.clustered.rgb[k]+1e-5f*(1.f+a) || b>p.reference.rgb[k]+1e-5f*(1.f+b)){
+                ++invalid;return;
+            }
+            lampBad |= std::abs(a-b)>1e-5f*(1.f+b);
+            lampEnergy+=a;
+        }
+        if((lampEnergy>0)!=(p.lamp.surfacePlusOne!=0) || p.lamp.surfacePlusOne>200000 ||
+           p.lampReference.surfacePlusOne>200000){++invalid;return;}
+        lampPositive+=lampEnergy>0;lampMismatch+=lampBad;
+        if(lampEnergy>lampPeak){
+            lampPeak=lampEnergy;lampLane=i;lampSurface=p.lamp.surfacePlusOne;
+            std::memcpy(lampRGB,p.lamp.rgb,sizeof(lampRGB));
         }
         ++compared;
         mismatch+=bad;

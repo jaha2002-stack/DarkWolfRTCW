@@ -214,7 +214,7 @@ const DW_ULA::Frame* ULAScene(const refdef_t* fd){
     DW_ALDR::consume(snap,fd);
     DW_World::update(snap,DW_ALDR::dynamicRegistry.view(),fd);
     if (DW_Direct::batch().enabled && DW_Spatial::snapshot().count==unsigned(snap.count))
-        DW_Direct::batch().publish(snap);
+        DW_Direct::batch().publish(snap,DW_ALDR::lampSurface);
     QD3D12_P01Sample("ula02b_discovery_ms",std::chrono::duration<double,std::milli>(UClock::now()-importStart).count());
     return &snap;
 }
@@ -1559,7 +1559,9 @@ void CL_CGameRendering( stereoFrame_t stereo ) {
     // RC_RAYTRACE executes later. A HUD model can clear its own scene
     // after world submission. Keep the world tags through that clear.
     const bool directProfile=QD3D12_P01Enabled() && DW_ALDR::watch && profile.cluster==1 && profile.hdr;
-    DW_Direct::batch().begin(directProfile && Cvar_VariableIntegerValue("dw_ula05")==1);
+    const int directMode=directProfile?Cvar_VariableIntegerValue("dw_ula05"):0;
+    DW_Direct::batch().begin(directMode==1 || directMode==2,directMode==2);
+    if(directProfile)QD3D12_P01Sample("ula05_lamp_requested",directMode==2);
     if(directProfile)QD3D12_P01Sample("ula05_requested",DW_Direct::batch().enabled);
     DW_ALDR::presentation.begin();
     if(!DW_ALDR::watch)DW_ALDR::effects.reset();

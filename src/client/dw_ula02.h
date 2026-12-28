@@ -178,9 +178,11 @@ struct Candidate {
     V lo{},hi{},anchor{},direction{},rgb{};
     float strength=0;
     bool verified=false;
+    U shaderHash=0;
 };
 struct Evidence {
     Text target;
+    bool staticPoint=false;
     V axis{},end{};float width=64;bool aimed=false,located=false;
     V p{},rgb{};float radius=0;int index=0;bool valid=false,legacyComma=false;
     bool agrees(const DW_ULA::Source& s)const{
@@ -189,11 +191,72 @@ struct Evidence {
         return true;
     }
 };
+struct Lamp {
+    unsigned face=0; // surface + 1
+    V origin{},rgb{};
+    float radius=0;
+    bool exact(const DW_ULA::Source& s)const{
+        return face && face<=200000 && s.radius==radius &&
+            !std::memcmp(origin.data(),s.origin,sizeof(s.origin)) &&
+            !std::memcmp(rgb.data(),s.color,sizeof(s.color));
+    }
+};
 struct World {
     Text name; U fingerprint=0;
     std::vector<Evidence> entities;
     std::vector<Candidate> groups;
     int suns=0;
+    // BSP entity index -> world surface + 1. A link is evidence, never an emitter.
+    std::map<int,Lamp> lampFaces;
+    unsigned lampCandidates=0, lampConflicts=0;
+    bool lampLimit=false;
+    void indexLamps(){
+        lampFaces.clear();lampCandidates=lampConflicts=0;lampLimit=false;
+        // Only the active map, once per load. Reject the entire join on overflow.
+        size_t budget=2000000;
+        for(const auto& g:groups){
+            if(g.family!=Cage || g.owner!=0)continue;
+            ++lampCandidates;
+            if(entities.size()>budget){lampFaces.clear();lampLimit=true;return;}
+            budget-=entities.size();
+            // The calibrated offsets are in RTCW units below the luminous surface.
+            // Never use the AABB centre as the point or q3map power as intensity.
+            const Evidence* unique=nullptr;
+            unsigned nearby=0;
+            for(const auto& e:entities){
+                if(!e.located)continue;
+                float d2=0;
+                for(int j=0;j<3;++j){float d=g.anchor[j]-e.p[j];d2+=d*d;}
+                if(d2<=16*16){
+                    // Invalidate both directions, including a second fixture
+                    // whose own set of possible points is ambiguous.
+                    ++nearby;
+                    auto slot=lampFaces.emplace(e.index,Lamp{});
+                    if(!slot.second){slot.first->second={};++lampConflicts;}
+                    else unique=&e;
+                }
+            }
+            if(nearby!=1 || !unique){lampConflicts+=nearby>1;continue;}
+            const auto& e=*unique;
+            if(g.faces!=1 || g.first<0 || g.first>=200000 ||
+               g.material!="models/mapobjects/light/cage_lightn" ||
+               g.shaderHash!=2316671431012637466ull || !e.valid || !e.staticPoint ||
+               !e.target.empty() || e.legacyComma || e.radius<=0 ||
+               std::abs(g.anchor[0]-e.p[0]-.0234375f)>.01f ||
+               std::abs(g.anchor[1]-e.p[1]-.0234375f)>.01f)continue;
+            float z=g.anchor[2]-e.p[2]-.0703125f;
+            if(!(std::abs(z-9)<=.01f || std::abs(z-11)<=.01f || std::abs(z-13)<=.01f))continue;
+            if(!(e.rgb[0]==1.f && e.rgb[1]>=.90f && e.rgb[1]<=.93f &&
+                 e.rgb[2]>=.81f && e.rgb[2]<=.85f))continue;
+            lampFaces[e.index]={unsigned(g.first)+1,e.p,e.rgb,e.radius};
+        }
+        for(auto it=lampFaces.begin();it!=lampFaces.end();)
+            if(!it->second.face)it=lampFaces.erase(it);else ++it;
+    }
+    Lamp lampFor(int bspHint) const {
+        const auto it=lampFaces.find(bspHint);
+        return it==lampFaces.end()?Lamp{}:it->second;
+    }
     int match(const DW_ULA::Source& s)const{
         int found=-1;
         for(const auto& e:entities)if(e.agrees(s)){if(found!=-1)return -2;found=e.index;}
@@ -288,6 +351,9 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
             if(a.valid)a.radius=float(int(raw));
         }
         a.target=e["target"];
+        a.staticPoint=a.valid && a.target.empty() && e["targetname"].empty() &&
+            e["scriptname"].empty() && e["style"].empty() && e["stylestring"].empty() &&
+            (e["spawnflags"].empty() || e["spawnflags"]=="0");
         if(e.count("radius") && !number(e["radius"],a.width))a.width=0;
         w.entities.push_back(a);
         out<<"ENTITY "<<name<<' '<<a.index<<' '<<e["classname"]<<" xyz="<<xyz(a.p)<<" rgb="<<xyz(a.rgb)
@@ -400,7 +466,7 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
     for(auto& item:groups){
         auto& g=item.second;const Rule& r=rules.at(g.material);
         for(int j=0;j<3;++j)g.anchor[j]=(g.lo[j]+g.hi[j])*.5f;
-        g.family=classify(g.material,r);g.strength=r.power;g.rgb=r.rgb;
+        g.family=classify(g.material,r);g.shaderHash=r.fingerprint;g.strength=r.power;g.rgb=r.rgb;
         // An area candidate describes geometry only. No invented radius or additive light.
         w.groups.push_back(g);
     }

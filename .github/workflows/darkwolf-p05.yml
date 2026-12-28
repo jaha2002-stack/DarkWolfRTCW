@@ -1,8 +1,8 @@
-name: DarkWolf P05 ULA05 Runtime Points Win64
+name: DarkWolf P05 ULA05 Stationary Lamps Win64
 
 on:
   push:
-    branches: [research/p05-ula05]
+    branches: [research/p05-ula05-lamps]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -640,7 +640,7 @@ jobs:
           git merge-base --is-ancestor $base HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Missing P04U ancestor' }
           if ((git rev-parse "$base^{tree}") -ne (git rev-parse 'ba485387e671ae32159db97a42ba7e773ccc94c7^{tree}')) { throw 'Production source mismatch' }
-          $scope=@('.github/workflows/darkwolf-p05.yml','docs/ula/ULA05.md','docs/HANDOFF.md','scripts/RUN_ULA05.bat','scripts/run-ula05.ps1','scripts/test-ula05.cmd','scripts/test-ula05.cpp','scripts/verify-ula05.py','scripts/verify-dxr-cleanvisual-rt-effects-lab.ps1','src/client/cl_cgame.cpp','src/client/dw_ula05.h','src/opengl/gl_d3d12raylight.cpp','test-cfgs/ula05.cfg')
+          $scope=@('.github/workflows/darkwolf-p05.yml','docs/ula/ULA05.md','docs/HANDOFF.md','scripts/RUN_ULA05.bat','scripts/run-ula05.ps1','scripts/test-ula05.cmd','scripts/test-ula05.cpp','scripts/verify-ula05.py','scripts/verify-dxr-cleanvisual-rt-effects-lab.ps1','src/client/cl_cgame.cpp','src/client/dw_ula05.h','src/client/dw_ula02.h','src/client/dw_ula02.inl','src/opengl/gl_d3d12raylight.cpp','test-cfgs/ula05.cfg')
           $changed=@(git diff --name-only $base HEAD)
           if ($LASTEXITCODE -ne 0 -or @(Compare-Object ($scope | Sort-Object) ($changed | Sort-Object)).Count) { throw 'P05 scope mismatch' }
           python scripts/verify-ula05.py
@@ -710,9 +710,37 @@ jobs:
       - name: ULA.04A scheduling, resource replay, ULA.03E visibility and WARP HDR
         shell: cmd
         run: scripts\test-ula03.cmd
-      - name: ULA05 runtime identity, direct RGB and fallback
+      - name: ULA05 cage links, runtime identity, direct RGB and fallback
         shell: cmd
         run: scripts\test-ula05.cmd
+      - name: Verify evidence splitting without starting the game
+        shell: pwsh
+        run: |
+          $test=Join-Path $env:RUNNER_TEMP 'lamp-evidence'
+          New-Item -ItemType Directory -Path $test | Out-Null
+          Copy-Item scripts/run-ula05.ps1 -Destination $test
+          @'
+          $dir=New-Item -ItemType Directory -Path (Join-Path $PSScriptRoot 'ula05-results')
+          $bytes=New-Object byte[] (25MB+19)
+          $bytes[0]=1
+          $bytes[25MB]=2
+          $bytes[-1]=3
+          [IO.File]::WriteAllBytes((Join-Path $dir.FullName 'sample-ULA05.zip'),$bytes)
+          '@ | Set-Content (Join-Path $test 'collect-test-windows.ps1')
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $test 'run-ula05.ps1')
+          if ($LASTEXITCODE) { throw 'Launcher test failed' }
+          $original=Join-Path $test 'ula05-results/sample-ULA05.zip'
+          $output=Join-Path $test 'reassembled.zip'
+          $pieces=@(Get-ChildItem "$original.parts" -File | Sort-Object Name)
+          if ($pieces.Count -ne 2 -or $pieces[0].Length -ne 25MB) { throw 'Evidence part count or size changed' }
+          $stream=[IO.File]::Create($output)
+          try {
+            foreach ($part in $pieces) {
+              $piece=$part.OpenRead()
+              try { $piece.CopyTo($stream) } finally { $piece.Dispose() }
+            }
+          } finally { $stream.Dispose() }
+          if ((Get-FileHash $original).Hash -ne (Get-FileHash $output).Hash) { throw 'Evidence reassembly failed' }
       - name: Build x64 runtime
         shell: pwsh
         run: ./scripts/build-windows-clean-release.ps1 -Configuration '${{ matrix.configuration }}' -P01
@@ -766,12 +794,12 @@ jobs:
             if ($issues.Count) {throw 'Invalid PowerShell script'}
           }
           $readme = @'
-          P05 ULA.05 runtime ET_LIGHT diagnostics. Protected P04U Run 52080745692. No promotion.
+          P05 ULA.05 linked stationary lamps. Protected P04U Run 52080745692. No promotion.
           Extract into a separate copy with original game data. Keep all DLLs together. Launch RUN_ULA05.bat.
-          Escape1 starts OFF. Wait for warmup. Use F12 before and after F2 without moving the camera.
-          Turn around near a lit wall, cross a doorway, switch back to F1 and repeat the view. F5 unchanged.
-          F8 Factory and F9 Dig with F2, F7 return to Escape1. Exit normally. Inspect ula05-results before sharing.
-          F1 = accepted P04U routing. F2 = validated native points. No new ULA.06 shadows or global brightness change expected.
+          Escape1 starts OFF. Wait for warmup. Find a lit cage. Use F2 then F3, wait and press F12 in each mode without moving.
+          Turn around, cross a doorway. F6 Baseout for a second cage. F8 Factory as negative control, F7 return.
+          Exit normally. Inspect ula05-results. For large ZIPs use all numbered files from the matching .parts folder.
+          F1 = accepted P04U routing. F2 = native points. F3 = exact cage links, bake preserved. No new ULA.06 shadows or global brightness change expected.
           '@
           Set-Content -LiteralPath (Join-Path $dist 'README-ULA05.txt') -Value $readme -Encoding UTF8
           $manifestPath = Join-Path $dist 'BUILD-MANIFEST.json'
@@ -780,12 +808,12 @@ jobs:
           $manifest['base'] = '145dc686278ae14b275eb47907b7a967a4e9b3cb'
           $manifest['candidateSourceRun'] = '52080745692'
           $manifest['candidateSourceCommit'] = 'ba485387e671ae32159db97a42ba7e773ccc94c7'
-          $manifest['stage'] = 'P05-ULA05'
+          $manifest['stage'] = 'P05-ULA05-Lamps'
           $manifest['generatedFiles'] = $materialized
           foreach ($path in $materialized) {
             if ((Get-FileHash -LiteralPath $path).Hash -ne $manifest.materializedSources[$path]) { throw "Materialized hash mismatch $path" }
           }
-          $manifest['profile'] = 'F1 OFF, F2 dw_ula05 1, registry 2, cluster 1, guarded HDR, 75 FPS target'
+          $manifest['profile'] = 'F1 OFF, F2 dw_ula05 1, F3 dw_ula05 2, registry 2, cluster 1, guarded HDR, 75 FPS target'
           $manifest['protectedRun'] = '52080745692'
           $manifest['runId'] = $env:GITHUB_RUN_ID
           $manifest['promotion'] = $false
@@ -816,13 +844,13 @@ jobs:
       - name: Upload P05 ULA.05 diagnostics
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P05-ULA05-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA05-Lamps-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/ULA05/
           if-no-files-found: error
       - name: Retrieve the uploaded candidate for independent comparison
         uses: actions/download-artifact@v4
         with:
-          name: DarkWolf-P05-ULA05-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA05-Lamps-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/P05-retrieved/
       - name: Verify downloaded artifact against stage and checksum list
         shell: pwsh

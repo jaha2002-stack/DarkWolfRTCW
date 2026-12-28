@@ -13,7 +13,7 @@ struct Point {
     RGB color;
     float intensity;
     RGB axisU{};
-    float halfWidth=0, persistant=0, skipLegacyShadow=0;
+    float halfWidth=0, persistant=0, skipLegacyShadow=0, halfHeight=0;
 };
 Point point(const DW_ULA::Source& s) {
     return {{s.origin[0],s.origin[1],s.origin[2]},s.radius,{s.color[0],s.color[1],s.color[2]},1};
@@ -35,7 +35,73 @@ void tag(unsigned slot,int id) {
     DW_Direct::batch().accepted(slot);
 }
 }
+// Replay the topology of a single world cage and two distinct nearby owners.
+// Only live ET_LIGHT provides energy. The surface alone cannot submit a row.
+static void lampTest() {
+    using namespace DW_ALDR;
+    using namespace DW_Direct;
+    World w;
+    Candidate g;
+    g.family=Cage;g.first=13363;g.faces=1;g.material="models/mapobjects/light/cage_lightn";
+    g.shaderHash=2316671431012637466ull;
+    g.anchor={116.0234375f,416.0234375f,-429.9296875f};
+    Evidence e;
+    e.index=1285;e.valid=e.located=e.staticPoint=true;
+    e.p={116,416,-439};e.radius=21;e.rgb={1,.909804f,.819608f};
+    w.groups={g};w.indexLamps();assert(w.lampFaces.empty());
+    w.entities={e};
+    w.indexLamps();assert(w.lampFor(1285).face==13364);
+    auto reject=[&](){w.indexLamps();assert(w.lampFaces.empty());w.entities={e};w.groups={g};};
+    w.groups[0].shaderHash++;reject();
+    w.groups[0].owner=1;reject();
+    w.groups[0].family=Baked;reject();
+    w.groups[0].family=Decoration;reject();
+    w.groups[0].anchor[0]+=.1f;reject();
+    w.groups[0].faces=2;reject();
+    w.groups.push_back(g);reject();
+    w.entities[0].staticPoint=false;reject();
+    w.entities[0].target="spot";reject();
+    w.entities[0].legacyComma=true;reject();
+    w.entities.push_back(e);w.entities[1].index++;w.entities[1].p[0]+=1;reject();
+    w.indexLamps();
+    static Lamp links[DW_ULA::Capacity];
+    static DW_ULA::Registry<DW_ULA::Capacity> registry;
+    static DW_ULA::Frame frame;
+    DW_ULA::Source s{1308,{116,416,-439},21,{1,.909804f,.819608f}};
+    links[s.entity]=w.lampFor(w.match(s));
+    assert(links[s.entity].exact(s) && !w.lampFor(-2).face);
+    assert(registry.publish(&s,1,1,0,frame));
+    auto& b=batch();
+    for(bool lamps:{false,true}){
+        b.begin(true,lamps);tag(2,s.entity);tag(3,s.entity);b.publish(frame,links);
+        Routing r;
+        Point p=point(s),copy=p;
+        r.bind(b,2,p);r.bind(b,3,copy);
+        assert(r.bound==1 && r.duplicates==1 && r.lamps==unsigned(lamps));
+        assert(p.halfHeight==(lamps?13364:0) && !copy.intensity && !copy.halfHeight);
+        check(direct(p,126.5f),.25f,.227451f,.204902f);
+        check(direct(copy,126.5f),0,0,0);
+    }
+    // A light changed since association must keep the existing native path.
+    s.color[1]+=.00001f;
+    assert(registry.publish(&s,1,1,1,frame));
+    b.publish(frame,links);
+    Routing changed;Point p=point(s);changed.bind(b,2,p);
+    assert(!changed.lamps && changed.bound==1 && !p.halfHeight && p.axisU.y==s.color[1]);
+    assert(registry.publish(nullptr,0,1,2,frame));b.publish(frame,links);
+    assert(!b.find(2));
+    Pair pair{{{1,.5f,.25f},8},{{1,.5f,.25f},8},{1,.5f,.25f},1309};
+    pair.lamp=pair.lampReference={{.25f,.125f,.0625f},13364};
+    Summary sum;sum.add(pair,8,18);
+    assert(sum.lampPositive==1 && sum.lampSurface==13364 && sum.lampLane==18);
+    pair.lampReference.rgb[0]=.5f;sum.add(pair,8,19);
+    pair.lamp.surfacePlusOne=0;sum.add(pair,8,20);
+    pair.lamp.rgb[0]=2.f;pair.lamp.surfacePlusOne=1;sum.add(pair,8,21);
+    assert(sum.lampMismatch==1 && sum.invalid==2 && sum.compared==2);
+    std::puts("ULA05 cage ownership, preservation, competing lights, fallback and RGB probes PASS");
+}
 int main() {
+    lampTest();
     using namespace DW_Direct;
     static DW_ULA::Registry<DW_ULA::Capacity> registry;
     static DW_ULA::Frame frame;

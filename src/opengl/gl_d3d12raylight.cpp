@@ -2574,6 +2574,13 @@ static void P04Collect(){
             sample("ula05_invalid",direct.invalid);
             sample("ula05_mismatch",direct.mismatch);
             sample("ula05_positive",direct.positive);
+            sample("ula05_lamp_positive",direct.lampPositive);
+            sample("ula05_lamp_mismatch",direct.lampMismatch);
+            sample("ula05_lamp_peak_lane",direct.lampLane);
+            sample("ula05_lamp_surface_plus1",direct.lampSurface);
+            sample("ula05_lamp_peak_r",direct.lampRGB[0]);
+            sample("ula05_lamp_peak_g",direct.lampRGB[1]);
+            sample("ula05_lamp_peak_b",direct.lampRGB[2]);
             sample("ula05_peak_lane",direct.lane);
             sample("ula05_lane_owner_plus1",direct.ownerPlusOne);
             sample("ula05_lane_owner_r",direct.first[0]);
@@ -4271,8 +4278,7 @@ R"DXRHLSL(uint ULA03CNext(float3 p,uint count,inout uint cursor,inout uint pendi
     pending&=pending-1u;
     return min(index,count);
 }
-)DXRHLSL",
-R"DXRHLSL(// Only probe lanes traverse every overlapping source. Never extend the scene loop.
+// Only probe lanes traverse every overlapping source. Never extend the scene loop.
 uint4 ULA03EReference(float3 p,float3 n){
     uint4 extra=0;
     if(!all(isfinite(p)))return extra;
@@ -4349,16 +4355,22 @@ void RayGen()
         P04TraceSegment(lane.y*32u+lane.x);
         return;
     }
-    uint2 pixel = DispatchRaysIndex().xy;
+)DXRHLSL",
+R"DXRHLSL(    uint2 pixel = DispatchRaysIndex().xy;
         // ULA03A_BEGIN
     bool auditPair=p04Pass>=3u && p04Pass<=5u;
     uint ticket=gIndependentAlbedoPad.z;
     uint dstPair=(pixel.y*32u+pixel.x)*128u;
     // ULA05_BEGIN
     bool probeDirect=(p04Pass==3u || p04Pass==4u) && (gIndependentAlbedoPad.y&0x10000000u)!=0u;
-    uint directOffset=73728u+48u*(dstPair/128u)+(p04Pass==4u?16u:0u);
+    uint directOffset=73728u+80u*(dstPair/128u)+(p04Pass==4u?16u:0u);
     float3 nativeRGB=0;
-    if(probeDirect)p04Result.Store4(directOffset,uint4(0,0,0,ticket));
+    float3 lampRGB=0;
+    uint lampFace=0;
+    if(probeDirect){
+        p04Result.Store4(directOffset,uint4(0,0,0,ticket));
+        p04Result.Store4(directOffset+48u,uint4(0,0,0,0));
+    }
     // ULA05_END
     uint dstRGB=dstPair+(p04Pass==5u?112u:(p04Pass==4u?16u:0u));
     uint dstDisplay=dstPair+(p04Pass==5u?80u:64u);
@@ -4743,6 +4755,10 @@ R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
                         if(p04Pass==3u && !any(nativeRGB) && any(contribution>0.0))
                             p04Result.Store4(directOffset+32u,uint4(asuint(contribution),(uint)light.halfWidth));
                         nativeRGB+=contribution;
+                        if(light.halfHeight>0.0){
+                            if(!lampFace && any(contribution>0.0))lampFace=(uint)light.halfHeight;
+                            lampRGB+=contribution;
+                        }
                     }
                     // ULA05_END
 
@@ -4830,7 +4846,10 @@ R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
 )DXRHLSL",
 R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a, 0.0), luminance);
     // ULA05_BEGIN
-    if(probeDirect)p04Result.Store4(directOffset,uint4(asuint(nativeRGB),ticket));
+    if(probeDirect){
+        p04Result.Store4(directOffset,uint4(asuint(nativeRGB),ticket));
+        p04Result.Store4(directOffset+48u,uint4(asuint(lampRGB),lampFace));
+    }
     // ULA05_END
     float mapVisibility = 1.0 - saturate(mapShadowLoss / max(mapLightEnergy + ambientEnergy, 0.001));
     if (gDebugEffect == 8)
@@ -5455,6 +5474,10 @@ static bool DW_UploadCurrentLights(bool allowDirect)
         QD3D12_P01Sample("ula05_duplicate",direct.duplicates);
         QD3D12_P01Sample("ula05_fallback",direct.fallback);
         if(direct.bound)pad[1]|=0x10000000u;
+        if(due && direct.lamps){
+            QD3D12_P01Sample("ula05_lamp_owner_plus1",direct.firstLamp);
+            QD3D12_P01Sample("ula05_lamp_first_surface_plus1",direct.firstSurface);
+        }
         if(due && direct.bound){
             QD3D12_P01Sample("ula05_first_owner",direct.first.owner);
             QD3D12_P01Sample("ula05_first_generation",double(direct.first.generation));
@@ -5483,12 +5506,15 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             for(unsigned i=0;i<lighting.selectedSceneLightCount;++i)
                 data[i]=lighting.selectedLights[i]=lighting.cpuLights[lighting.selectedSceneIndices[i]];
             pad[1]&=~0x10000000u;
-            direct.bound=0;
+            direct.bound=direct.lamps=0;
             written=count;
             if(!glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),data,count*sizeof(*data)))return false;
             QD3D12_P01Sample("ula05_retry_original",1);
         }
-        if(audit)QD3D12_P01Sample("ula05_uploaded",direct.bound);
+        if(audit){
+            QD3D12_P01Sample("ula05_uploaded",direct.bound);
+            QD3D12_P01Sample("ula05_lamp_uploaded",direct.lamps);
+        }
         if(written)std::memcpy(prior,data,written*sizeof(*data));
         lighting.residentRows=(std::max)(lighting.residentRows,count);
         if(audit){
