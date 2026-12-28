@@ -179,6 +179,7 @@ struct Candidate {
     float strength=0;
     bool verified=false;
     U shaderHash=0;
+    bool crossed=false;
 };
 struct Evidence {
     Text target;
@@ -191,10 +192,41 @@ struct Evidence {
         return true;
     }
 };
-struct Lamp {
+// Only paired flame cards with known, unique active shader definitions.
+// Strength is a compile-time unit and is never used to generate radiance.
+inline bool fireProfile(const Candidate& g,const Evidence& e){
+    if(!g.crossed || g.faces!=2 || g.first<0 || g.first>=200000 ||
+       !e.staticPoint || !e.valid || !e.target.empty() || e.legacyComma)return false;
+    const float x=std::abs(e.p[0]-g.anchor[0]),y=std::abs(e.p[1]-g.anchor[1]);
+    const float z=e.p[2]-g.anchor[2];
+    if(!(x*x+y*y+z*z<e.radius*e.radius))return false;
+    const float along=(std::max)(x,y),across=(std::min)(x,y);
+    if(g.material=="textures/sfx/xflame2_1200" && g.shaderHash==12801452308493447917ull)
+        return along==0 && z==0 && e.radius==65 && e.rgb==V{1,.501961f,0};
+    if(e.rgb!=V{1,.686275f,.454902f} || across>1.f)return false;
+    if(e.radius==16){
+        if(g.material=="textures/sfx/xflame2_800" && g.shaderHash==12294822692993927671ull)
+            return along==1 && (z==2 || z==10);
+        if(g.material=="textures/sfx/xflame2_2250" && g.shaderHash==3825295043107075656ull)
+            return along==1 && z==1;
+        if(g.material=="textures/sfx/xflame2_3250" && g.shaderHash==10631861453305269122ull)
+            return along==4 && z==-4;
+        return g.material=="textures/sfx/xflame2_3750" && g.shaderHash==17304001520387985495ull &&
+               along==4 && z==4;
+    }
+    if(e.radius!=100 && e.radius!=140)return false;
+    if(g.material=="textures/sfx/xflame2_800" && g.shaderHash==12294822692993927671ull)
+        return along>=13 && along<=17 && (z==0 || z==-4 || z==-8);
+    if(g.material=="textures/sfx/xflame2_2250" && g.shaderHash==3825295043107075656ull)
+        return along==13 && z==0;
+    return g.material=="textures/sfx/xflame2_3750" && g.shaderHash==17304001520387985495ull &&
+           along>=12 && along<=18 && (z==0 || z==-8 || z==8);
+}
+struct Fixture {
     unsigned face=0; // surface + 1
     V origin{},rgb{};
     float radius=0;
+    unsigned fireSeed=0; // zero denotes a steady lamp
     bool exact(const DW_ULA::Source& s)const{
         return face && face<=200000 && s.radius==radius &&
             !std::memcmp(origin.data(),s.origin,sizeof(s.origin)) &&
@@ -207,17 +239,17 @@ struct World {
     std::vector<Candidate> groups;
     int suns=0;
     // BSP entity index -> world surface + 1. A link is evidence, never an emitter.
-    std::map<int,Lamp> lampFaces;
+    std::map<int,Fixture> fixtures;
     unsigned lampCandidates=0, lampConflicts=0;
     bool lampLimit=false;
     void indexLamps(){
-        lampFaces.clear();lampCandidates=lampConflicts=0;lampLimit=false;
+        fixtures.clear();lampCandidates=lampConflicts=0;lampLimit=false;
         // Only the active map, once per load. Reject the entire join on overflow.
         size_t budget=2000000;
         for(const auto& g:groups){
             if(g.family!=Cage || g.owner!=0)continue;
             ++lampCandidates;
-            if(entities.size()>budget){lampFaces.clear();lampLimit=true;return;}
+            if(entities.size()>budget){fixtures.clear();lampLimit=true;return;}
             budget-=entities.size();
             // The calibrated offsets are in RTCW units below the luminous surface.
             // Never use the AABB centre as the point or q3map power as intensity.
@@ -231,7 +263,7 @@ struct World {
                     // Invalidate both directions, including a second fixture
                     // whose own set of possible points is ambiguous.
                     ++nearby;
-                    auto slot=lampFaces.emplace(e.index,Lamp{});
+                    auto slot=fixtures.emplace(e.index,Fixture{});
                     if(!slot.second){slot.first->second={};++lampConflicts;}
                     else unique=&e;
                 }
@@ -248,14 +280,51 @@ struct World {
             if(!(std::abs(z-9)<=.01f || std::abs(z-11)<=.01f || std::abs(z-13)<=.01f))continue;
             if(!(e.rgb[0]==1.f && e.rgb[1]>=.90f && e.rgb[1]<=.93f &&
                  e.rgb[2]>=.81f && e.rgb[2]<=.85f))continue;
-            lampFaces[e.index]={unsigned(g.first)+1,e.p,e.rgb,e.radius};
+            fixtures[e.index]={unsigned(g.first)+1,e.p,e.rgb,e.radius};
         }
-        for(auto it=lampFaces.begin();it!=lampFaces.end();)
-            if(!it->second.face)it=lampFaces.erase(it);else ++it;
+        for(auto it=fixtures.begin();it!=fixtures.end();)
+            if(!it->second.face)it=fixtures.erase(it);else ++it;
     }
-    Lamp lampFor(int bspHint) const {
-        const auto it=lampFaces.find(bspHint);
-        return it==lampFaces.end()?Lamp{}:it->second;
+    unsigned fireCandidates=0,fireLinks=0,fireConflicts=0,fireRejected=0;
+    bool fireLimit=false;
+    void indexFire(){
+        fireCandidates=fireLinks=fireConflicts=fireRejected=0;fireLimit=false;
+        for(auto it=fixtures.begin();it!=fixtures.end();)
+            if(it->second.fireSeed)it=fixtures.erase(it);else ++it;
+        if(lampLimit){fireLimit=true;return;}
+        // Load-time reverse multiplicity only. Keep the old cage bindings on failure.
+        size_t budget=2000000;
+        std::map<int,unsigned> touches;
+        std::vector<std::pair<const Candidate*,const Evidence*>> pairs;
+        for(const auto& g:groups){
+            if(g.family!=Fire || g.owner!=0)continue;
+            ++fireCandidates;
+            if(entities.size()>budget){fireLimit=true;return;}
+            budget-=entities.size();
+            const Evidence* point=nullptr;
+            unsigned nearby=0;
+            for(const auto& e:entities){
+                if(!e.located)continue;
+                float d2=0;
+                for(int j=0;j<3;++j){const float d=g.anchor[j]-e.p[j];d2+=d*d;}
+                if(d2<=20*20){++touches[e.index];++nearby;point=&e;}
+            }
+            if(nearby>1){++fireConflicts;continue;}
+            if(!point || !fireProfile(g,*point)){++fireRejected;continue;}
+            pairs.emplace_back(&g,point);
+        }
+        for(const auto& pair:pairs){
+            const auto& g=*pair.first;const auto& e=*pair.second;
+            if(touches[e.index]!=1 || fixtures.count(e.index)){++fireConflicts;continue;}
+            const unsigned face=unsigned(g.first)+1;
+            const unsigned seed=(unsigned(fingerprint)^unsigned(fingerprint>>32)^(face*2654435761u))|1u;
+            fixtures[e.index]={face,e.p,e.rgb,e.radius,seed};
+            ++fireLinks;
+        }
+    }
+    Fixture fixtureFor(int bspHint) const {
+        const auto it=fixtures.find(bspHint);
+        return it==fixtures.end()?Fixture{}:it->second;
     }
     int match(const DW_ULA::Source& s)const{
         int found=-1;
@@ -268,7 +337,7 @@ inline int get(const Text& data,size_t offset){
 }
 inline bool range(int first,int count,int size){return first>=0 && count>=0 && first<=size && count<=size-first;}
 struct Piece {
-    int owner,face;Text material;V lo,hi,normal;int parent;
+    int owner,face;Text material;V lo,hi,normal;int parent;bool crossed=false;
 };
 // Two independently indexed vertical cards can describe one flame. Require
 // matching ownership and material plus a unique geometric cross, never distance.
@@ -293,7 +362,7 @@ inline void pairCards(std::vector<Piece>& parts,const std::vector<Card>& cards){
         int j=mate[i];if(j<=i || mate[j]!=i)continue;
         int x=cards[i].part,y=cards[j].part;
         if(parts[x].owner==parts[y].owner && parts[x].material==parts[y].material &&
-           parts[x].parent==x && parts[y].parent==y)parts[y].parent=x;
+           parts[x].parent==x && parts[y].parent==y){parts[y].parent=x;parts[x].crossed=true;}
     }
 }
 using Edge=std::pair<V,V>;
@@ -460,6 +529,7 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
         if(!g.faces){
             g.first=p.face;g.material=p.material;g.owner=p.owner;g.lo=p.lo;g.hi=p.hi;g.direction=p.normal;
         }else if(g.direction!=p.normal)g.direction={};
+        g.crossed|=p.crossed;
         ++g.faces;
         for(int j=0;j<3;++j){g.lo[j]=(std::min)(g.lo[j],p.lo[j]);g.hi[j]=(std::max)(g.hi[j],p.hi[j]);}
     }

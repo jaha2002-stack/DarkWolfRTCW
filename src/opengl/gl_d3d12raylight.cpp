@@ -2268,7 +2268,7 @@ struct P04Capture {
     QD3D12ProfileStamp stamp{};
     bool pending=false;
     unsigned auditTicket=0,phase=0;
-    bool directProbe=false;
+    bool directProbe=false,fireProbe=false;
 };
 static constexpr unsigned auditBytes=576*sizeof(DW_Spatial::Pair);
 static constexpr unsigned directBytes=auditBytes+576*sizeof(DW_Direct::Pair);
@@ -2574,13 +2574,13 @@ static void P04Collect(){
             sample("ula05_invalid",direct.invalid);
             sample("ula05_mismatch",direct.mismatch);
             sample("ula05_positive",direct.positive);
-            sample("ula05_lamp_positive",direct.lampPositive);
-            sample("ula05_lamp_mismatch",direct.lampMismatch);
-            sample("ula05_lamp_peak_lane",direct.lampLane);
-            sample("ula05_lamp_surface_plus1",direct.lampSurface);
-            sample("ula05_lamp_peak_r",direct.lampRGB[0]);
-            sample("ula05_lamp_peak_g",direct.lampRGB[1]);
-            sample("ula05_lamp_peak_b",direct.lampRGB[2]);
+            sample(a.fireProbe?"ula05_fire_positive":"ula05_lamp_positive",direct.lampPositive);
+            sample(a.fireProbe?"ula05_fire_mismatch":"ula05_lamp_mismatch",direct.lampMismatch);
+            sample(a.fireProbe?"ula05_fire_peak_lane":"ula05_lamp_peak_lane",direct.lampLane);
+            sample(a.fireProbe?"ula05_fire_surface_plus1":"ula05_lamp_surface_plus1",direct.lampSurface);
+            sample(a.fireProbe?"ula05_fire_peak_r":"ula05_lamp_peak_r",direct.lampRGB[0]);
+            sample(a.fireProbe?"ula05_fire_peak_g":"ula05_lamp_peak_g",direct.lampRGB[1]);
+            sample(a.fireProbe?"ula05_fire_peak_b":"ula05_lamp_peak_b",direct.lampRGB[2]);
             sample("ula05_peak_lane",direct.lane);
             sample("ula05_lane_owner_plus1",direct.ownerPlusOne);
             sample("ula05_lane_owner_r",direct.first[0]);
@@ -4365,6 +4365,7 @@ void RayGen()
     bool probeDirect=(p04Pass==3u || p04Pass==4u) && (gIndependentAlbedoPad.y&0x10000000u)!=0u;
     uint directOffset=73728u+80u*(dstPair/128u)+(p04Pass==4u?16u:0u);
     float3 nativeRGB=0;
+    bool probeFire=(gIndependentAlbedoPad.y&0x08000000u)!=0u;
     float3 lampRGB=0;
     uint lampFace=0;
     if(probeDirect){
@@ -4745,6 +4746,7 @@ R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
                         i!=gCameraFillIndex && light.halfWidth>0.0;
                     float3 submittedRGB=light.color;
                     if(nativePoint && p04Pass!=4u)light.color=light.axisU;
+                    else if(nativePoint && probeFire && light.halfHeight<0.0)light.color*=light.axisV;
                     // ULA05_END
                     float3 contribution=light.color*(pointWeight*shadow*sceneGain);
                     lightingAccum+=contribution;
@@ -4755,8 +4757,9 @@ R"DXRHLSL(                float atten = saturate((radius - dist) / radius);
                         if(p04Pass==3u && !any(nativeRGB) && any(contribution>0.0))
                             p04Result.Store4(directOffset+32u,uint4(asuint(contribution),(uint)light.halfWidth));
                         nativeRGB+=contribution;
-                        if(light.halfHeight>0.0){
-                            if(!lampFace && any(contribution>0.0))lampFace=(uint)light.halfHeight;
+                        // Reuse the fixture probe pair for fire in F4, cages in F3.
+                        if(probeFire ? light.halfHeight<0.0 : light.halfHeight>0.0){
+                            if(!lampFace && any(contribution>0.0))lampFace=(uint)abs(light.halfHeight);
                             lampRGB+=contribution;
                         }
                     }
@@ -5474,6 +5477,15 @@ static bool DW_UploadCurrentLights(bool allowDirect)
         QD3D12_P01Sample("ula05_duplicate",direct.duplicates);
         QD3D12_P01Sample("ula05_fallback",direct.fallback);
         if(direct.bound)pad[1]|=0x10000000u;
+        if(direct.bound && batch.fire)pad[1]|=0x08000000u;
+        if(due && direct.fires){
+            QD3D12_P01Sample("ula05_fire_owner_plus1",direct.firstFire);
+            QD3D12_P01Sample("ula05_fire_first_surface_plus1",direct.fireFace);
+            QD3D12_P01Sample("ula05_fire_seed",double(direct.fireSeed));
+            QD3D12_P01Sample("ula05_fire_gain_r",direct.fireGain[0]);
+            QD3D12_P01Sample("ula05_fire_gain_g",direct.fireGain[1]);
+            QD3D12_P01Sample("ula05_fire_gain_b",direct.fireGain[2]);
+        }
         if(due && direct.lamps){
             QD3D12_P01Sample("ula05_lamp_owner_plus1",direct.firstLamp);
             QD3D12_P01Sample("ula05_lamp_first_surface_plus1",direct.firstSurface);
@@ -5505,8 +5517,8 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             if(!direct.bound || glRaytracingShouldAbortWork())return false;
             for(unsigned i=0;i<lighting.selectedSceneLightCount;++i)
                 data[i]=lighting.selectedLights[i]=lighting.cpuLights[lighting.selectedSceneIndices[i]];
-            pad[1]&=~0x10000000u;
-            direct.bound=direct.lamps=0;
+            pad[1]&=~0x18000000u;
+            direct.bound=direct.lamps=direct.fires=0;
             written=count;
             if(!glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),data,count*sizeof(*data)))return false;
             QD3D12_P01Sample("ula05_retry_original",1);
@@ -5514,6 +5526,7 @@ static bool DW_UploadCurrentLights(bool allowDirect)
         if(audit){
             QD3D12_P01Sample("ula05_uploaded",direct.bound);
             QD3D12_P01Sample("ula05_lamp_uploaded",direct.lamps);
+            QD3D12_P01Sample("ula05_fire_uploaded",direct.fires);
         }
         if(written)std::memcpy(prior,data,written*sizeof(*data));
         lighting.residentRows=(std::max)(lighting.residentRows,count);
@@ -6774,6 +6787,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
     if (!glRaytracingEndCmd())return false;
     if(ticket){
         p04.stamp=QD3D12_CurrentProfileStamp();p04.auditTicket=ticket;p04.directProbe=directProbe;
+        p04.fireProbe=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x08000000u)!=0;
         QD3D12_P01Sample("ula03a_issued",1);
         QD3D12_P01Sample("ula03a_ticket",ticket);
         QD3D12_P01Sample("ula03a_world",DW_Spatial::snapshot().count);

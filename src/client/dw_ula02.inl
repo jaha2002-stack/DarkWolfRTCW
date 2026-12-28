@@ -12,12 +12,13 @@ static U campaignScripts=0;
 static U previousEpoch=0,previousSet=0;
 static int matched=0,ambiguous=0,nextID=0;
 static int linkHint[MAX_GENTITIES]{};
-static Lamp lampSurface[MAX_GENTITIES]{};
-static unsigned lampLinked=0;
+static Fixture fixtureSurface[MAX_GENTITIES]{};
+static unsigned lampLinked=0,fireLinked=0;
 static U generations[MAX_GENTITIES]{};
 static void clearWorld(){
     dynamicRegistry.reset();pending.clear();effects.reset();presentation.begin();observing=watch=false;
-    std::fill_n(lampSurface,MAX_GENTITIES,Lamp{});lampLinked=0;
+    std::fill_n(fixtureSurface,MAX_GENTITIES,Fixture{});lampLinked=0;
+    fireLinked=0;
     active=World{};previousEpoch=previousSet=0;matched=ambiguous=0;
 }
 static Text readActive(const Text& path,int limit){
@@ -90,7 +91,10 @@ static void load(const char* mapname){
     if(!diag)return;
     active.indexLamps();
     Com_Printf("ULA05_LAMPS cages=%u links=%u conflicts=%u limit=%d preserveBake=1 newEmitters=0\n",
-        active.lampCandidates,unsigned(active.lampFaces.size()),active.lampConflicts,int(active.lampLimit));
+        active.lampCandidates,unsigned(active.fixtures.size()),active.lampConflicts,int(active.lampLimit));
+    active.indexFire();
+    Com_Printf("ULA05_FIRE groups=%u links=%u conflicts=%u rejected=%u limit=%d preserveBake=1 newEmitters=0\n",
+        active.fireCandidates,active.fireLinks,active.fireConflicts,active.fireRejected,int(active.fireLimit));
     report(campaignDone?"ula02/reload.txt":"ula02/campaign.txt",out.str());
     campaignDone=campaignDone || (ok>0 && !failed);
     Com_Printf("ULA02_LOAD map=%s valid=%d failed=%d rules=%u groups=%u solar=%d ms=%u\n",
@@ -118,7 +122,8 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
         if(diag && reset)Com_Printf("ULA02C_ROUTE map=%s registry=%d adapter=%d dense=%d count=%d\n",
             active.name.c_str(),DW_ULA::Capacity,DW_StaticLight::Capacity,int(DW_ULA::legacyRoute(snapshot.count)),snapshot.count);
         matched=ambiguous=0;
-        std::fill_n(lampSurface,MAX_GENTITIES,Lamp{});lampLinked=0;
+        std::fill_n(fixtureSurface,MAX_GENTITIES,Fixture{});lampLinked=0;
+        fireLinked=0;
         std::map<int,int> multiplicity;
         auto& link=linkHint;
         for(int i=0;i<snapshot.count;++i){
@@ -129,9 +134,11 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
         for(int i=0;i<snapshot.count;++i){
             int owner=snapshot.lights[i].id.owner;
             if(link[owner]>=0 && multiplicity[link[owner]]!=1)link[owner]=-2;
-            lampSurface[owner]=active.lampFor(link[owner]);
-            if(!lampSurface[owner].exact(snapshot.lights[i].state))lampSurface[owner]={};
-            lampLinked+=lampSurface[owner].face!=0;
+            fixtureSurface[owner]=active.fixtureFor(link[owner]);
+            if(!fixtureSurface[owner].exact(snapshot.lights[i].state))fixtureSurface[owner]={};
+            const auto& fixture=fixtureSurface[owner];
+            if(fixture.fireSeed)++fireLinked;
+            else lampLinked+=fixture.face!=0;
             matched+=link[owner]>=0;ambiguous+=link[owner]==-2;
         }
         if(diag && (reset || churn)){
@@ -143,10 +150,15 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
     // Bound console writes, including the first frame on a dense map.
     for(int j=0;diag && j<2 && nextID<snapshot.count;++j){
         const auto& l=snapshot.lights[nextID++];const auto& s=l.state;
-        Com_Printf("ULA02_ID %llu:%d:%llu profile=stationary@1 composition=runtime-native bspHint=%d lampSurfacePlus1=%u xyz=%.3f,%.3f,%.3f r=%.3f rgb=%.4f,%.4f,%.4f\n",
-            static_cast<unsigned long long>(l.id.epoch),l.id.owner,static_cast<unsigned long long>(l.id.generation),linkHint[l.id.owner],lampSurface[l.id.owner].face,s.origin[0],s.origin[1],s.origin[2],s.radius,s.color[0],s.color[1],s.color[2]);
+        Com_Printf("ULA02_ID %llu:%d:%llu profile=stationary@1 composition=runtime-native bspHint=%d lampSurfacePlus1=%u fireSurfacePlus1=%u xyz=%.3f,%.3f,%.3f r=%.3f rgb=%.4f,%.4f,%.4f\n",
+            static_cast<unsigned long long>(l.id.epoch),l.id.owner,static_cast<unsigned long long>(l.id.generation),linkHint[l.id.owner],
+                fixtureSurface[l.id.owner].fireSeed?0u:fixtureSurface[l.id.owner].face,
+                fixtureSurface[l.id.owner].fireSeed?fixtureSurface[l.id.owner].face:0u,s.origin[0],s.origin[1],s.origin[2],s.radius,s.color[0],s.color[1],s.color[2]);
     }
-    if(diag)QD3D12_P01Sample("ula05_lamp_linked",lampLinked);
+    if(diag){
+        QD3D12_P01Sample("ula05_lamp_linked",lampLinked);
+        QD3D12_P01Sample("ula05_fire_linked",fireLinked);
+    }
     QD3D12_P01Sample("ula02_matched",matched);
     QD3D12_P01Sample("ula02_ambiguous",ambiguous);
     presentation.reconcile(dynamicRegistry.view(),snapshot.epoch,snapshot.time,pending);
@@ -203,7 +215,7 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
             fd->viewaxis[0][0],fd->viewaxis[0][1],fd->viewaxis[0][2]);
     }
 }
-// Non-occluding F3 markers. Never issue draws in F2.
+// Explicit debug markers. They never gate light lifetime or admission.
 static void overlay(const DW_ULA::Frame& snap,const refdef_t* fd){
     if(active.name.empty() || !Cvar_VariableIntegerValue("dw_anchors") || !cls.whiteShader)return;
     float tx=std::tan(fd->fov_x*.00872664626f),ty=std::tan(fd->fov_y*.00872664626f);
@@ -219,6 +231,16 @@ static void overlay(const DW_ULA::Frame& snap,const refdef_t* fd){
         re.DrawStretchPic(fd->x+.5f*(fd->width*(1-x)-size),fd->y+.5f*(fd->height*(1-y)-size),
             size,size,0,0,1,1,cls.whiteShader);
     };
+    if(Cvar_VariableIntegerValue("dw_ula05Markers")==1){
+        re.SetColor(amber);
+        for(int i=0;i<snap.count;++i){
+            const auto& s=snap.lights[i].state;
+            const auto& fixture=fixtureSurface[s.entity];
+            if(fixture.fireSeed && fixture.exact(s))draw(s.origin,10,false);
+        }
+        re.SetColor(nullptr);
+        return;
+    }
     re.SetColor(green);
     for(int i=0;i<snap.count;++i)draw(snap.lights[i].state.origin,5,false);
     re.SetColor(amber);

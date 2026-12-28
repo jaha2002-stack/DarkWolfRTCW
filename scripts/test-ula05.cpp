@@ -12,7 +12,7 @@ struct Point {
     float radius;
     RGB color;
     float intensity;
-    RGB axisU{};
+    RGB axisU{},axisV{};
     float halfWidth=0, persistant=0, skipLegacyShadow=0, halfHeight=0;
 };
 Point point(const DW_ULA::Source& s) {
@@ -25,6 +25,7 @@ RGB direct(const Point& p,float x,bool reference=false) {
     float a=(p.radius-d)/p.radius;
     float weight=p.intensity*a*a*((x==p.position.x)?.35f/1.35f:1.f);
     RGB c=(!reference && p.halfWidth>0) ? p.axisU : p.color;
+    if(reference && p.halfHeight<0)c={c.x*p.axisV.x,c.y*p.axisV.y,c.z*p.axisV.z};
     return {c.x*weight,c.y*weight,c.z*weight};
 }
 void check(RGB v,float x,float y,float z) {
@@ -48,10 +49,10 @@ static void lampTest() {
     Evidence e;
     e.index=1285;e.valid=e.located=e.staticPoint=true;
     e.p={116,416,-439};e.radius=21;e.rgb={1,.909804f,.819608f};
-    w.groups={g};w.indexLamps();assert(w.lampFaces.empty());
+    w.groups={g};w.indexLamps();assert(w.fixtures.empty());
     w.entities={e};
-    w.indexLamps();assert(w.lampFor(1285).face==13364);
-    auto reject=[&](){w.indexLamps();assert(w.lampFaces.empty());w.entities={e};w.groups={g};};
+    w.indexLamps();assert(w.fixtureFor(1285).face==13364);
+    auto reject=[&](){w.indexLamps();assert(w.fixtures.empty());w.entities={e};w.groups={g};};
     w.groups[0].shaderHash++;reject();
     w.groups[0].owner=1;reject();
     w.groups[0].family=Baked;reject();
@@ -64,12 +65,12 @@ static void lampTest() {
     w.entities[0].legacyComma=true;reject();
     w.entities.push_back(e);w.entities[1].index++;w.entities[1].p[0]+=1;reject();
     w.indexLamps();
-    static Lamp links[DW_ULA::Capacity];
+    static Fixture links[DW_ULA::Capacity];
     static DW_ULA::Registry<DW_ULA::Capacity> registry;
     static DW_ULA::Frame frame;
     DW_ULA::Source s{1308,{116,416,-439},21,{1,.909804f,.819608f}};
-    links[s.entity]=w.lampFor(w.match(s));
-    assert(links[s.entity].exact(s) && !w.lampFor(-2).face);
+    links[s.entity]=w.fixtureFor(w.match(s));
+    assert(links[s.entity].exact(s) && !w.fixtureFor(-2).face);
     assert(registry.publish(&s,1,1,0,frame));
     auto& b=batch();
     for(bool lamps:{false,true}){
@@ -100,7 +101,97 @@ static void lampTest() {
     assert(sum.lampMismatch==1 && sum.invalid==2 && sum.compared==2);
     std::puts("ULA05 cage ownership, preservation, competing lights, fallback and RGB probes PASS");
 }
+// A synthetic IBSP with two crossing flame cards. Exercise the actual importer,
+// including active VFS shader classification, without shipping campaign data.
+static void fireTest(){
+    using namespace DW_ALDR;
+    using namespace DW_Direct;
+    const Text material="textures/sfx/xflame2_3750";
+    Rules rules;
+    Rule& rule=rules[material];
+    rule.definitions=1;rule.add=true;rule.power=3750;rule.stages=2;
+    rule.image="textures/lightimage/flame_color.tga";rule.fingerprint=17304001520387985495ull;
+    Text bsp(152,0);bsp.replace(0,4,"IBSP");
+    auto put=[](Text& dst,int at,int v){std::memcpy(&dst[at],&v,4);};
+    put(bsp,4,47);
+    auto lump=[&](int id,Text bytes){
+        put(bsp,8+8*id,int(bsp.size()));put(bsp,12+8*id,int(bytes.size()));bsp+=bytes;
+    };
+    lump(0,R"({"classname" "worldspawn"} {"classname" "light" "origin" "0 18 -8" "light" "25" "fade" ".25" "_color" "1 0.686275 0.454902"})");
+    Text shader=material;shader.resize(72);lump(1,shader);
+    Text model(40,0);put(model,28,2);lump(7,model);
+    Text vertices(8*44,0),indices(12*4,0),faces(2*104,0);
+    for(int n=0;n<2;++n){
+        for(int j=0;j<4;++j){
+            V v{};v[n]=(j&1)?8.f:-8.f;v[2]=(j&2)?16.f:-16.f;
+            std::memcpy(&vertices[(4*n+j)*44],v.data(),12);
+        }
+        int offset=6*n;for(int x:{0,1,2,2,1,3})put(indices,4*offset++,x);
+        int base=n*104;
+        put(faces,base+8,1);put(faces,base+12,4*n);put(faces,base+16,4);
+        put(faces,base+20,6*n);put(faces,base+24,6);
+    }
+    lump(10,vertices);lump(11,indices);lump(13,faces);
+    World w;std::ostringstream report;
+    assert(scan("synthetic",bsp,rules,w,report));w.indexLamps();w.indexFire();
+    assert(w.groups.size()==1 && w.groups[0].crossed && w.fireLinks==1);
+    DW_ULA::Source s{77,{0,18,-8},100,{1,.686275f,.454902f}};
+    static Fixture links[DW_ULA::Capacity];
+    auto& linked=links[s.entity];linked=w.fixtureFor(w.match(s));
+    assert(linked.fireSeed && linked.face==1 && linked.exact(s));
+    auto reject=[&](World bad){bad.indexFire();assert(!bad.fireLinks && bad.fixtures.empty());};
+    auto bad=w;bad.groups[0].shaderHash++;reject(bad);
+    bad=w;bad.groups[0].crossed=false;reject(bad);
+    bad=w;bad.groups[0].owner=2;reject(bad);
+    bad=w;bad.groups.push_back(w.groups[0]);reject(bad);
+    bad=w;bad.groups[0].family=Decoration;reject(bad);
+    bad=w;bad.entities[0].target="spot";reject(bad);
+    bad=w;bad.entities[0].staticPoint=false;reject(bad);
+    bad=w;bad.entities.clear();reject(bad);
+    bad=w;bad.entities.push_back(w.entities[0]);bad.entities.back().index=2;reject(bad);
+    bad=w;bad.entities[0].rgb[1]=.2f;reject(bad);
+    bad=w;bad.entities[0].p[0]=20;reject(bad);
+    bad=w;bad.groups.resize(1001,w.groups[0]);bad.entities.resize(2000,w.entities[0]);
+    bad.indexFire();assert(bad.fireLimit && bad.fixtures.empty());
+    auto twin=w.groups[0];twin.first=3;twin.anchor[0]+=48;
+    auto second=w.entities[0];second.index=2;second.p[0]+=48;
+    w.groups.push_back(twin);w.entities.push_back(second);w.indexFire();
+    assert(w.fireLinks==2 && linked.fireSeed!=w.fixtureFor(2).fireSeed);
+    assert(flameGain(linked.fireSeed,123)!=flameGain(w.fixtureFor(2).fireSeed,123));
+    auto last=flameGain(linked.fireSeed,0);
+    for(int time=0;time<120000;time+=13){
+        const auto v=flameGain(linked.fireSeed,time);
+        assert(v[0]<=1 && v[0]>=v[1] && v[1]>=v[2] && v[2]>=.974f);
+        for(int j=0;j<3;++j)assert(std::abs(v[j]-last[j])<.003f);
+        last=v;
+    }
+    static DW_ULA::Registry<DW_ULA::Capacity> registry;
+    static DW_ULA::Frame frame;
+    auto& b=batch();
+    auto run=[&](int time,unsigned index,bool fire){
+        assert(registry.publish(&s,1,1,time,frame));
+        b.begin(true,true,fire);tag(index,s.entity);tag(index+1,s.entity);b.publish(frame,links);
+        Routing r;auto p=point(s),duplicate=p;
+        r.bind(b,index,p);r.bind(b,index+1,duplicate);
+        assert(r.duplicates==1 && !duplicate.intensity && r.bound==1 && !r.lamps);
+        assert(r.fires==unsigned(fire) && p.halfHeight==(fire?-1.f:0.f));
+        auto ref=direct(p,20,true),x=direct(p,20);
+        check(x,ref.x,ref.y,ref.z);
+        check(direct(p,100),0,0,0);
+        return x;
+    };
+    auto base=run(300,0,false),on=run(300,0,true);
+    assert(on.x<base.x && on.y<base.y && on.z<base.z);
+    check(run(300,12,true),on.x,on.y,on.z); // pause and reordered upload
+    assert(run(650,0,true).x!=on.x);
+    check(run(300,3,true),on.x,on.y,on.z); // rewind
+    assert(registry.publish(nullptr,0,1,301,frame));b.publish(frame,links);
+    assert(!b.find(3));
+    check(run(300,5,true),on.x,on.y,on.z); // owner re-created
+    std::puts("ULA05 fire cross, ambiguity, time, range, replay, duplicate and RGB PASS");
+}
 int main() {
+    fireTest();
     lampTest();
     using namespace DW_Direct;
     static DW_ULA::Registry<DW_ULA::Capacity> registry;

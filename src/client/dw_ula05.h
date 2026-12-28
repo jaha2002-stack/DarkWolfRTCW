@@ -9,12 +9,13 @@ namespace DW_Direct {
 constexpr unsigned Limit = DW_StaticLight::Capacity;
 struct Batch {
     const DW_ULA::Frame* frame = nullptr; // static client frame, valid until next begin/reset
-    bool enabled = false, lamps = false;
-    const DW_ALDR::Lamp* surfaces = nullptr; // same lifetime as client frame
+    bool enabled = false, lamps = false, fire = false;
+    const DW_ALDR::Fixture* surfaces = nullptr; // same lifetime as client frame
     int submitting = -1;
     unsigned short tags[Limit]{}; // CPU light index -> entity + 1, zero = unrelated
 
-    void begin(bool on,bool useLamps=false) {
+    void begin(bool on,bool useLamps=false,bool useFire=false) {
+        fire=on && useLamps && useFire;
         lamps=on && useLamps;surfaces=nullptr;
         frame = nullptr;
         submitting = -1;
@@ -25,7 +26,7 @@ struct Batch {
         if (enabled && index < Limit)
             tags[index] = submitting >= 0 && submitting < DW_ULA::Capacity ? submitting + 1 : 0;
     }
-    void publish(const DW_ULA::Frame& f,const DW_ALDR::Lamp* faces=nullptr) {
+    void publish(const DW_ULA::Frame& f,const DW_ALDR::Fixture* faces=nullptr) {
         frame = nullptr;
         if (!enabled || !f.epoch || !f.serial || f.count <= 0 || f.count > DW_ULA::Capacity) return;
         // SV_DWCollectStationaryLights emits strictly increasing entity numbers.
@@ -57,11 +58,34 @@ struct Submission {
     ~Submission() { batch().submitting=previous; }
 };
 
+// Smooth, time-addressable modulation of the existing diffuse response.
+// No shared RNG, accumulation, camera state, frame index or transient owner ID.
+inline float flameSample(unsigned seed,unsigned step){
+    unsigned x=seed+0x9e3779b9u*step;
+    x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;
+    return float(x>>8)*(1.f/16777216.f);
+}
+inline float flameNoise(unsigned seed,unsigned ms,unsigned period){
+    unsigned step=ms/period;
+    float t=float(ms%period)/float(period);
+    t=t*t*(3.f-2.f*t);
+    return (1.f-t)*flameSample(seed,step)+t*flameSample(seed,step+1);
+}
+inline DW_ALDR::V flameGain(unsigned seed,int time){
+    unsigned ms=unsigned((std::max)(0,time));
+    float low=flameNoise(seed,ms,311);
+    float high=flameNoise(seed^0x51ed270bu,ms,113);
+    float dip=.7f*low+.3f*high;
+    return {1.f-.016f*dip,1.f-.021f*dip,1.f-.026f*dip};
+}
+
 struct Routing {
     unsigned seen[DW_ULA::Capacity/32]{};
     unsigned bound=0, duplicates=0, fallback=0;
     DW_ULA::LightID first{};
     unsigned lamps=0,firstLamp=0,firstSurface=0;
+    unsigned fires=0,firstFire=0,fireFace=0,fireSeed=0;
+    DW_ALDR::V fireGain{};
     // Called after scene admission and sorting. Leave ambiguous or divergent
     // submissions untouched. The point-only halfWidth field labels GPU probes.
     template<class Point>
@@ -99,16 +123,28 @@ struct Routing {
         // Keep the submitted color intact for the independent full-loop reference.
         point.axisU={s.color[0],s.color[1],s.color[2]};
         point.halfWidth=float(s.entity+1);
-        // A linked cage shares this exact native row. The authored surface
+        // A linked fixture shares this exact native row. The authored surface
         // remains baked, including when its runtime partner is absent.
-        const auto* lamp=b.surfaces?&b.surfaces[s.entity]:nullptr;
-        if(lamp && lamp->exact(s) && point.halfHeight==0.f &&
+        const auto* fixture=b.surfaces?&b.surfaces[s.entity]:nullptr;
+        if(fixture && fixture->exact(s) && point.halfHeight==0.f &&
            DW_Composition::resolve(DW_Composition::Policy::Hybrid,
               DW_Composition::Receiver::World,true,true,true)==DW_Composition::Route::Keep){
             // Authoritative switch state is still the live entity. Transfer
             // diffuse ownership only after exact physical parity with the BSP.
-            const unsigned face=lamp->face;
-            point.axisU={lamp->rgb[0],lamp->rgb[1],lamp->rgb[2]};
+            const unsigned face=fixture->face;
+            if(fixture->fireSeed){
+                if(!b.fire)return;
+                const auto gain=flameGain(fixture->fireSeed,b.frame->time);
+                point.axisU={s.color[0]*gain[0],s.color[1]*gain[1],s.color[2]*gain[2]};
+                point.axisV={gain[0],gain[1],gain[2]}; // full-loop reference
+                point.halfHeight=-float(face);
+                if(!fires){
+                    firstFire=s.entity+1;fireFace=face;fireSeed=fixture->fireSeed;fireGain=gain;
+                }
+                ++fires;
+                return;
+            }
+            point.axisU={fixture->rgb[0],fixture->rgb[1],fixture->rgb[2]};
             point.halfHeight=float(face);
             if(!lamps){firstLamp=s.entity+1;firstSurface=face;}
             ++lamps;

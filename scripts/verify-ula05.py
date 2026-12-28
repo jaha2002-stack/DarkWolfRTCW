@@ -37,7 +37,7 @@ new = shader(candidate)
 clean, count = re.subn(r'(?ms)^ +// ULA05_BEGIN\n.*?^ +// ULA05_END\n', '', new)
 if count != 4 or clean != old:
     raise ValueError("Unexpected changes to protected P04U HLSL")
-for token in ("light.color=light.axisU", "light.color=submittedRGB", "nativeRGB+=contribution",
+for token in ("light.color=light.axisU", "light.color*=light.axisV", "probeFire ? light.halfHeight<0.0 : light.halfHeight>0.0", "light.color=submittedRGB", "nativeRGB+=contribution",
               "73728u+80u*(dstPair/128u)", "lampRGB+=contribution", "asuint(lampRGB),lampFace", "p04Pass!=4u", "lightingAccum+=contribution;"):
     if new.count(token) != 1:
         raise ValueError(token)
