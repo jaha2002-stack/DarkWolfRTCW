@@ -299,18 +299,14 @@ static void solarTest(){
     b.begin(true,true,true,true);
     b.publish(frame,nullptr,forest.solarAxis,&forest.solar);
     assert(b.solarReady(112) && !b.solarReady(2047));
-    DW_Temporal::Schedule schedule{};
-    for(unsigned stride:{45u,75u,120u}){
-        for(unsigned j=0;j<2*stride;++j){
-            const bool expected=j%stride==0;
-            assert(b.needsSolarScene(81,schedule,stride,stride)==expected);
-            assert(!b.needsSolarScene(2047,schedule,stride,stride));
-            assert(schedule.due(stride,stride)==expected);
-        }
+    for(unsigned count:{81u,94u}){
+        assert(!b.needsSolarScene(count,false,false));
+        assert(b.needsSolarScene(count,true,false));
+        assert(!b.needsSolarScene(count,true,true));
     }
-    assert(b.needsSolarScene(94,schedule,121,120));
+    assert(!b.needsSolarScene(2047,true,false));
     b.begin(true,true,true);
-    assert(!b.solarReady(112) && !b.needsSolarScene(81,schedule,122,45));
+    assert(!b.solarReady(112) && !b.needsSolarScene(81,true,false));
     Summary sum;
     Pair p{};p.clustered.ticket=p.reference.ticket=6;
     for(unsigned flags:{28u|(255u<<6),20u,44u,12u}){

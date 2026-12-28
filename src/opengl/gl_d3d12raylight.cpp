@@ -3076,10 +3076,8 @@ static bool ULA03EConsumer(){
         QD3D12_P01Sample("ula04a_pre_fast",preflight.fast);
         QD3D12_P01Sample("ula04a_pre_scans",preflight.scans);
     }
-    // Complete point coverage still needs a current TLAS on sun tickets.
-    const bool solar=QD3D12_P01Enabled() && !e.sunEnabled &&
-        DW_Direct::batch().needsSolarScene(world.count,state.probeSchedule,
-            history.view.epoch,history.budget.stride());
+    const bool solar=QD3D12_P01Enabled() &&
+        DW_Direct::batch().needsSolarScene(world.count,QD3D12_IsFinalCaptureRequested(),e.sunEnabled!=0);
     if(solar)QD3D12_P01Sample("ula05_sun_as_required",1);
     return absent!=0 || solar;
 }
@@ -5542,12 +5540,15 @@ static bool DW_UploadCurrentLights(bool allowDirect)
     if(DW_Spatial::recover())pad[1]=0x80000000u;
     auto& auditState=lighting.audit;
     const auto& worldSnapshot=DW_Spatial::snapshot();
-    const bool due=spatial==1 &&
-        QD3D12_P01Enabled() && worldSnapshot.count && !lighting.constants.debugMode &&
-        !effects.debugEffect && lighting.probeSchedule.due(worldSnapshot.count?DW_Temporal::history().view.epoch:0,
-            DW_Temporal::history().budget.stride());
-    if(due)++auditState.phase;
     const auto& batch=DW_Direct::batch();
+    const bool auditEnabled=spatial==1 && QD3D12_P01Enabled() && worldSnapshot.count &&
+        !lighting.constants.debugMode && !effects.debugEffect;
+    const bool scheduled=auditEnabled && lighting.probeSchedule.due(
+        DW_Temporal::history().view.epoch,DW_Temporal::history().budget.stride());
+    const bool solarCapture=auditEnabled && allowDirect && DW_Spatial::recover() &&
+        batch.needsSolarScene(worldSnapshot.count,QD3D12_IsFinalCaptureRequested(),effects.sunEnabled!=0);
+    const bool due=scheduled || solarCapture;
+    if(due)++auditState.phase;
     DW_Direct::Routing direct{};
     if(allowDirect && batch.enabled && spatial==1 && DW_Spatial::recover() && !lighting.constants.debugMode && !effects.debugEffect){
         for(unsigned i=0;i<lighting.selectedSceneLightCount;++i){
@@ -5574,6 +5575,7 @@ static bool DW_UploadCurrentLights(bool allowDirect)
                 const bool solar=ready && !effects.sunEnabled && lighting.worldReady;
                 // Global source, independent of selected point owners.
                 if(solar)pad[1]|=0x12000000u;
+                QD3D12_P01Sample("ula05_sun_capture",solarCapture);
                 QD3D12_P01Sample("ula05_sun_ready",ready);
                 QD3D12_P01Sample("ula05_sun_triangles",solar?double(batch.sky->triangles.size()):0.);
                 QD3D12_P01Sample("ula05_sun_probe",solar);
