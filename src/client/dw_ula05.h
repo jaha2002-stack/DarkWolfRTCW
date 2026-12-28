@@ -15,6 +15,12 @@ struct Batch {
     bool solarReady(unsigned count)const{
         return directed && frame && sky && solarAxis[2]>0 && sky->fits(count);
     }
+    // Preflight precedes light upload. Preview a copy so only the upload
+    // consumes the schedule, including the first ticket after a map change.
+    template<class Schedule>
+    bool needsSolarScene(unsigned count,Schedule preview,std::uint64_t epoch,unsigned stride)const{
+        return solarReady(count) && preview.due(epoch,stride);
+    }
     const DW_ALDR::Fixture* surfaces = nullptr; // same lifetime as client frame
     int submitting = -1;
     unsigned short tags[Limit]{}; // CPU light index -> entity + 1, zero = unrelated

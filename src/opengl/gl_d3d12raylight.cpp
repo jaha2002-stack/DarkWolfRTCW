@@ -3076,7 +3076,12 @@ static bool ULA03EConsumer(){
         QD3D12_P01Sample("ula04a_pre_fast",preflight.fast);
         QD3D12_P01Sample("ula04a_pre_scans",preflight.scans);
     }
-    return absent!=0;
+    // Complete point coverage still needs a current TLAS on sun tickets.
+    const bool solar=QD3D12_P01Enabled() && !e.sunEnabled &&
+        DW_Direct::batch().needsSolarScene(world.count,state.probeSchedule,
+            history.view.epoch,history.budget.stride());
+    if(solar)QD3D12_P01Sample("ula05_sun_as_required",1);
+    return absent!=0 || solar;
 }
 // The original TLAS remains valid and bound. Dirty CPU geometry is retained;
 // the first ray-consuming frame must rebuild before dispatch, regardless of cadence.
