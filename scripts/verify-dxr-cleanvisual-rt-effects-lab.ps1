@@ -76,7 +76,7 @@ if ($scalarCount.Sum -ne 64) {
 
 $rayPath = Join-Path $RepoRoot 'src/opengl/gl_d3d12raylight.cpp'
 $ray = [IO.File]::ReadAllText($rayPath)
-$fencedUpload = '(?s)bool glRaytracingLightingExecute\([^)]*\).*?if \(!glRaytracingBeginCmd\(\)\)\s*return false;\s*if\(!glRaytracingLightingUploadLights\(!diagnostic\)\)\{\s*//[^\r\n]*\s*GLR_CHECK\(g_glRaytracingCmd\.cmdList->Close\(\)\);\s*return false;\s*\}\s*glRaytracingLightingUploadConstants\(\);\s*if \(needsResolve\)\s*glRaytracingLightingUploadResolveConstants\(\);'
+$fencedUpload = '(?s)bool glRaytracingLightingExecute\([^)]*\).*?if \(!glRaytracingBeginCmd\(\)\)\s*return false;\s*if\(!glRaytracingLightingUploadLights\(!diagnostic\)\)\{\s*//[^\r\n]*\s*GLR_CHECK\(g_glRaytracingCmd\.cmdList->Close\(\)\);\s*return false;\s*\}\s*if\(!glRaytracingLightingUploadConstants\(\)\)\{\s*GLR_CHECK\(g_glRaytracingCmd\.cmdList->Close\(\)\);\s*return false;\s*\}\s*if \(needsResolve\)\s*glRaytracingLightingUploadResolveConstants\(\);'
 $uploadCalls = [regex]::Matches($ray, '\bglRaytracingLightingUpload(?:Lights|Constants|ResolveConstants)\([^()]*\)(?=\s*[;)])')
 if ($uploadCalls.Count -ne 3 -or $ray -notmatch $fencedUpload) {
     throw 'Lab lighting buffers must be uploaded only by LightingExecute after acquiring the fenced command list.'
