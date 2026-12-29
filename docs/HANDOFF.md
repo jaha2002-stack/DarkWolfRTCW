@@ -63,3 +63,12 @@ RUN_ULA05.bat. Методика описана в конце [ULA.05](ula/ULA05.
 Run 52314995079 проверен на Assault. Ветка research/p05-ula06-occluders
 добавляет отдельные целевые пересечения с внеэкранной геометрией.
 Ограничения и критерии в [ULA.05](ula/ULA05.md). Приёмка ULA.06A открыта.
+
+### P05 ULA.06A · research/p05-ula06-pairs
+
+Parent 83a597d. Protected P04U Run 52080745692 unchanged.
+See docs/ula/ULA05.md for first-hit attribution and automatic NPC pairing.
+RUN_ULA05.bat starts Assault in F11. F12 at closed/open door and twice
+facing away from live NPCs, 3s apart. Wait 5s, F9 Escape1, turn away near
+a lit guard, F12 twice 3s apart, wait 5s and exit normally.
+No visible shadow change. ULA.06B pending evidence and user acceptance.

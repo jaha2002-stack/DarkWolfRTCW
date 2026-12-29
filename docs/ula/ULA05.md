@@ -658,3 +658,28 @@ offscreen_brush/hidden_npc на видимом получателе, alpha ил�
 Assault, F11. У двери рядом с живыми NPC снять F12 до и после открытия,
 затем отвернуться от двери и NPC и снять два F12 через 3 секунды.
 Выждать 5 секунд и выйти. F1 возвращает P04U.
+
+### ULA.06A · hidden NPC pairs and short-segment attribution
+
+Run 52448159535 on Assault returned 166/198 exact two-way brush targets,
+32 other first hits with no misses and 269/269 exact hidden actor surfaces.
+No sampled actor surface was in range. Those aggregates cannot identify
+the original neighbours. A new capture is required for attribution.
+
+F11 + F12 only. Retain the first 32 eligible brushes. For up to 1024 eligible
+hidden actor surfaces try eight triangle seeds each, rank by squared distance
+over squared effective radius, keep 32 surfaces including unlit fallback.
+Only positive tagged native point rows qualify. Try up to three sources
+per chosen actor surface until the first exact hit. These are geometric
+segments only, independent of BRDF, opacity and the visible receiver grid.
+A zero candidate count gives no evidence of light-to-actor visibility.
+
+ULA06_PAIR records ticket, lane and packed expected/forward/reverse/fromLight
+(index plus one shifted left six, low six role bits, zero for miss).
+lightPlus1 identifies the last attempted owner. extra counts alternate rays.
+retryMask bits 0 and 1 record successful instance-only forward and reverse
+retries on the same short segments. The original other/miss counters remain.
+Recovered means the target intersects despite the first-hit discrepancy.
+It cannot distinguish coplanarity from a closer neighbour. Require valid
+readbacks, zero unresolved cases and an exact unfiltered npc_from_light
+before considering ULA.06B. Inspect frame times and image separately.

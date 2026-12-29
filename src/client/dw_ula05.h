@@ -422,22 +422,60 @@ struct TargetResult {
     unsigned ticket,expected,forward,reverse,ownerPlusOne,fromLight;
 };
 static_assert(sizeof(TargetResult)==24,"ULA06 target UAV stride");
+// Lower normalized distance wins. Keep unlit geometry as fallback only.
+struct PairRanks {
+    float score[32]{};
+    unsigned count=0;
+    int admit(float value){
+        unsigned slot=count;
+        if(count==32){
+            slot=0;
+            for(unsigned i=1;i<count;++i)if(score[i]>score[slot])slot=i;
+            if(!(value<score[slot]))return -1;
+        }else ++count;
+        score[slot]=value;
+        return int(slot);
+    }
+};
+struct PairLights {
+    unsigned index[3]{},count=0;
+    float score[3]{1,1,1};
+    void consider(unsigned j,float d2,float radius){
+        if(!(radius>0 && d2>.01f && d2<radius*radius))return;
+        const float v=d2/(radius*radius);
+        unsigned k=0;
+        while(k<count && score[k]<=v)++k;
+        if(k==3)return;
+        if(count<3)++count;
+        for(unsigned i=count-1;i>k;--i){score[i]=score[i-1];index[i]=index[i-1];}
+        score[k]=v;index[k]=j;
+    }
+};
 struct TargetSummary {
     unsigned firstInstancePlusOne=0,firstLightPlusOne=0;
     unsigned count=0,both=0,miss=0,other=0,lit=0,lightHit=0,invalid=0;
-    void add(const TargetResult& t,unsigned ticket,unsigned tag){
+    unsigned recovered=0,unresolved=0,retries=0;
+    void add(TargetResult t,unsigned ticket,unsigned tag){
         if(!ticket || t.ticket!=ticket){++invalid;return;}
         if(!t.expected){
             if(t.forward || t.reverse || t.ownerPlusOne || t.fromLight)++invalid;
             return;
         }
-        if((t.expected&63u)!=tag || !(t.expected>>6) ||
+        const unsigned meta=t.ownerPlusOne>>16;
+        t.ownerPlusOne&=65535u;
+        if(meta>=12 || ((meta&1) && t.forward==t.expected) || ((meta&2) && t.reverse==t.expected) ||
+           ((meta>>2) && !t.ownerPlusOne) || (t.expected&63u)!=tag || !(t.expected>>6) ||
            t.ownerPlusOne>DW_Events::limit+ImpactPlan::capacity ||
            (!t.ownerPlusOne && t.fromLight)){++invalid;return;}
         ++count;
         if(t.forward==t.expected && t.reverse==t.expected)++both;
         else if(!t.forward || !t.reverse)++miss;
         else ++other;
+        if(t.forward!=t.expected || t.reverse!=t.expected){
+            if((t.forward==t.expected || (meta&1)) && (t.reverse==t.expected || (meta&2)))++recovered;
+            else ++unresolved;
+        }
+        retries+=meta>>2;
         if(t.ownerPlusOne){
             ++lit;
             if(t.fromLight==t.expected){

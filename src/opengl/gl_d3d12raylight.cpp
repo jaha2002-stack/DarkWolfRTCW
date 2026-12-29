@@ -2577,7 +2577,15 @@ static void P04Collect(){
                 DW_Direct::TargetResult row;
                 std::memcpy(&row,static_cast<const unsigned char*>(mapped)+directBytes+i*sizeof(row),sizeof(row));
                 (i<32?brush:npc).add(row,ticket,i<32?16u:32u);
+                if(row.ticket==ticket && row.expected &&
+                   (row.forward!=row.expected || row.reverse!=row.expected || (i>=32 && (row.ownerPlusOne&65535u))))
+                    Com_Printf("ULA06_PAIR ticket=%u lane=%u expected=%u forward=%u reverse=%u retryMask=%u lightPlus1=%u fromLight=%u extra=%u\n",
+                        ticket,i,row.expected,row.forward,row.reverse,(row.ownerPlusOne>>16)&3u,
+                        row.ownerPlusOne&65535u,row.fromLight,row.ownerPlusOne>>18);
             }
+            sample("ula06_target_recovered",brush.recovered+npc.recovered);
+            sample("ula06_target_unresolved",brush.unresolved+npc.unresolved);
+            sample("ula06_npc_extra_rays",npc.retries);
             sample("ula06_target_invalid",brush.invalid+npc.invalid);
             sample("ula06_target_miss",brush.miss+npc.miss);
             sample("ula06_target_other",brush.other+npc.other);
@@ -3527,6 +3535,13 @@ bool P04PrimaryBoundary(uint f,float ray,float raster,float dz,bool same,bool sh
 )DXRHLSL",
 R"DXRHLSL([shader("anyhit")]
 void P04Any(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttributes attr){
+    // ULA06_BEGIN
+    if((payload.hit>>26)==24u){
+        if(InstanceIndex()!=(payload.hit&0x3ffffffu))IgnoreHit();
+        else {payload.hit=0x20000000u;AcceptHitAndEndSearch();}
+        return;
+    }
+    // ULA06_END
     if((payload.hit&0xe0000000u)!=0xc0000000u || !p04Probe)return;
     uint ii=InstanceIndex();
     uint4 scene=p04Data.Load4(48);
@@ -4263,21 +4278,44 @@ uint ULA06TargetHit(float3 a,float3 dir,float stop){
     TraceRay(gSceneBVH,RAY_FLAG_FORCE_OPAQUE,127u,0,1,0,ray,h);
     return h.hit;
 }
+// Same short segment, ignoring all but the requested TLAS instance.
+bool ULA06Only(float3 a,float3 dir,uint expected){
+    RayDesc ray;
+    ray.Origin=a;ray.Direction=dir;ray.TMin=.001;ray.TMax=.1;
+    ShadowPayload h;h.hit=0x60000000u|((expected>>6)-1u);
+    TraceRay(gSceneBVH,RAY_FLAG_FORCE_NON_OPAQUE,127u,0,1,0,ray,h);
+    return h.hit==expected;
+}
+uint ULA06Source(float3 a,float3 b){
+    float3 v=b-a;
+    float d=length(v);
+    if(d>.1)return ULA06TargetHit(a,v/d,d+.05);
+    return 0;
+}
 void ULA06Target(uint lane,uint ticket){
     Light t=gLights[3105u+lane];
     uint dst=119808u+24u*lane;
-    uint f=0,r=0,s=0;
+    uint f=0,r=0,s=0,owner=t.twoSided,flags=0;
     if(t.samples!=0u){
         f=ULA06TargetHit(t.position,t.axisU,.1);
         r=ULA06TargetHit(t.position+.1*t.axisU,-t.axisU,.1);
-        if(t.twoSided!=0u){
-            float3 v=t.position+.05*t.axisU-t.axisV;
-            float d=length(v);
-            if(d>.1)s=ULA06TargetHit(t.axisV,v/d,d+.05);
+        if(f!=t.samples){
+            if(ULA06Only(t.position,t.axisU,t.samples))flags|=1u;
+        }
+        if(r!=t.samples){
+            if(ULA06Only(t.position+.1*t.axisU,-t.axisU,t.samples))flags|=2u;
+        }
+        float3 b=t.position+.05*t.axisU;
+        if(owner!=0u)s=ULA06Source(t.axisV,b);
+        if(s!=t.samples && t.radius>0){
+            owner=uint(t.radius);s=ULA06Source(t.color,b);flags+=4u;
+        }
+        if(s!=t.samples && t.intensity>0){
+            owner=uint(t.intensity);s=ULA06Source(t.normal,b);flags+=4u;
         }
     }
     p04Result.Store4(dst,uint4(ticket,t.samples,f,r));
-    p04Result.Store2(dst+16u,uint2(t.twoSided,s));
+    p04Result.Store2(dst+16u,uint2(owner|(flags<<16),s));
 }
     // ULA06_END
         // ULA03A_BEGIN
@@ -5931,39 +5969,56 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             QD3D12_P01Sample("ula06_target_ready",valid);
             if(valid){
                 std::memset(rows+first,0,64*sizeof(*rows));
-                unsigned used[2]{},available[2]{};
+                unsigned used[2]{},available[2]{},scanned=0,inRange=0;
+                DW_Direct::PairRanks ranks;
                 for(unsigned i=0;i<sc.activeInstanceCount;++i){
                     const auto& desc=sc.cpuInstanceDescs[i];
                     const unsigned tag=desc.InstanceID&63u;
                     if(tag!=16 && tag!=32)continue;
                     const unsigned group=tag==32;
                     ++available[group];
-                    if(used[group]>=32 || !(desc.InstanceMask&127))continue;
+                    if(!(desc.InstanceMask&127) || (group ? scanned>=1024 : used[0]>=32))continue;
+                    if(group)++scanned;
                     const int index=sc.activeInstanceIndices[i];
                     if(index<0 || size_t(index)>=sc.instances.size())continue;
                     const auto& inst=sc.instances[index];
                     const auto* mesh=glRaytracingFindMeshConst(inst.descCpu.meshHandle);
+                    if(!mesh || !mesh->blasBuilt || !inst.cachedActive || inst.cachedBlasGpuVA!=desc.AccelerationStructure)continue;
                     P04DTarget t{};
-                    if(!mesh || !mesh->blasBuilt || !inst.cachedActive || inst.cachedBlasGpuVA!=desc.AccelerationStructure ||
-                       !DW_P04D::aim(t,*mesh,desc.Transform[0],0))continue;
-                    auto& dst=rows[first+32*group+used[group]++];
+                    DW_Direct::PairLights best;
+                    bool found=false;
+                    for(unsigned k=0;k<(group?8u:1u);++k){
+                        P04DTarget probe{};
+                        if(!DW_P04D::aim(probe,*mesh,desc.Transform[0],k))continue;
+                        DW_Direct::PairLights lights;
+                        for(unsigned j=0;j<nativeCount;++j){
+                            const auto& l=rows[j];
+                            if(l.type!=GL_RAYTRACING_LIGHT_TYPE_POINT || !(l.halfWidth>0 && l.intensity>0) ||
+                               !(l.color.x>0 || l.color.y>0 || l.color.z>0))continue;
+                            const float x=probe.origin[0]+.05f*probe.direction[0]-l.position.x;
+                            const float y=probe.origin[1]+.05f*probe.direction[1]-l.position.y;
+                            const float z=probe.origin[2]+.05f*probe.direction[2]-l.position.z;
+                            lights.consider(j,x*x+y*y+z*z,l.radius*effects.dynamicLightRadiusScale);
+                        }
+                        if(!found || lights.score[0]<best.score[0]){t=probe;best=lights;found=true;}
+                    }
+                    if(!found)continue;
+                    if(group && best.count)++inRange;
+                    const int slot=group?ranks.admit(best.score[0]):int(used[0]++);
+                    if(slot<0)continue;
+                    auto& dst=rows[first+32*group+slot];
+                    dst={};
                     dst.position={t.origin[0],t.origin[1],t.origin[2]};
                     dst.axisU={t.direction[0],t.direction[1],t.direction[2]};
                     dst.samples=((i+1)<<6)|tag;
-                    float nearest=1.e30f;
-                    for(unsigned j=0;j<nativeCount;++j){
-                        const auto& l=rows[j];
-                        if(l.type!=GL_RAYTRACING_LIGHT_TYPE_POINT || l.halfWidth<=0 || l.intensity<=0 ||
-                           !(l.color.x>0 || l.color.y>0 || l.color.z>0))continue;
-                        const float x=t.origin[0]+.05f*t.direction[0]-l.position.x;
-                        const float y=t.origin[1]+.05f*t.direction[1]-l.position.y;
-                        const float z=t.origin[2]+.05f*t.direction[2]-l.position.z;
-                        const float d=x*x+y*y+z*z,r=l.radius*effects.dynamicLightRadiusScale;
-                        if(d>.01f && d<r*r && d<nearest){
-                            nearest=d;dst.axisV=l.position;dst.twoSided=unsigned(l.halfWidth);
-                        }
-                    }
+                    // F12-only rows. Unused fields carry two alternative tagged sources.
+                    if(best.count){const auto& l=rows[best.index[0]];dst.axisV=l.position;dst.twoSided=unsigned(l.halfWidth);}
+                    if(group && best.count>1){const auto& l=rows[best.index[1]];dst.color=l.position;dst.radius=l.halfWidth;}
+                    if(group && best.count>2){const auto& l=rows[best.index[2]];dst.normal=l.position;dst.intensity=l.halfWidth;}
                 }
+                used[1]=ranks.count;
+                QD3D12_P01Sample("ula06_npc_scanned",scanned);
+                QD3D12_P01Sample("ula06_npc_candidates",inRange);
                 QD3D12_P01Sample("ula06_brush_available",available[0]);
                 QD3D12_P01Sample("ula06_npc_available",available[1]);
                 QD3D12_P01Sample("ula06_targets_issued",used[0]+used[1]);

@@ -587,6 +587,16 @@ static void targetTest(){
     assert(DW_P04D::aim(t,mesh,tr,0));
     assert(std::abs(t.origin[0]+.05f*t.direction[0]-2925)<.001f);
     assert(t.origin[1]==2826 && t.origin[2]==161);
+    PairRanks ranks;
+    for(int i=0;i<32;++i)assert(ranks.admit(1)==i);
+    assert(ranks.admit(1)==-1);
+    for(int i=0;i<32;++i)assert(ranks.admit(.5f)==i);
+    assert(ranks.admit(.6f)==-1 && ranks.admit(.1f)==0 && ranks.count==32);
+    PairLights lights;
+    lights.consider(8,0,2);lights.consider(9,4,2);lights.consider(7,1,-2);
+    assert(lights.count==0);
+    lights.consider(0,9,4);lights.consider(1,4,4);lights.consider(2,16,10);lights.consider(3,1,2);
+    assert(lights.count==3 && lights.index[0]==2 && lights.index[1]==1 && lights.index[2]==3);
     for(unsigned tag:{16u,32u}){
         TargetSummary a;
         unsigned id=(8557u<<6)|tag;
@@ -601,6 +611,18 @@ static void targetTest(){
         assert(a.count==4 && a.both==2 && a.miss==1 && a.other==1);
         assert(a.invalid==3 && a.lit==2 && a.lightHit==1);
         assert(a.firstInstancePlusOne==8557 && a.firstLightPlusOne==18);
+        assert(a.unresolved==2 && !a.recovered);
+        TargetSummary b;
+        // Parallel planes at 0.04 and 0.05 on a segment of length 0.1.
+        // Neighbour wins forward, target wins reverse. Filtering must retain raw other.
+        b.add({12,id,id+64,id,(9u<<16)|18u,id},12,tag);
+        b.add({12,id,id+64,id+128,1u<<16,0},12,tag);
+        b.add({12,id,id+64,id+128,3u<<16,0},12,tag);
+        b.add({12,id,id,id,1u<<16,0},12,tag);
+        b.add({12,id,id,id,4u<<16,0},12,tag);
+        b.add({12,id,id,id,12u<<16,0},12,tag);
+        assert(b.other==3 && b.recovered==2 && b.unresolved==1 && b.invalid==3);
+        assert(b.retries==2 && b.lightHit==1 && b.firstLightPlusOne==18);
     }
     std::puts("ULA06 target transform, index, role, independent light ray and stale ticket PASS");
 }

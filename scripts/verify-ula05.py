@@ -36,9 +36,9 @@ old = shader(parent)
 new = shader(candidate)
 clean, count = re.subn(r'(?ms)^ +// ULA05_BEGIN\n.*?^ +// ULA05_END\n', '', new)
 clean, hard_count = re.subn(r'(?ms)^ +// ULA06_BEGIN\n.*?^ +// ULA06_END\n', '', clean)
-if hard_count != 3 or count != 5 or clean != old:
+if hard_count != 4 or count != 5 or clean != old:
     raise ValueError("Unexpected changes to protected P04U HLSL")
-for token in ("uint dst=119808u+24u*lane", "Light t=gLights[3105u+lane]", "((InstanceIndex()+1u)<<6)|(InstanceID()&63u)",
+for token in ("if(InstanceIndex()!=(payload.hit&0x3ffffffu))IgnoreHit();", "TraceRay(gSceneBVH,RAY_FLAG_FORCE_NON_OPAQUE,127u,0,1,0,ray,h)", "uint dst=119808u+24u*lane", "Light t=gLights[3105u+lane]", "((InstanceIndex()+1u)<<6)|(InstanceID()&63u)",
               "if((gIndependentAlbedoPad.y&0x400000u)!=0)seed=1;", "if(payload.hit==0x40000000u)", "payload.hit=2u|((InstanceID()&63u)<<3)",
               "TraceRay(gSceneBVH,RAY_FLAG_FORCE_OPAQUE,0x7fu,0,1,0,ray,h)",
               "uint r=ULA06Hit(a+dir*(stop+.001),-dir,stop)", "evidence=ULA06Hard(worldPos,N,hPos)",
