@@ -2269,6 +2269,7 @@ struct P04Capture {
     bool pending=false;
     unsigned auditTicket=0,phase=0;
     bool control=false,combat=false;
+    unsigned auditWidth=0,auditHeight=0;
     bool targetProbe=false,hardProbe=false,directProbe=false,fireProbe=false,spotProbe=false,eventProbe=false,impactProbe=false;
     DW_ALDR::V solarRGB{}; // snapshot at submission, not the next map
 };
@@ -2534,6 +2535,10 @@ static void P04Collect(){
         DW_Direct::Summary direct{};
         DW_Direct::Contrast contrast{};
         char coverage[577]{};
+        auto& screen=DW_Direct::evidenceState();
+        const bool staged=a.control && screen.staged==a.stamp.frame &&
+            screen.width==a.auditWidth && screen.height==a.auditHeight;
+        unsigned modelChanges=0,blockerChanges=0;
         bool noted=false,example=false;unsigned peakLane=0,peakSource=0;
         for(unsigned i=0;i<576;++i){
             DW_Spatial::Pair pair;
@@ -2553,6 +2558,11 @@ static void P04Collect(){
                     const unsigned before=contrast.changed;
                     contrast.add(pair.reference,lane.display,ticket,i);
                     const unsigned flags=probe.lamp.surfacePlusOne>>27;
+                    if(contrast.changed>before){
+                        modelChanges+=(flags&4)!=0;
+                        blockerChanges+=(flags&8)!=0;
+                        if(staged)screen.record(i,ticket,a.hardProbe,pair.reference,lane.display);
+                    }
                     coverage[i]=contrast.changed>before ? (flags&4?'S':flags&8?'D':'X') :
                         flags&2?'b':flags&1?'c':'.';
                 }
@@ -2642,7 +2652,12 @@ static void P04Collect(){
                     (!direct.tested && a.stamp.frame>750?32u:0u);
                 if(contrast.bad || direct.invalid)flags=64;
                 sample("ula06b_triggers",flags);
-                DW_Direct::evidenceState().review(a.stamp.frame,flags);
+                sample("ula06b_model_changed",modelChanges);
+                sample("ula06b_blocker_changed",blockerChanges);
+                if(screen.staged==a.stamp.frame){
+                    sample("ula06b_screen_size_mismatch",staged?0:1);
+                    screen.review(a.stamp.frame,flags,contrast.strong,modelChanges,blockerChanges);
+                }
             }
             sample("ula06b_tested_pixels",direct.tested);
             sample("ula06b_blocked_pixels",direct.occluded);
@@ -7370,7 +7385,8 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
         p04.control=control;
         p04.combat=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x01000000u)!=0;
         if(control){
-            DW_Direct::evidenceState().offered=p04.stamp.frame;
+            p04.auditWidth=pass->width;p04.auditHeight=pass->height;
+            DW_Direct::evidenceState().offer(p04.stamp.frame,p04.combat);
             const auto& c=g_glRaytracingLighting.constants;
             QD3D12_P01Sample("ula06b_legacy_blend",c.legacyBlend);
             QD3D12_P01Sample("ula06b_scene_gain",c.sceneLightGain);

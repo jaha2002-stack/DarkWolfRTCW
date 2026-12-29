@@ -780,3 +780,35 @@ and ula06b_audit frames. Require zero mask_missing and constants_failed.
 This reports eligibility at upload, not a per-pixel GPU hit. Inspect AUTO
 contrast and performance separately. Thumbnails start after the startup
 fade and reserve one slot until frame 4500. No key presses required.
+
+### ULA.06B Screen · Assault evidence
+
+REACH f026f92, Windows Run 52489277848. All 8296 uploads (828 through
+9123) carried the gate. Of 218 audits, 122 without combat emitters had
+59601 of 63519 eligible receivers outside every tagged radius. Only 83
+of 67421 valid display comparisons darkened by >1.5 codes, 17 by >5.
+Combat-emitter audits accounted for 307 of 324 strong changes. Six
+brightened samples at 8776 remain unexplained. On manual shots 8197 and
+8664, the 32x18 grid changed at column 3 (rows 2,4,5) and column 25
+(row 4), respectively, with no strong samples. The tag-32 hidden NPC
+probe found no in-range pairs. This cannot identify the visible actors.
+Assault reported one solar source with preserveBake=1 and r_dxrSun 0.
+The point-light gate cannot shadow baked sunlight.
+
+Screen keeps the same HLSL. After two seconds at 75 Hz from the first
+offer, select one quiet example and reserve separate event slots for
+a changed blocker-tagged lane (1), a changed skeletal receiver (2),
+and at least 20 strong changes (4). Quiet uses 8. These are AUTO save
+reasons, independent of the original trigger mask. Require at least
+one strong comparison. Tags describe a lane, not a causal light or
+self-hit. Replaying the 218 reviews with successful fences and saves
+selects 1068, 3640, 4877 and 6111 (25 staged copies versus 5 previously).
+Measure this cost on Windows. No extra waits or full-size files.
+
+For selected native-resolution shots, compare the strongest dimmed
+channel per strong lane with final RGBA8 before thumbnail decimation.
+screen_on and screen_off count matches within two codes. screen_other
+includes AA, overlays and any unmodelled differences. Require their sum
+to equal ab_strong for a successful read. Reject mismatched dimensions.
+These are reference predictions against one observed buffer. They do
+not establish causality, continuous per-pixel coverage or acceptance.

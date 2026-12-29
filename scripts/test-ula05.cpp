@@ -736,18 +736,38 @@ static void autoTest(){
     AutoEvidence plan;
     assert(!plan.eventDue(100,false) && plan.eventDue(100,true) && !plan.eventDue(144,true));
     assert(plan.eventDue(145,true) && !plan.eligible(224));
-    assert(!plan.eligible(749));
-    for(unsigned j=1;j<=4;++j){
-        if(j==4)assert(!plan.eligible(4499));
-        unsigned f=j==4?4500:750+(j-1)*225;
+    plan.offer(828,false);
+    assert(!plan.eligible(828) && !plan.eligible(977));
+    plan.stage(978,32,18);
+    plan.review(978,16,0,0,0);
+    assert(!plan.reason);
+    DW_Spatial::Result dark{{0,.2f,0},9},bright{{0,.4f,0},9};
+    plan.record(575,8,true,dark,bright);
+    assert(plan.count==1 && plan.samples[0].x==31 && plan.samples[0].y==17);
+    std::uint8_t pixels[18*256]{};
+    auto& channel=pixels[17*256+31*4+1];
+    channel=51;assert(plan.compare(pixels,256).on==1);
+    channel=102;assert(plan.compare(pixels,256).off==1);
+    channel=78;assert(plan.compare(pixels,256).other==1);
+    plan.review(978,64,1,1,1);assert(!plan.reason);
+    plan.review(979,8,1,0,0);assert(!plan.reason);
+    plan.review(978,8,1,0,0);assert(plan.reason==8);
+    plan.finish(978,8,true);
+    assert(!plan.eligible(2000));
+    for(unsigned j=0;j<3;++j){
+        unsigned f=2000+75*j;
+        plan.offer(f,true);
         assert(plan.eligible(f));
-        plan.review(f,63);
-        assert(plan.reason==(1u<<(j-1)));
+        plan.stage(f,1920,1080);
+        for(unsigned k=0;k<20;++k)plan.record(k,8,false,dark,bright);
+        assert(plan.samples[0].x==41 && plan.samples[0].y==20);
+        plan.review(f,15,20,1,1);
+        assert(plan.reason==(1u<<j));
         plan.finish(f,plan.reason,true);
-        assert(!plan.eligible(f+224));
+        assert(!plan.eligible(f+74));
     }
     assert(!plan.eligible(90000));
-    AutoEvidence fail;
+    AutoEvidence fail;fail.offer(1,true);
     for(unsigned j=0;j<8;++j)fail.finish(j*225,1,false);
     assert(!fail.eligible(90000) && !fail.saved && !fail.seen);
     std::puts("ULA06B AUTO same-frame control, invalid samples, deduplication and shot budget PASS");

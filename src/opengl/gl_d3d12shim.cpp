@@ -5611,6 +5611,10 @@ static bool ULA06Stage(QD3D12Window& w){
             bool saved=false;
             if(SUCCEEDED(q.pixels->Map(0,&range,&ptr))){
                 const auto* src=static_cast<const uint8_t*>(ptr)+q.layout.Offset;
+                const auto match=plan.compare(src,fp.RowPitch);
+                QD3D12_P01SampleAt("ula06b_screen_on",match.on,q.stamp);
+                QD3D12_P01SampleAt("ula06b_screen_off",match.off,q.stamp);
+                QD3D12_P01SampleAt("ula06b_screen_other",match.other,q.stamp);
                 for(UINT y=0;y<height;++y)for(UINT x=0;x<width;++x)
                     memcpy(thumbnail.data()+4*(size_t(y)*width+x),src+size_t(y)*step*fp.RowPitch+4*x*step,4);
                 D3D12_RANGE empty{0,0};
@@ -5645,6 +5649,7 @@ static bool ULA06Stage(QD3D12Window& w){
         }
         q.bytes=bytes;
     }
+    plan.stage(now.frame,UINT(desc.Width),desc.Height);
     q.stamp=now;q.reason=0;
     QD3D12_TransitionResource(g_gl.cmdList.Get(),src,w.backBufferState[w.frameIndex],D3D12_RESOURCE_STATE_COPY_SOURCE);
     D3D12_TEXTURE_COPY_LOCATION from{},to{};

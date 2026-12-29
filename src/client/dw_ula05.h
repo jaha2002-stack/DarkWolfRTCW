@@ -532,19 +532,63 @@ struct Contrast {
 // Single renderer thread. Never toggle the user's active profile.
 struct AutoEvidence {
     using FrameId=std::uint64_t;
-    FrameId offered=0,reviewed=0,last=0,lastEvent=0;
+    FrameId offered=0,reviewed=0,last=0,lastEvent=0,first=0,staged=0,lastCopy=0;
     unsigned saved=0,seen=0,reason=0,attempts=0;
+    bool combat=false;
+    struct Pixel { unsigned x,y; float on,off; unsigned channel; };
+    Pixel samples[576]{};
+    unsigned count=0,width=0,height=0;
+    struct Match { unsigned on=0,off=0,other=0; };
+    // Compare only separable hypotheses in the strongest darkened channel.
+    // Native AA, HUD, particles and fades can invalidate either prediction.
+    Match compare(const std::uint8_t* rgba,unsigned pitch)const{
+        Match m{};
+        for(unsigned i=0;i<count;++i){
+            const auto& p=samples[i];
+            float v=rgba[p.y*pitch+4*p.x+p.channel];
+            if(std::abs(v-p.on)<=2)++m.on;
+            else if(std::abs(v-p.off)<=2)++m.off;
+            else ++m.other;
+        }
+        return m;
+    }
+    void record(unsigned i,unsigned ticket,bool fixed,const DW_Spatial::Result& on,
+                const DW_Spatial::Result& off){
+        if(count>=576 || i>=576 || on.tag!=(ticket|1u) || off.tag!=on.tag)return;
+        float best=5;unsigned k=3;
+        for(unsigned j=0;j<3;++j){
+            float d=(off.rgb[j]-on.rgb[j])*255.f;
+            if(d>best){best=d;k=j;}
+        }
+        if(k==3)return;
+        const unsigned seed=fixed?1u:ticket>>1;
+        samples[count++]={((i%32*32+(seed*13u)%31u+1u)*width)/1024u,
+                          ((i/32*32+(seed*17u)%29u+1u)*height)/576u,
+                          on.rgb[k]*255.f,off.rgb[k]*255.f,k};
+    }
     bool eventDue(FrameId frame,bool event){
         if(!event || frame<lastEvent+45)return false;
         lastEvent=frame;return true;
     }
-    bool eligible(FrameId frame)const{
-        // Suppress the startup fade. Leave the final slot for later gameplay.
-        return frame>=750 && frame>=last+225 && saved<4 && (saved<3 || frame>=4500) && attempts<8;
+    void offer(FrameId frame,bool event){
+        offered=frame;combat=event;
+        if(!first)first=frame;
     }
-    void review(FrameId frame,unsigned flags){
+    bool eligible(FrameId frame)const{
+        // One quiet scene, three independent event classes. Bound readback rate.
+        return first && frame>=first+150 && frame>=last+75 && frame>=lastCopy+45 &&
+            saved<4 && attempts<8 && (combat ? (seen&7)!=7 : !(seen&8));
+    }
+    void stage(FrameId frame,unsigned w,unsigned h){
+        lastCopy=staged=frame;width=w;height=h;count=reason=0;
+    }
+    void review(FrameId frame,unsigned flags,unsigned strong,unsigned models,unsigned blockers){
+        if(frame!=staged)return;
         reviewed=frame;
-        unsigned fresh=flags&~seen;
+        reason=0;
+        if((flags&64) || !strong || count!=strong)return;
+        if(!(flags&2)){reason=8u&~seen;return;}
+        const unsigned fresh=((blockers?1u:0u)|(models?2u:0u)|(strong>=20?4u:0u))&~seen;
         reason=fresh&(~fresh+1u);
     }
     void finish(FrameId frame,unsigned why,bool ok){
