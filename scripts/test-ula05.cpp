@@ -733,41 +733,64 @@ static void autoTest(){
     range.ticket=8;ab.reach(range,8,5);
     range.ticket=9;range.slot=256;ab.reach(range,8,6);
     assert(ab.inside==1 && ab.outside==1 && ab.closestLane==4 && ab.bad==3);
+    static_assert(casterMask(1)==1 && casterMask(255)==2 && casterMask(128)==128);
+    for(unsigned m:{1u,255u,128u}){
+        assert((casterMask(m)&255)!=0);
+        assert(bool(casterMask(m)&127)==bool(m&127));
+        assert(bool(casterMask(m)&130)==(m!=1));
+    }
+    SkyBounds box;
+    const DW_ALDR::V sun{.40821782f,-.87542611f,.25881904f};
+    const DW_ALDR::V origin{3561.38f,650.45f,160.33f};
+    box.include(origin,sun);
+    for(float d:{-131072.f,-1.f,0.f,100.f,131072.f}){
+        float z=origin[2]+d*sun[2];
+        float x=(origin[0]+d*sun[0])*sun[2]-z*sun[0];
+        float y=(origin[1]+d*sun[1])*sun[2]-z*sun[1];
+        assert(x>=box.x0 && x<=box.x1 && y>=box.y0 && y<=box.y1);
+    }
+    SourceContrast counts;
+    counts.add(1,false);counts.add(3,true);counts.add(0,true);counts.add(16,true);
+    assert(!counts.mask && counts.mixed==1);
+    for(unsigned k=0;k<4;++k)counts.add(1u<<k,true);
+    assert(counts.mask==15 && counts.strong[0]==1 && counts.strong[3]==1);
     AutoEvidence plan;
     assert(!plan.eventDue(100,false) && plan.eventDue(100,true) && !plan.eventDue(144,true));
     assert(plan.eventDue(145,true) && !plan.eligible(224));
-    plan.offer(828,false);
+    plan.offer(828,9);
     assert(!plan.eligible(828) && !plan.eligible(977));
     plan.stage(978,32,18);
-    plan.review(978,16,0,0,0);
+    plan.review(978,16,0,0);
     assert(!plan.reason);
     DW_Spatial::Result dark{{0,.2f,0},9},bright{{0,.4f,0},9};
-    plan.record(575,8,true,dark,bright);
+    plan.record(575,8,true,dark,bright,8);
     assert(plan.count==1 && plan.samples[0].x==31 && plan.samples[0].y==17);
     std::uint8_t pixels[18*256]{};
     auto& channel=pixels[17*256+31*4+1];
     channel=51;assert(plan.compare(pixels,256).on==1);
     channel=102;assert(plan.compare(pixels,256).off==1);
     channel=78;assert(plan.compare(pixels,256).other==1);
-    plan.review(978,64,1,1,1);assert(!plan.reason);
-    plan.review(979,8,1,0,0);assert(!plan.reason);
-    plan.review(978,8,1,0,0);assert(plan.reason==8);
+    plan.review(978,64,1,1);assert(!plan.reason);
+    plan.review(979,8,1,0);assert(!plan.reason);
+    plan.review(978,8,1,8);assert(plan.reason==8);
+    channel=51;assert(plan.compare(pixels,256).targetOn==1);
+    channel=102;assert(plan.compare(pixels,256).targetOff==1);
     plan.finish(978,8,true);
-    assert(!plan.eligible(2000));
+    assert(plan.eligible(2000));
     for(unsigned j=0;j<3;++j){
         unsigned f=2000+75*j;
-        plan.offer(f,true);
+        plan.offer(f,15);
         assert(plan.eligible(f));
         plan.stage(f,1920,1080);
-        for(unsigned k=0;k<20;++k)plan.record(k,8,false,dark,bright);
+        for(unsigned k=0;k<20;++k)plan.record(k,8,false,dark,bright,1);
         assert(plan.samples[0].x==41 && plan.samples[0].y==20);
-        plan.review(f,15,20,1,1);
-        assert(plan.reason==(1u<<j));
+        plan.review(f,15,20,15);
+        assert(plan.reason==(j==0?2u:j==1?4u:1u));
         plan.finish(f,plan.reason,true);
         assert(!plan.eligible(f+74));
     }
     assert(!plan.eligible(90000));
-    AutoEvidence fail;fail.offer(1,true);
+    AutoEvidence fail;fail.offer(1,15);
     for(unsigned j=0;j<8;++j)fail.finish(j*225,1,false);
     assert(!fail.eligible(90000) && !fail.saved && !fail.seen);
     std::puts("ULA06B AUTO same-frame control, invalid samples, deduplication and shot budget PASS");

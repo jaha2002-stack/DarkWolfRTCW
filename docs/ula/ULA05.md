@@ -812,3 +812,47 @@ includes AA, overlays and any unmodelled differences. Require their sum
 to equal ab_strong for a successful read. Reject mismatched dimensions.
 These are reference predictions against one observed buffer. They do
 not establish causality, continuous per-pixel coverage or acceptance.
+
+### ULA.06B Sunlight · combined SCREEN test
+
+Parent SCREEN ba90533, hardware baseline REACH Run 52489277848.
+The Assault trace contains 201 sky triangles and one verified sun.
+At frame 7503, 313 of 448 facing samples reached the emitting sky.
+All 136 sampled lamp_linked records were zero. The earlier Escape1 run
+52227560306 confirmed 20 linked lamps with up to seven submitted.
+Use both maps in one session. F9 loads Escape1 after outdoor combat.
+
+* On valid independent material receivers, route tagged native diffuse
+  through the linear texture companion encoded for P02. Replace its old
+  baked-color product once. Keep the emitter RGB, game lifetime, radius,
+  falloff, AO, cavity, exposure and blend. Preserve the fallback where
+  the independent material is unavailable. Pass 6 shares the same material
+  and disables hard visibility only. Home reverts the entire new profile.
+* Split static BSP (1), live meshes (2) and personal shadow (128).
+  The broad masks 127 and 255 keep their previous membership. Sky triangles
+  are excluded from the TLAS. Use the nearest actual BSP sky, with ties
+  going to auxiliary sky. Reject missed sky, an intervening static hit,
+  or a live blocker beyond sky. Projected bounds only accelerate the
+  runtime walk. The sparse reference scans all sky triangles.
+* With a unique authored sun, current TLAS and legacy sun off, estimate
+  the directional part of the legacy diffuse using the q3map_sun RGB,
+  strength / 255, material and positive cosine. Limit removal to 60%
+  of that legacy term and require full prior visibility. Apply only for
+  new live occlusion. Leave ambient fill, other emitters, reflections,
+  GI and the lightmap assets intact. This is a bounded hybrid estimate.
+  It cannot isolate the exact baked contribution or erase old silhouettes
+  (DW-P05-DEFER-01). Watch for overly dark areas, thin geometry and
+  missing coverage on fallback materials. Measure GPU cost of the extra
+  directional rays and sky uploads. Never infer 75 FPS from shader tests.
+* AUTO reasons now identify source classes. 1 sun, 2 muzzle, 4 linked
+  electric fixture, 8 other local including spot, fire and impact.
+  Class counts require a blocked source and more than five codes of
+  comparison contrast. Mixed classes are counted separately. The grid
+  identifies coincident blockers, not a unique causal object or self hit.
+  For each saved shot check ula06b_target_on, target_off and target_other
+  within that class and screen_* across all strong lanes. No second
+  displayed frame, forced camera motion, new GPU wait or manual F12.
+* The WARP fixture substitutes analytic intersections. It tests the shader
+  with a live caster, static veto, auxiliary sky, missed sky, behind-sky
+  and behind-receiver hits, native single ownership and rollback.
+  Acceptance requires visible moving silhouettes on hardware.

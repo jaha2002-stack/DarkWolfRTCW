@@ -1,8 +1,8 @@
-name: DarkWolf P05 ULA06B Reach Shadows Win64
+name: DarkWolf P05 ULA06B Sunlight Shadows Win64
 
 on:
   push:
-    branches: [research/p05-ula06b-reach]
+    branches: [research/p05-ula06b-sunlight]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -640,7 +640,7 @@ jobs:
           git merge-base --is-ancestor $base HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Missing P04U ancestor' }
           if ((git rev-parse "$base^{tree}") -ne (git rev-parse 'ba485387e671ae32159db97a42ba7e773ccc94c7^{tree}')) { throw 'Production source mismatch' }
-          $scope=@('.github/workflows/darkwolf-p05.yml','src/cgame/cg_light.cpp','src/server/sv_game.cpp','src/game/dw_p02_static_light.h','src/cgame/cg_ents.cpp','docs/ula/ULA05.md','docs/HANDOFF.md','scripts/RUN_ULA05.bat','scripts/run-ula05.ps1','scripts/test-ula05.cmd','scripts/test-ula05.cpp','scripts/ula03b_warp.inl','scripts/verify-ula05.py','scripts/verify-dxr-cleanvisual-rt-effects-lab.ps1','src/client/cl_cgame.cpp','src/client/dw_ula05.h','src/client/dw_ula02.h','src/client/dw_ula02.inl','src/opengl/gl_d3d12raylight.cpp','src/opengl/gl_d3d12shim.cpp','test-cfgs/ula05.cfg')
+          $scope=@('.github/workflows/darkwolf-p05.yml','src/renderer/tr_bsp.cpp','src/cgame/cg_light.cpp','src/server/sv_game.cpp','src/game/dw_p02_static_light.h','src/cgame/cg_ents.cpp','docs/ula/ULA05.md','docs/HANDOFF.md','scripts/RUN_ULA05.bat','scripts/run-ula05.ps1','scripts/test-ula05.cmd','scripts/test-ula05.cpp','scripts/ula03b_warp.inl','scripts/verify-ula05.py','scripts/verify-dxr-cleanvisual-rt-effects-lab.ps1','src/client/cl_cgame.cpp','src/client/dw_ula05.h','src/client/dw_ula02.h','src/client/dw_ula02.inl','src/opengl/gl_d3d12raylight.cpp','src/opengl/gl_d3d12shim.cpp','test-cfgs/ula05.cfg')
           $changed=@(git diff --name-only $base HEAD)
           if ($LASTEXITCODE -ne 0 -or @(Compare-Object ($scope | Sort-Object) ($changed | Sort-Object)).Count) { throw 'P05 scope mismatch' }
           python scripts/verify-ula05.py
@@ -660,7 +660,7 @@ jobs:
           $parts = [regex]::Matches($source, '(?s)R"DXRHLSL\((.*?)\)DXRHLSL"')
           $hlsl = ($parts | ForEach-Object { $_.Groups[1].Value }) -join ''
           $expected = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($hlsl))).ToLowerInvariant()
-          if ($parts.Count -ne 18 -or $shader.hlslSha256 -ne $expected) { throw 'Candidate shader hash mismatch' }
+          if ($parts.Count -ne 21 -or $shader.hlslSha256 -ne $expected) { throw 'Candidate shader hash mismatch' }
       - name: P03A unit tests ownership transform and inactive slots
         shell: cmd
         run: scripts\test-p03a-brush-contract.cmd
@@ -794,13 +794,14 @@ jobs:
             if ($issues.Count) {throw 'Invalid PowerShell script'}
           }
           $readme = @'
-          P05 ULA.06B REACH continuous hard shadows with AUTO comparison. Protected P04U Run 52080745692. No promotion.
+          P05 ULA.06B SUNLIGHT hybrid directional and local shadows with SCREEN. Protected P04U Run 52080745692. No promotion.
           Extract into a separate copy with original game data. Keep all DLLs together. Launch RUN_ULA05.bat.
-          Play Assault normally. Open doors, move past lights and fight NPCs. No hotkeys needed.
+          Play Assault outdoors with NPCs and fire near walls and cover. No hotkeys needed for capture.
+          F9 opens Escape1 for confirmed cage lamps. Play around lit grilles and doors.
           The audit samples both lighting modes without switching the displayed image.
           Up to four automatic thumbnails per launch. Manual F12 is optional, full-size and synchronous.
           Exit normally. Inspect ula05-results. For large ZIPs use all numbered files from the matching .parts folder.
-          F1 = accepted P04U routing. F2 = native points. F3 = cage links. F4 = F3 plus subtle game-time fire modulation, bake preserved. End restores ULA.06B opaque hard shadows on tagged direct points.
+          F1 = accepted P04U routing. F2 = native points. F3 = cage links. F4 = F3 plus subtle game-time fire modulation, bake preserved. End restores ULA.06B directional and local shadows.
           '@
           Set-Content -LiteralPath (Join-Path $dist 'README-ULA05.txt') -Value $readme -Encoding UTF8
           $manifestPath = Join-Path $dist 'BUILD-MANIFEST.json'
@@ -809,12 +810,12 @@ jobs:
           $manifest['base'] = '145dc686278ae14b275eb47907b7a967a4e9b3cb'
           $manifest['candidateSourceRun'] = '52080745692'
           $manifest['candidateSourceCommit'] = 'ba485387e671ae32159db97a42ba7e773ccc94c7'
-          $manifest['stage'] = 'P05-ULA06B-Reach'
+          $manifest['stage'] = 'P05-ULA06B-Sunlight'
           $manifest['generatedFiles'] = $materialized
           foreach ($path in $materialized) {
             if ((Get-FileHash -LiteralPath $path).Hash -ne $manifest.materializedSources[$path]) { throw "Materialized hash mismatch $path" }
           }
-          $manifest['profile'] = 'Continuous compact and extended DXR visibility, automatic sparse comparison, compact metrics and up to four thumbnails, F1 OFF, F2 dw_ula05 1, F3 dw_ula05 2, F4 dw_ula05 3, Home Pairs, End or F11 hard, F12 ULA06 runtime hard shadows and hidden NPC pairs, moving lights, lightstyles, grenade impacts and F12 sun, registry 2, cluster 1, guarded HDR, 75 FPS target'
+          $manifest['profile'] = 'Hybrid dynamic sun and native material response, SCREEN backbuffer checks, up to four source-class thumbnails, F1 OFF, F2 dw_ula05 1, F3 dw_ula05 2, F4 dw_ula05 3, Home Pairs, End or F11 hard, F12 ULA06 runtime hard shadows and hidden NPC pairs, moving lights, lightstyles, grenade impacts and continuous solar visibility, registry 2, cluster 1, guarded HDR, 75 FPS target'
           $manifest['protectedRun'] = '52080745692'
           $manifest['runId'] = $env:GITHUB_RUN_ID
           $manifest['promotion'] = $false
@@ -846,7 +847,7 @@ jobs:
         id: candidate
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P05-ULA06B-Reach-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA06B-Sunlight-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/ULA05/
           if-no-files-found: error
       - name: Retrieve the uploaded candidate for independent comparison
@@ -865,7 +866,7 @@ jobs:
         if: steps.retrieve.outcome == 'failure'
         uses: actions/download-artifact@v4
         with:
-          name: DarkWolf-P05-ULA06B-Reach-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA06B-Sunlight-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/P05-retry/
       - name: Verify downloaded artifact against stage and checksum list
         shell: pwsh

@@ -2917,7 +2917,7 @@ static void R_CreateRaytracingWorldMeshes(void) {
 			instDesc.meshHandle = mesh;
 			instDesc.instanceID = (surf < worldModel.firstSurface || surf >= worldSurfaceEnd)
 				? GL_RAYTRACING_INSTANCE_BAKED_SUBMODEL : 0;
-			instDesc.mask = 0xFF;
+			instDesc.mask = 1; // Static BSP. Both legacy masks 0x7f and 0xff still include it.
 
 			instDesc.transform[0] = 1.0f; instDesc.transform[1] = 0.0f; instDesc.transform[2] = 0.0f; instDesc.transform[3] = 0.0f;
 			instDesc.transform[4] = 0.0f; instDesc.transform[5] = 1.0f; instDesc.transform[6] = 0.0f; instDesc.transform[7] = 0.0f;

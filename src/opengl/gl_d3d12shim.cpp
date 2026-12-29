@@ -5612,6 +5612,9 @@ static bool ULA06Stage(QD3D12Window& w){
             if(SUCCEEDED(q.pixels->Map(0,&range,&ptr))){
                 const auto* src=static_cast<const uint8_t*>(ptr)+q.layout.Offset;
                 const auto match=plan.compare(src,fp.RowPitch);
+                QD3D12_P01SampleAt("ula06b_target_on",match.targetOn,q.stamp);
+                QD3D12_P01SampleAt("ula06b_target_off",match.targetOff,q.stamp);
+                QD3D12_P01SampleAt("ula06b_target_other",match.targetOther,q.stamp);
                 QD3D12_P01SampleAt("ula06b_screen_on",match.on,q.stamp);
                 QD3D12_P01SampleAt("ula06b_screen_off",match.off,q.stamp);
                 QD3D12_P01SampleAt("ula06b_screen_other",match.other,q.stamp);

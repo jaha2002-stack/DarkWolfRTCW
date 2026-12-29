@@ -50,8 +50,10 @@ void ULA03Mask(uint row,out uint4 lo,out uint4 hi){
 float3 ApplyOutputPost(float3 x){return x;}
 // Analytic test wall at x=2. Only the ray intersection primitive is substituted.
 uint TraceShadowHit(float3 origin,float3 dir,float maxT,bool closest,uint mask){
-    if(dir.x<=0 || mask!=255u || closest)return 0u;
-    float t=(2.0-origin.x)/dir.x;
+    if(dir.x<=0 || closest)return 0u;
+    if(mask!=255u && mask!=1u && mask!=130u)return 0u;
+    float wall=mask==130u?(origin.y>2.5?7.0:4.5):2.0;
+    float t=(wall-origin.x)/dir.x;
     return t>.001 && t<maxT?1u:0u;
 }
 )";
@@ -64,10 +66,37 @@ float TraceVisibility(float3 o,float3 d,float t){
     return TraceShadowHit(o,d,t,false,255u)==0u?1.0:0.0;
 }
 )";
-    shader+=slice(ray,"uint ULA05Solar(","    // ULA05_END");
+    shader+=slice(ray,"uint ULA06Sky(","    // ULA05_END");
+    shader+=slice(ray,"bool ULA06SunBlocked(","    // ULA06_END");
     shader+=slice(ray,"uint ULA03EVisibility(","\n)DXRHLSL");
     shader+=slice(ray,"uint ULA03CNext(","\n)DXRHLSL");
     shader+=R"(
+// Fixed native receiver. Exercise the production diffuse selection,
+// additive term and directional share without fabricating a DXR hit.
+float3 fixture(float3 worldPos,float visibility,bool nativePoint,bool replaceDiffuse,bool solar){
+    float3 specularAccum=0,lightingAccum=1,directDiffuse=0;
+    float3 contribution=float3(.5,.25,.125)*visibility;
+    float3 surfaceCode=float3(.5,.5,.5),calibratedBase=float3(.1,.1,.1),foggedCode=0;
+    float3 N=float3(1,0,0),luminance=float3(.2126,.7152,.0722);
+    float4 gSunColor=solar?float4(.1,.1,.1,1):0;
+    float cavity=1,microShadow=1,ao=1,mapVisibility=1;
+    uint geoFlag=0,GEOMETRY_FLAG_SKELETAL=1;
+    bool expCandidate=false;
+)";
+    shader+=slice(ray,"                    if(nativePoint && replaceDiffuse)","                    // ULA05_BEGIN\n                    // Only tagged");
+    shader+=R"(    if(replaceDiffuse)
+)";
+    shader+=slice(ray,"        specularAccum+=surfaceCode*directDiffuse","        float cosine=saturate(dot(N,gSunDirection.xyz))");
+    shader+=R"(
+    float cosine=1;
+    if(solar && ULA06SunBlocked(worldPos,N,N)){
+)";
+    shader+=slice(ray,"                float predicted=dot(surfaceCode","                if(share>0)");
+    shader+=R"(
+    }
+    return P02EncodeLinearRGB(P02CalibratedRadiance(calibratedBase,lightingAccum,
+        specularAccum,1,mapVisibility,.65));
+}
 bool checkGuard(float3 radiance,float3 reference){
 )";
     shader+=slice(ray,"        float3 rounded=f16tof32(","        bool reconstructed=false;");
@@ -94,6 +123,21 @@ void main(uint3 id:SV_DispatchThreadID){
        ULA05Solar(float3(0,2,1),normal)!=20u ||
        ULA05Solar(float3(3,.25,.25),normal)!=44u ||
        ULA05Solar(float3(3,-2,0),normal)!=12u){values[n]=0;return;}
+    // Live caster, static veto, auxiliary sky, no sky, beyond sky, behind receiver.
+    if(!ULA06SunBlocked(float3(3,2,1),normal,normal) ||
+       ULA06SunBlocked(float3(0,2,1),normal,normal) ||
+       ULA06SunBlocked(float3(3,.25,.25),normal,normal) ||
+       ULA06SunBlocked(float3(3,-2,0),normal,normal) ||
+       ULA06SunBlocked(float3(3,3,.25),normal,normal) ||
+       ULA06SunBlocked(float3(5,2,1),normal,normal)){values[n]=0;return;}
+    // With .65 legacy and .35 RT, full occlusion leaves .1. The
+    // material response replaces .1*.5*.35, it does not add to it.
+    float3 lit=float3(3,2,1),shade=float3(0,2,1);
+    if(abs(fixture(lit,1,true,true,false).r-.1875)>.0001 ||
+       abs(fixture(lit,1,true,false,false).r-.1175)>.0001 ||
+       abs(fixture(lit,0,true,true,false).r-.1)>.0001 ||
+       abs(fixture(lit,0,true,true,true).r-.0675)>.0001 ||
+       abs(fixture(shade,0,true,true,true).r-.1)>.0001){values[n]=0;return;}
     float3 lamp=float3((n&1u)?4.0:1.0,0,0);
     uint state=ULA03EVisibility(p,normal,lamp,true,.02,16);
     float factor=ULA03EFactor(state,.5,1,1);
@@ -154,6 +198,8 @@ void main(uint3 id:SV_DispatchThreadID){
     assert(SUCCEEDED(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cs)));
     static float sky[1124][24]{};
     sky[1122][0]=6;sky[1122][3]=1;sky[1122][13]=sky[1122][18]=4;
+    sky[1122][4]=-4.25f;sky[1122][5]=-.25f;
+    sky[1122][8]=sky[1122][9]=.25f;
     sky[1123][0]=5;sky[1123][13]=sky[1123][18]=1;
     D3D11_BUFFER_DESC sd{sizeof(sky),D3D11_USAGE_IMMUTABLE,D3D11_BIND_SHADER_RESOURCE,0,D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,96};
     D3D11_SUBRESOURCE_DATA init{sky,0,0};

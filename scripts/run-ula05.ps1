@@ -4,7 +4,7 @@ $root=$PSScriptRoot
 Remove-Item Env:DARKWOLF_DEF005_LEGACY -ErrorAction SilentlyContinue
 Remove-Item Env:DARKWOLF_P04A -ErrorAction SilentlyContinue
 $env:DARKWOLF_ULA06_AUTO='1'
-Write-Host 'ULA.06B REACH + AUTO. Play normally. Doors, lit rooms and combat are useful. No hotkeys needed. Quit normally and send the ZIP in ula05-results.'
+Write-Host 'ULA.06B SUNLIGHT + SCREEN. Assault outdoors and close combat. F9 for Escape1 cage lamps. No capture keys needed. Quit normally and send the ZIP in ula05-results.'
 $results=Join-Path $root 'ula05-results'
 $prior=@(Get-ChildItem -LiteralPath $results -Filter '*-ULA05.zip' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 try {

@@ -97,3 +97,13 @@ native-only frames. Same shader, same exposure and emitter parameters.
 Run RUN_ULA05.bat and play on Assault, including lit areas, moving NPCs
 and combat. Exit normally and collect the ZIP. No F12 or mode switching.
 Keep ULA.06B open pending hardware and visual confirmation. No promotion.
+
+### P05 ULA.06B · research/p05-ula06b-sunlight
+
+Includes SCREEN ba90533 after REACH 52489277848. Run RUN_ULA05.bat.
+Play near moving characters in open sunlight on Assault. Fire near
+cover. F9 opens Escape1 for the confirmed cage lamps. Exit normally.
+AUTO takes up to four thumbnails per process. No manual capture required.
+See docs/ula/ULA05.md for assumptions, source masks and telemetry.
+Hardware timing and visible moving silhouettes are still required.
+Keep ULA.06C blocked. No promotion.

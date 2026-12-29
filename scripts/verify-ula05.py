@@ -9,9 +9,9 @@ BASE = "145dc686278ae14b275eb47907b7a967a4e9b3cb"
 RAY = "src/opengl/gl_d3d12raylight.cpp"
 
 
-def shader(src):
+def shader(src, expected):
     chunks = re.findall(r'R"DXRHLSL\((.*?)\)DXRHLSL"', src, re.S)
-    if len(chunks) != 18 or max(len(c.replace("\n", "\r\n").encode()) for c in chunks) > 8000:
+    if len(chunks) != expected or max(len(c.replace("\n", "\r\n").encode()) for c in chunks) > 8000:
         raise ValueError("Embedded shader layout or MSVC limit")
     return "".join(chunks)
 
@@ -32,11 +32,11 @@ for start in ("float P02EncodeLinear(", "uint ULA03EVisibility(", "uint ULA03CNe
         return source[pos:source.index("\n)DXRHLSL", pos)]
     if warp_slice(parent) != warp_slice(candidate):
         raise ValueError("Changed WARP shader input " + start)
-old = shader(parent)
-new = shader(candidate)
+old = shader(parent, 18)
+new = shader(candidate, 21)
 clean, count = re.subn(r'(?ms)^ +// ULA05_BEGIN\n.*?^ +// ULA05_END\n', '', new)
 clean, hard_count = re.subn(r'(?ms)^ +// ULA06_BEGIN\n.*?^ +// ULA06_END\n', '', clean)
-if hard_count != 9 or count != 5 or clean != old:
+if hard_count != 14 or count != 5 or clean != old:
     raise ValueError("Unexpected changes to protected P04U HLSL")
 for token in ("if(p04Pass==6u)auditPair=true;", "dstRGB=121344u+48u*(dstPair/128u)", "bool hard=p04Pass!=6u &&", "shadow=ULA06Runtime(pixel,positionSample,N,light.position,geoFlag,hardFace,runtimeBits)",
               "RAY_FLAG_FORCE_OPAQUE|RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,255u", "if(!hard)\n    // ULA06_END\n                    mapShadowLoss",
@@ -50,7 +50,9 @@ for token in ("if(p04Pass==6u)auditPair=true;", "dstRGB=121344u+48u*(dstPair/128
         raise ValueError(token)
 # The shader checks three bits even on the compact, non-audit path.
 upload = candidate.split("static bool DW_UploadCurrentLights(bool allowDirect)",1)[1].split("static bool glRaytracingLightingUploadLights",1)[0]
-compact = upload.split("if(!due && !eligible)",1)[0]
+compact = upload.split("if(!due && !eligible && !(pad[1]&0x02000000u))",1)[0]
+if compact==upload or "batch.solarReady(worldSnapshot.count)" not in compact:
+    raise ValueError("Sun must survive non-audit uploads")
 if ("pad[1]=DW_Direct::runtimeFlags(pad[1],runtime,lighting.worldReady);" not in compact
         or "(gIndependentAlbedoPad.y&0x30100000u)==0x30100000u" not in new
         or "if(!glRaytracingLightingUploadConstants())" not in candidate):
@@ -61,6 +63,16 @@ for marker in ("if(nativePoint && p04Pass!=4u && p04Pass!=6u)", "if(p04Pass==4u 
                "p04Result.Store4(dstRGB+32u,ULA06Reach(worldPos,ticket))"):
     if new.count(marker) != 1:
         raise ValueError(marker)
+# Preserve the old response on rollback, and charge direct diffuse only once.
+for term in ("if(nativePoint && replaceDiffuse)directDiffuse+=contribution;",
+             "specularAccum+=surfaceCode*directDiffuse*", "mapVisibility=1.0-share;",
+             "if(ULA06Sky(origin,stop,true)!=1u)return false;",
+             "if(TraceShadowHit(origin,L,stop,false,1u))return false;",
+             "return TraceShadowHit(origin,L,stop,false,130u)!=0u;"):
+    if new.count(term)!=1:
+        raise ValueError(term)
+if not new.index("lightingAccum += ambientFill * mapVisibility") < new.index("mapVisibility=1.0-share;") < new.index("float3 radiance=P02CalibratedRadiance("):
+    raise ValueError("Solar modulation must leave camera fill unchanged")
 shim = Path("src/opengl/gl_d3d12shim.cpp").read_text(encoding="utf-8")
 stage = shim.split("static bool ULA06Stage(",1)[1].split("void QD3D12_EndFrame()",1)[0]
 if "QD3D12_FenceStatus(" not in stage or any(k in stage for k in ("WaitFor", "Flush", "RequestFinalCapture", "ReadFramebufferRegion")):

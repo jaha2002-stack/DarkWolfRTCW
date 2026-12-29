@@ -8,6 +8,29 @@
 // can reject before glRaytracingLightingAddLight, so tag only a successful push.
 // The client, renderer and GL adapter link into WolfSP. No DLL ABI changes.
 namespace DW_Direct {
+// The renderer submits 1 for static BSP, 0x80 for personal and 0xff
+// for live geometry. Preserve all existing 0x7f and 0xff queries.
+constexpr unsigned char casterMask(unsigned mask){
+    return mask==1?1:mask==128?128:2;
+}
+// Parallel rays have constant (xy*L.z-z*L.xy). Conservative rectangles
+// reject whole blocks, never reorder the closest/auxiliary sky tie break.
+struct SkyBounds {
+    float x0=1.e30f,y0=1.e30f,x1=-1.e30f,y1=-1.e30f;
+    void include(const DW_ALDR::V& p,const DW_ALDR::V& L){
+        const float x=p[0]*L[2]-p[2]*L[0],y=p[1]*L[2]-p[2]*L[1];
+        x0=(std::min)(x0,x-.25f);y0=(std::min)(y0,y-.25f);
+        x1=(std::max)(x1,x+.25f);y1=(std::max)(y1,y+.25f);
+    }
+};
+struct SourceContrast {
+    unsigned strong[4]{},mixed=0,mask=0;
+    void add(unsigned kinds,bool significant){
+        if(!significant || !kinds || kinds>15)return;
+        if(kinds&(kinds-1)){++mixed;return;}
+        for(unsigned i=0;i<4;++i)if(kinds==(1u<<i)){++strong[i];mask|=kinds;}
+    }
+};
 constexpr unsigned Limit = DW_StaticLight::Capacity;
 static_assert(DW_ULA::Capacity==DW_Events::owners && DW_Events::limit<65535,"ULA05 owner lanes");
 // Particle-only grenade impacts carry an authored light but no native row.
@@ -534,11 +557,11 @@ struct AutoEvidence {
     using FrameId=std::uint64_t;
     FrameId offered=0,reviewed=0,last=0,lastEvent=0,first=0,staged=0,lastCopy=0;
     unsigned saved=0,seen=0,reason=0,attempts=0;
-    bool combat=false;
-    struct Pixel { unsigned x,y; float on,off; unsigned channel; };
+    unsigned available=0;
+    struct Pixel { unsigned x,y; float on,off; unsigned channel,kinds; };
     Pixel samples[576]{};
     unsigned count=0,width=0,height=0;
-    struct Match { unsigned on=0,off=0,other=0; };
+    struct Match { unsigned on=0,off=0,other=0,targetOn=0,targetOff=0,targetOther=0; };
     // Compare only separable hypotheses in the strongest darkened channel.
     // Native AA, HUD, particles and fades can invalidate either prediction.
     Match compare(const std::uint8_t* rgba,unsigned pitch)const{
@@ -546,14 +569,15 @@ struct AutoEvidence {
         for(unsigned i=0;i<count;++i){
             const auto& p=samples[i];
             float v=rgba[p.y*pitch+4*p.x+p.channel];
-            if(std::abs(v-p.on)<=2)++m.on;
-            else if(std::abs(v-p.off)<=2)++m.off;
-            else ++m.other;
+            const bool target=reason && p.kinds==reason;
+            if(std::abs(v-p.on)<=2){++m.on;m.targetOn+=target;}
+            else if(std::abs(v-p.off)<=2){++m.off;m.targetOff+=target;}
+            else {++m.other;m.targetOther+=target;}
         }
         return m;
     }
     void record(unsigned i,unsigned ticket,bool fixed,const DW_Spatial::Result& on,
-                const DW_Spatial::Result& off){
+                const DW_Spatial::Result& off,unsigned kinds){
         if(count>=576 || i>=576 || on.tag!=(ticket|1u) || off.tag!=on.tag)return;
         float best=5;unsigned k=3;
         for(unsigned j=0;j<3;++j){
@@ -564,32 +588,33 @@ struct AutoEvidence {
         const unsigned seed=fixed?1u:ticket>>1;
         samples[count++]={((i%32*32+(seed*13u)%31u+1u)*width)/1024u,
                           ((i/32*32+(seed*17u)%29u+1u)*height)/576u,
-                          on.rgb[k]*255.f,off.rgb[k]*255.f,k};
+                          on.rgb[k]*255.f,off.rgb[k]*255.f,k,kinds};
     }
     bool eventDue(FrameId frame,bool event){
         if(!event || frame<lastEvent+45)return false;
         lastEvent=frame;return true;
     }
-    void offer(FrameId frame,bool event){
-        offered=frame;combat=event;
+    void offer(FrameId frame,unsigned kinds){
+        offered=frame;available=kinds;
         if(!first)first=frame;
     }
     bool eligible(FrameId frame)const{
-        // One quiet scene, three independent event classes. Bound readback rate.
+        // Reserve a slot for each source class. Never stage a quiet
+        // frame just for a missing muzzle sample.
         return first && frame>=first+150 && frame>=last+75 && frame>=lastCopy+45 &&
-            saved<4 && attempts<8 && (combat ? (seen&7)!=7 : !(seen&8));
+            saved<4 && attempts<8 && (available&~seen);
     }
     void stage(FrameId frame,unsigned w,unsigned h){
         lastCopy=staged=frame;width=w;height=h;count=reason=0;
     }
-    void review(FrameId frame,unsigned flags,unsigned strong,unsigned models,unsigned blockers){
+    void review(FrameId frame,unsigned flags,unsigned strong,unsigned kinds){
         if(frame!=staged)return;
         reviewed=frame;
         reason=0;
         if((flags&64) || !strong || count!=strong)return;
-        if(!(flags&2)){reason=8u&~seen;return;}
-        const unsigned fresh=((blockers?1u:0u)|(models?2u:0u)|(strong>=20?4u:0u))&~seen;
-        reason=fresh&(~fresh+1u);
+        const unsigned fresh=kinds&15u&~seen;
+        // Short-lived muzzle shadows take priority over daylight.
+        reason=(fresh&2u)?2u:(fresh&4u)?4u:(fresh&1u)?1u:fresh;
     }
     void finish(FrameId frame,unsigned why,bool ok){
         ++attempts;last=frame;
