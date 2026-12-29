@@ -112,6 +112,10 @@ struct Batch {
     bool needsHardScene(unsigned count,bool capture)const{
         return capture && directed && frame && count && unsigned(frame->count)==count;
     }
+    bool runtimeHard=false;
+    bool needsRuntimeScene(unsigned count,bool legacy)const{
+        return runtimeHard && !legacy && needsHardScene(count,true);
+    }
     bool needsSolarScene(unsigned count,bool capture,bool engineSun)const{
         return capture && !engineSun && solarReady(count);
     }
@@ -119,11 +123,12 @@ struct Batch {
     int submitting = -1;
     unsigned short tags[Limit]{}; // CPU light index -> entity + 1, zero = unrelated
 
-    void begin(bool on,bool useLamps=false,bool useFire=false,bool useDirected=false) {
+    void begin(bool on,bool useLamps=false,bool useFire=false,bool useDirected=false,bool useHard=false) {
         impacts.clear();
         nextEvent=nullptr;events=nullptr;reported=acceptedEvents=0;
         solarAxis={};sky=nullptr;
         directed=on && useLamps && useFire && useDirected;
+        runtimeHard=directed && useHard;
         fire=on && useLamps && useFire;
         lamps=on && useLamps;surfaces=nullptr;
         frame = nullptr;
@@ -504,6 +509,8 @@ struct HardSummary {
 };
 struct Summary {
     HardSummary hard{};
+    // OR across contributing sources per sampled receiver, including fully dark lanes.
+    unsigned tested=0,occluded=0,modelBlocked=0,dynamicBlocker=0,guarded=0;
     unsigned compared=0, invalid=0, mismatch=0, positive=0;
     float peak=0, rgb[3]{};
     unsigned lane=0, ownerPlusOne=0;
@@ -544,7 +551,14 @@ struct Summary {
                 if (!(p.first[k]>=0 && p.first[k]<=p.clustered.rgb[k])) { ++invalid; return; }
             if (!(p.first[0]+p.first[1]+p.first[2]>0)) { ++invalid; return; }
         }
-        const unsigned hardWord=p.lamp.surfacePlusOne>>18;
+        const unsigned runtime=p.lamp.surfacePlusOne>>27;
+        if(((runtime&2) && !(runtime&1)) || ((runtime&12) && !(runtime&2))){++invalid;return;}
+        tested+=runtime&1;
+        occluded+=(runtime>>1)&1;
+        modelBlocked+=(runtime>>2)&1;
+        dynamicBlocker+=(runtime>>3)&1;
+        guarded+=(runtime>>4)&1;
+        const unsigned hardWord=(p.lamp.surfacePlusOne>>18)&511u;
         p.lamp.surfacePlusOne&=0x3ffffu;
         if((hardWord && !energy) || !hard.decode(hardWord,i,p.ownerPlusOne)){++invalid;return;}
         float lampEnergy=0;

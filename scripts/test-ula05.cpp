@@ -642,6 +642,35 @@ static void hardTest(){
     }
     b.begin(true,true,true,true);
     assert(!b.needsHardScene(1,true));
+    assert(!b.needsRuntimeScene(1,false));
+    b.begin(true,true,true,true,true);
+    assert(!b.needsRuntimeScene(1,false));
+    b.publish(frame);
+    assert(!b.needsRuntimeScene(0,false) && !b.needsRuntimeScene(2,false));
+    assert(!b.needsRuntimeScene(1,true)); // legacy shadows already own visibility
+    for(int i=0;i<18000;++i)assert(b.needsRuntimeScene(1,false));
+    b.begin(true,true,true,true);
+    b.publish(frame);
+    assert(!b.needsRuntimeScene(1,false) && b.needsHardScene(1,true));
+    b.begin(false);
+    assert(!b.runtimeHard && !b.needsRuntimeScene(1,false));
+    // Fully occluded lanes have zero direct energy and no first positive owner.
+    Summary live;
+    Pair dark{};
+    dark.clustered.ticket=dark.reference.ticket=2;
+    dark.lamp.surfacePlusOne=15u<<27;
+    live.add(dark,2,0);
+    assert(live.compared==1 && live.tested==1 && live.occluded==1 && live.modelBlocked==1 &&
+           live.dynamicBlocker==1 && !live.invalid && !live.positive && !live.hard.blocked);
+    dark.lamp.surfacePlusOne=16u<<27;
+    live.add(dark,2,1);
+    assert(live.guarded==1 && live.tested==1);
+    for(unsigned malformed:{2u,4u,8u}){
+        dark.lamp.surfacePlusOne=malformed<<27;
+        live.add(dark,2,2);
+    }
+    assert(live.invalid==3);
+    std::puts("ULA06B current AS, legacy bypass, reset and dark receiver flags PASS");
     // Validate both metadata halves on the same 80-byte lane.
     Pair p{{{1,0,0},2},{{1,0,0},2},{1,0,0},18,{{1,0,0},18},{{1,0,0},18|(28u<<18)}};
     Summary a,repeat;

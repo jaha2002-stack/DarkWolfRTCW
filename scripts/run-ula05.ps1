@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 Remove-Item Env:DARKWOLF_DEF005_LEGACY -ErrorAction SilentlyContinue
 Remove-Item Env:DARKWOLF_P04A -ErrorAction SilentlyContinue
-Write-Host 'ULA.06A NPC pairs. Assault F11. Keep NPCs alive. F12 at closed and open door. Turn away from door and NPCs, F12 twice 3s apart. Wait 5s. F9 Escape1. Turn away near a lit guard, F12 twice 3s apart. Wait 5s and exit normally.'
+Write-Host 'ULA.06B Hard ON. Assault lit door and NPC. Same view Home (Pairs) F12, End (Hard) F12. Open door F12, turn away F12. F9 Escape1 repeat Home/End near lit guard, walk 15s. Space captures 3s, wait 5s before map change or exit.'
 $results=Join-Path $root 'ula05-results'
 $prior=@(Get-ChildItem -LiteralPath $results -Filter '*-ULA05.zip' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 try {

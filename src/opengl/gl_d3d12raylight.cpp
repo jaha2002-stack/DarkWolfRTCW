@@ -2604,6 +2604,11 @@ static void P04Collect(){
         }
         D3D12_RANGE empty{0,0};a.cpu.resource->Unmap(0,&empty);
         if(a.directProbe){
+            sample("ula06b_tested_pixels",direct.tested);
+            sample("ula06b_blocked_pixels",direct.occluded);
+            sample("ula06b_skeletal_blocked",direct.modelBlocked);
+            sample("ula06b_dynamic_blocker",direct.dynamicBlocker);
+            sample("ula06b_guarded",direct.guarded);
             if(a.hardProbe){
                 const auto& h=direct.hard;
                 sample("ula06_ticket",ticket);
@@ -3119,6 +3124,7 @@ static bool ULA03EConsumer(){
     const auto& world=DW_Spatial::snapshot();
     if(!DW_Spatial::recover() || DW_Spatial::mode()!=1 || !world.count ||
        !e.dynamicLightsEnabled || !e.maxLights || state.constants.debugMode || e.debugEffect)return false;
+    if(DW_Direct::batch().needsRuntimeScene(world.count,e.shadowsEnabled && e.dynamicLightShadows))return true;
     const unsigned n=unsigned(state.cpuLights.size());
     if(n>256 || n>e.maxLights || world.count>n)return true;
     DW_Spatial::Sphere scene[256];
@@ -4271,6 +4277,62 @@ R"DXRHLSL(        p04Result.Store(dst+28,h.hit!=0u?1u:0u);
     }
 }
     // ULA06_BEGIN
+// Use nearest same-surface raster neighbours to estimate the geometric
+// normal. Reject depth discontinuities, degenerate edges and unrelated slots.
+float3 ULA06Edge(int2 pixel,int2 stepDir,float4 p,float3 n){
+    float3 edge=0;
+    float best=1e30;
+    [unroll] for(int signDir=-1;signDir<=1;signDir+=2){
+        int2 q=pixel+stepDir*signDir;
+        if(any(q<0) || any(q>=int2(gScreenSize.xy)))continue;
+        float4 v=gPositionTex.Load(int3(q,0));
+        if(asuint(v.w)!=asuint(p.w))continue;
+        float3 d=(v.xyz-p.xyz)*signDir;
+        float dd=dot(d,d);
+        if(dd>1e-10 && dd<best && abs(dot(d,n))<.65*sqrt(dd)){
+            best=dd;edge=d;
+        }
+    }
+    return edge;
+}
+float3 ULA06Normal(int2 pixel,float4 p,float3 n){
+    float3 x=ULA06Edge(pixel,int2(1,0),p,n);
+    float3 y=ULA06Edge(pixel,int2(0,1),p,n);
+    float3 g=cross(x,y);
+    float gg=dot(g,g);
+    if(!(gg>1e-12 && isfinite(gg)))return n;
+    g*=rsqrt(gg);
+    float c=dot(g,n);
+    return abs(c)>.65 ? (c<0?-g:g) : n;
+}
+// Hard opaque reference. Retain same-instance intersections and both faces.
+// Mask FF includes the personal world mesh. The view weapon is not a receiver.
+float ULA06Runtime(uint2 pixel,float4 pos,float3 n,float3 source,uint geo,
+                  inout float3 face,inout uint bits){
+    float3 p=pos.xyz;
+    float3 v=source-p;
+    float d=length(v);
+    float bias=clamp(max(max(abs(p.x),abs(p.y)),abs(p.z))*0.000001,.012,.05);
+    if(!all(isfinite(n)) || dot(n,n)<.5 || !isfinite(d) || d<=4*bias ||
+       d>max(gShadowMaxDistance,1.0)){bits|=16u;return 1;}
+    if(!any(face))face=ULA06Normal(int2(pixel),pos,n);
+    RayDesc ray;
+    ray.Origin=p+face*bias;
+    float3 delta=source-ray.Origin;
+    float len=length(delta);
+    ray.Direction=delta/len;
+    ray.TMin=.001;
+    ray.TMax=len-bias;
+    ShadowPayload h;h.hit=0x40000000u;
+    TraceRay(gSceneBVH,RAY_FLAG_FORCE_OPAQUE|RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,255u,0,1,0,ray,h);
+    bits|=1u;
+    if(!h.hit)return 1;
+    uint role=h.hit>>3;
+    bits|=2u;
+    if(geo==GEOMETRY_FLAG_SKELETAL)bits|=4u;
+    if(role==4u || role==8u || role==16u || role==32u)bits|=8u;
+    return 0;
+}
 uint ULA06TargetHit(float3 a,float3 dir,float stop){
     RayDesc ray;
     ray.Origin=a;ray.Direction=dir;ray.TMin=.001;ray.TMax=stop;
@@ -4577,6 +4639,8 @@ void RayGen()
     float3 lampRGB=0;
     uint lampFace=0;
     float3 hPos=0;bool hardOK=false;
+    float3 hardFace=0;
+    uint runtimeBits=0;
     if(probeDirect){
         p04Result.Store4(directOffset,uint4(0,0,0,ticket));
         p04Result.Store4(directOffset+48u,uint4(0,0,0,0));
@@ -4947,6 +5011,13 @@ R"DXRHLSL(    float cavity = ComputeCavity(pixel, worldPos, N);
                 float rawVisibility=-1;
                 if (ndl > 0.0001 && atten > 0.0)
                     shadow = PointLightShadow(worldPos, N, light, toCenter, dist, pixel, mask, pointLightBlockers,rawVisibility);
+    // ULA06_BEGIN
+    bool hard=(gIndependentAlbedoPad.y&0x30100000u)==0x30100000u && light.halfWidth>0 &&
+        i!=gCameraFillIndex && !firstPersonViewModel && geoFlag!=GEOMETRY_FLAG_UNLIT &&
+        (gShadowsEnabled==0 || gDynamicLightShadows==0);
+    [branch] if(hard && ndl>0 && atten>0 && intensity>0)
+        shadow=ULA06Runtime(pixel,positionSample,N,light.position,geoFlag,hardFace,runtimeBits);
+    // ULA06_END
                 debugShadow = min(debugShadow, shadow);
 )DXRHLSL",
 R"DXRHLSL(                float pointWeight = intensity * atten * ndl;
@@ -5002,6 +5073,9 @@ R"DXRHLSL(                float pointWeight = intensity * atten * ndl;
                 {
                     float energy = dot(max(light.color * pointWeight, 0.0), luminance);
                     mapLightEnergy += energy;
+    // ULA06_BEGIN
+    if(!hard)
+    // ULA06_END
                     mapShadowLoss += energy * (1.0 - shadow);
                 }
                 else if (gDebugEffect == 8 && i == gCameraFillIndex)
@@ -5091,6 +5165,7 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
         [branch] if(p04Pass==3u && hardOK && !firstPersonViewModel && geoFlag!=GEOMETRY_FLAG_UNLIT &&
                     (gIndependentAlbedoPad.y&0x20400000u)==0x20400000u)
             evidence=ULA06Hard(worldPos,N,hPos);
+        if(p04Pass==3u)lampFace|=runtimeBits<<27;
         lampFace|=evidence<<18;
         p04Result.Store4(directOffset,uint4(asuint(nativeRGB),ticket));
         p04Result.Store4(directOffset+48u,uint4(asuint(lampRGB),lampFace));
@@ -5761,6 +5836,11 @@ static bool DW_UploadCurrentLights(bool allowDirect)
         }
         if(hasEvents)pad[1]|=0x01000000u;
         if(direct.bound || direct.styles || direct.moving || direct.rockets || hasEvents)pad[1]|=0x10000000u;
+        const bool runtime=batch.needsRuntimeScene(worldSnapshot.count,effects.shadowsEnabled && effects.dynamicLightShadows)
+            && lighting.worldReady && (pad[1]&0x10000000u);
+        if(runtime)pad[1]|=0x00100000u;
+        QD3D12_P01Sample("ula06b_requested",batch.runtimeHard);
+        QD3D12_P01Sample("ula06b_active",runtime);
         if(hardCapture && lighting.worldReady && (pad[1]&0x10000000u))pad[1]|=0x00400000u;
         if(direct.bound && batch.fire)pad[1]|=0x08000000u;
         if(batch.directed && (direct.bound || due)){
@@ -5820,7 +5900,7 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             for(unsigned i=nativeCount;i<lighting.selectedSceneLightCount;++i)
                 data[i].intensity=lighting.selectedLights[i].intensity=0.f;
             added=0;
-            pad[1]&=~0x1fe00000u;
+            pad[1]&=~0x1ff00000u;
             direct.flashes=direct.blasts=0;
             direct.moving=direct.attached=direct.rockets=direct.bridged=0;
             direct.redStyles=direct.styles=direct.spots=0;

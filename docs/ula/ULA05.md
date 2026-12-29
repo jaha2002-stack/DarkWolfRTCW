@@ -683,3 +683,33 @@ Recovered means the target intersects despite the first-hit discrepancy.
 It cannot distinguish coplanarity from a closer neighbour. Require valid
 readbacks, zero unresolved cases and an exact unfiltered npc_from_light
 before considering ULA.06B. Inspect frame times and image separately.
+
+### ULA.06B · opaque hard reference for tagged native points
+
+Parent Pairs 6911d8c, Run 52453764457. All 113 first-hit discrepancies
+recovered on the same segments. Three exact source hits on hidden NPC
+surfaces occurred on Assault. Its normal frames deferred AS, unlike Escape1.
+Compare current BLAS/TLAS CPU time and GPU dispatch against Home on each map.
+
+The test cfg opts into dw_ula06b 1 with dw_ula05 4. End/F11 enables it,
+Home restores Pairs, F1 selects the protected route. Ordinary startup has
+no opt-in. Require a matching published scene and current AS. Upload retry
+clears the gate. Legacy dynamic shadow ownership disables this path.
+The mask admits the world player mesh, offscreen geometry and both faces.
+Self intersections beyond the origin offset remain eligible. Use the local
+position gradient on matching raster surfaces, falling back to the raster
+normal. Offset 0.012 to 0.05 world units, TMin 0.001 and stop before emitter.
+
+One binary ray per contributing tagged point on supported receivers.
+Diffuse and specular share visibility. Keep mapShadowLoss independent so
+ambient fill and the hybrid path are not attenuated again. Camera fill,
+first-person receivers, untagged lights, baked illumination, rectangular
+lights and sun keep their prior paths. Opaque reference only. Alpha cutouts,
+source housings, thin edges, acne, pose lag and GPU cost require inspection.
+
+ula06b_* pixel counters are OR flags per sampled clustered receiver across
+lights on the audit grid, including black results. Dynamic blocker denotes
+roles 4/8/16/32. Skeletal blocked identifies a receiver, not proof of
+same-object identity. ULA.06A first-positive probes run after visibility
+and can lose coverage on fully dark lanes. Check paired RGB, current AS,
+door, NPC, equipment and floor shadows, F1 and Home rollback and pacing.

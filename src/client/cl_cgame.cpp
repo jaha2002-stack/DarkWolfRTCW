@@ -1585,7 +1585,8 @@ void CL_CGameRendering( stereoFrame_t stereo ) {
     // after world submission. Keep the world tags through that clear.
     const bool directProfile=QD3D12_P01Enabled() && DW_ALDR::watch && profile.cluster==1 && profile.hdr;
     const int directMode=directProfile?Cvar_VariableIntegerValue("dw_ula05"):0;
-    DW_Direct::batch().begin(directMode>=1 && directMode<=4,directMode>=2,directMode>=3,directMode==4);
+    DW_Direct::batch().begin(directMode>=1 && directMode<=4,directMode>=2,directMode>=3,directMode==4,
+        directMode==4 && Cvar_VariableIntegerValue("dw_ula06b")==1);
     if(directProfile)QD3D12_P01Sample("ula05_directed_requested",directMode==4);
     if(directProfile)QD3D12_P01Sample("ula05_fire_requested",DW_Direct::batch().fire);
     if(directProfile)QD3D12_P01Sample("ula05_lamp_requested",DW_Direct::batch().lamps);

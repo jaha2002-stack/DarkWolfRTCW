@@ -72,3 +72,11 @@ RUN_ULA05.bat starts Assault in F11. F12 at closed/open door and twice
 facing away from live NPCs, 3s apart. Wait 5s, F9 Escape1, turn away near
 a lit guard, F12 twice 3s apart, wait 5s and exit normally.
 No visible shadow change. ULA.06B pending evidence and user acceptance.
+
+### P05 ULA.06B · research/p05-ula06b-hard
+
+Opt-in hard DXR for tagged direct points. Home Pairs / End Hard at the
+same camera, F12 for each. Assault lit door closed/open, then turn away.
+F9 Escape1 lit guard and equipment, repeat pair and walk 15s. Leave 3s
+between captures, wait 5s before map changes and exit. See docs/ula/ULA05.md.
+Pending hardware measurements and visual acceptance. No promotion.
