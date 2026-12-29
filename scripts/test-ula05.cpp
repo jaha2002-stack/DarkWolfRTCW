@@ -575,6 +575,35 @@ static void motionTest(){
     }
     std::puts("ULA05 mover, trajectory, interpolation, rocket reuse and 100ms boundary PASS");
 }
+#include "../src/renderer/dw_p04b.h"
+static void targetTest(){
+    using namespace DW_Direct;
+    static_assert(119808+64*sizeof(TargetResult)==DW_P04E2::segmentOffset(576));
+    struct Vertex { float xyz[3]; };
+    struct Mesh { std::vector<Vertex> verticesCpu;std::vector<unsigned> indicesCpu; };
+    struct Target {float origin[3],direction[3];} t{};
+    Mesh mesh{{{{0,0,0}},{{3,0,0}},{{0,3,0}}},{0,1,2}};
+    const float tr[]={0,0,1,2925, 1,0,0,2825, 0,1,0,160};
+    assert(DW_P04D::aim(t,mesh,tr,0));
+    assert(std::abs(t.origin[0]+.05f*t.direction[0]-2925)<.001f);
+    assert(t.origin[1]==2826 && t.origin[2]==161);
+    for(unsigned tag:{16u,32u}){
+        TargetSummary a;
+        unsigned id=(8557u<<6)|tag;
+        a.add({12,id,id,id,18,id},12,tag);
+        a.add({12,id,id,id,0,0},12,tag);
+        a.add({12,id,id,id+64,18,id+64},12,tag); // same role, wrong instance
+        a.add({12,id,0,id,0,0},12,tag);
+        a.add({12,0,0,0,0,0},12,tag);
+        a.add({10,id,id,id,0,0},12,tag); // stale ticket
+        a.add({12,id,id,id,0,id},12,tag);
+        a.add({12,id,id,id,0,0},12,48-tag);
+        assert(a.count==4 && a.both==2 && a.miss==1 && a.other==1);
+        assert(a.invalid==3 && a.lit==2 && a.lightHit==1);
+        assert(a.firstInstancePlusOne==8557 && a.firstLightPlusOne==18);
+    }
+    std::puts("ULA06 target transform, index, role, independent light ray and stale ticket PASS");
+}
 static void hardTest(){
     using namespace DW_Direct;
     static DW_ULA::Frame frame;
@@ -613,6 +642,7 @@ static void hardTest(){
     std::puts("ULA06 capture gate, offscreen tags, paired metadata and stale ticket PASS");
 }
 int main() {
+    targetTest();
     hardTest();
     motionTest();
     styleTest();

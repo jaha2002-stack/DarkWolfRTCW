@@ -2268,11 +2268,13 @@ struct P04Capture {
     QD3D12ProfileStamp stamp{};
     bool pending=false;
     unsigned auditTicket=0,phase=0;
-    bool hardProbe=false,directProbe=false,fireProbe=false,spotProbe=false,eventProbe=false,impactProbe=false;
+    bool targetProbe=false,hardProbe=false,directProbe=false,fireProbe=false,spotProbe=false,eventProbe=false,impactProbe=false;
     DW_ALDR::V solarRGB{}; // snapshot at submission, not the next map
 };
 static constexpr unsigned auditBytes=576*sizeof(DW_Spatial::Pair);
 static constexpr unsigned directBytes=auditBytes+576*sizeof(DW_Direct::Pair);
+static constexpr unsigned targetBytes=directBytes+64*sizeof(DW_Direct::TargetResult);
+static_assert(directBytes==119808 && targetBytes<=p04Bytes,"ULA06 readback tail");
 static_assert(auditBytes==73728 && directBytes<=p04Bytes,"ULA05 staging tail");
 // Extra SRV rows are bit masks, never counted as emitters.
 static constexpr unsigned ULA03Rows=3*32;
@@ -2520,7 +2522,7 @@ static void P04Collect(){
         const unsigned ticket=a.auditTicket;
         a.auditTicket=0;
         void* mapped=nullptr;
-        D3D12_RANGE range{0,a.directProbe ? directBytes : auditBytes};
+        D3D12_RANGE range{0,a.targetProbe ? targetBytes : a.directProbe ? directBytes : auditBytes};
         auto sample=[&](const char* k,double v){QD3D12_P01SampleAt(k,v,a.stamp);};
         if(FAILED(a.cpu.resource->Map(0,&range,&mapped))){sample("ula03a_map_error",1);return;}
         unsigned causes[DW_Provenance::Count]{},badCause=0;
@@ -2568,6 +2570,29 @@ static void P04Collect(){
                         pair.full.rgb[0],pair.full.rgb[1],pair.full.rgb[2]);
                 noted=true;
             }
+        }
+        if(a.targetProbe){
+            DW_Direct::TargetSummary brush,npc;
+            for(unsigned i=0;i<64;++i){
+                DW_Direct::TargetResult row;
+                std::memcpy(&row,static_cast<const unsigned char*>(mapped)+directBytes+i*sizeof(row),sizeof(row));
+                (i<32?brush:npc).add(row,ticket,i<32?16u:32u);
+            }
+            sample("ula06_target_invalid",brush.invalid+npc.invalid);
+            sample("ula06_target_miss",brush.miss+npc.miss);
+            sample("ula06_target_other",brush.other+npc.other);
+            sample("ula06_brush_targets",brush.count);
+            sample("ula06_npc_targets",npc.count);
+            sample("ula06_brush_both",brush.both);
+            sample("ula06_npc_both",npc.both);
+            sample("ula06_brush_in_range",brush.lit);
+            sample("ula06_npc_in_range",npc.lit);
+            sample("ula06_brush_from_light",brush.lightHit);
+            sample("ula06_npc_from_light",npc.lightHit);
+            sample("ula06_brush_instance_plus1",brush.firstInstancePlusOne);
+            sample("ula06_brush_light_plus1",brush.firstLightPlusOne);
+            sample("ula06_npc_instance_plus1",npc.firstInstancePlusOne);
+            sample("ula06_npc_light_plus1",npc.firstLightPlusOne);
         }
         D3D12_RANGE empty{0,0};a.cpu.resource->Unmap(0,&empty);
         if(a.directProbe){
@@ -3541,6 +3566,10 @@ void ShadowMiss(inout ShadowPayload payload)
 void ShadowClosestHit(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttributes attr)
 {
     // ULA06_BEGIN
+    if(payload.hit==0x20000000u){
+        payload.hit=((InstanceIndex()+1u)<<6)|(InstanceID()&63u);
+        return;
+    }
     if(payload.hit==0x40000000u){
         payload.hit=2u|((InstanceID()&63u)<<3);
         return;
@@ -4226,6 +4255,31 @@ R"DXRHLSL(        p04Result.Store(dst+28,h.hit!=0u?1u:0u);
         p04Result.Store(seg+44,p04Probe);
     }
 }
+    // ULA06_BEGIN
+uint ULA06TargetHit(float3 a,float3 dir,float stop){
+    RayDesc ray;
+    ray.Origin=a;ray.Direction=dir;ray.TMin=.001;ray.TMax=stop;
+    ShadowPayload h;h.hit=0x20000000u;
+    TraceRay(gSceneBVH,RAY_FLAG_FORCE_OPAQUE,127u,0,1,0,ray,h);
+    return h.hit;
+}
+void ULA06Target(uint lane,uint ticket){
+    Light t=gLights[3105u+lane];
+    uint dst=119808u+24u*lane;
+    uint f=0,r=0,s=0;
+    if(t.samples!=0u){
+        f=ULA06TargetHit(t.position,t.axisU,.1);
+        r=ULA06TargetHit(t.position+.1*t.axisU,-t.axisU,.1);
+        if(t.twoSided!=0u){
+            float3 v=t.position+.05*t.axisU-t.axisV;
+            float d=length(v);
+            if(d>.1)s=ULA06TargetHit(t.axisV,v/d,d+.05);
+        }
+    }
+    p04Result.Store4(dst,uint4(ticket,t.samples,f,r));
+    p04Result.Store2(dst+16u,uint2(t.twoSided,s));
+}
+    // ULA06_END
         // ULA03A_BEGIN
 // Audit each stationary page against a brute force radius test.
 // A missing position match is a routing observation, not proof of missing energy.
@@ -4475,6 +4529,8 @@ void RayGen()
     uint dstPair=(pixel.y*32u+pixel.x)*128u;
     // ULA05_BEGIN
     bool probeDirect=(p04Pass==3u || p04Pass==4u) && (gIndependentAlbedoPad.y&0x10000000u)!=0u;
+    [branch] if(p04Pass==3u && (gIndependentAlbedoPad.y&0x20600000u)==0x20600000u && dstPair<8192u)
+        ULA06Target(dstPair/128u,ticket);
     uint directOffset=73728u+80u*(dstPair/128u)+(p04Pass==4u?16u:0u);
     float3 nativeRGB=0;
     uint evidence=0;
@@ -4560,7 +4616,8 @@ void RayGen()
             p04Result.Store4(P04Offset(pixel),uint4(state,raster,asuint(dist),p04Probe));
         }
     }
-    uint route=0u;
+)DXRHLSL",
+R"DXRHLSL(    uint route=0u;
     if(p04Pass==3u){
         float3 pos=gPositionTex.Load(int3(pixel,0)).xyz;
         uint4 dense=0;
@@ -4581,8 +4638,7 @@ void RayGen()
         return;
     }
 
-)DXRHLSL",
-R"DXRHLSL(    float3 baseAlbedo = albedoSample.rgb;
+    float3 baseAlbedo = albedoSample.rgb;
     float4 positionSample = gPositionTex.Load(int3(pixel, 0));
     float3 worldPos = positionSample.xyz;
     float3 N = normalize(gNormalTex.Load(int3(pixel, 0)).xyz);
@@ -5726,7 +5782,7 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             for(unsigned i=nativeCount;i<lighting.selectedSceneLightCount;++i)
                 data[i].intensity=lighting.selectedLights[i].intensity=0.f;
             added=0;
-            pad[1]&=~0x1fc00000u;
+            pad[1]&=~0x1fe00000u;
             direct.flashes=direct.blasts=0;
             direct.moving=direct.attached=direct.rockets=direct.bridged=0;
             direct.redStyles=direct.styles=direct.spots=0;
@@ -5863,6 +5919,56 @@ static bool DW_UploadCurrentLights(bool allowDirect)
                 dst.axisU={tri.b[0]-tri.a[0],tri.b[1]-tri.a[1],tri.b[2]-tri.a[2]};
                 dst.axisV={tri.c[0]-tri.a[0],tri.c[1]-tri.a[1],tri.c[2]-tri.a[2]};
                 dst.radius=tri.emitter?1.f:0.f;
+            }
+        }
+        // Reserve only unused rows. Never overwrite a world or solar record.
+        if(pad[1]&0x00400000u){
+            constexpr unsigned first=auditRows-64;
+            static_assert(first==3105,"ULA06 target SRV base");
+            const auto& sc=g_glRaytracingScene;
+            const bool valid=end<=first && sc.activeInstanceCount==sc.activeInstanceIndices.size() &&
+                sc.activeInstanceCount==sc.cpuInstanceDescs.size() && sc.activeInstanceCount<(1u<<26);
+            QD3D12_P01Sample("ula06_target_ready",valid);
+            if(valid){
+                std::memset(rows+first,0,64*sizeof(*rows));
+                unsigned used[2]{},available[2]{};
+                for(unsigned i=0;i<sc.activeInstanceCount;++i){
+                    const auto& desc=sc.cpuInstanceDescs[i];
+                    const unsigned tag=desc.InstanceID&63u;
+                    if(tag!=16 && tag!=32)continue;
+                    const unsigned group=tag==32;
+                    ++available[group];
+                    if(used[group]>=32 || !(desc.InstanceMask&127))continue;
+                    const int index=sc.activeInstanceIndices[i];
+                    if(index<0 || size_t(index)>=sc.instances.size())continue;
+                    const auto& inst=sc.instances[index];
+                    const auto* mesh=glRaytracingFindMeshConst(inst.descCpu.meshHandle);
+                    P04DTarget t{};
+                    if(!mesh || !mesh->blasBuilt || !inst.cachedActive || inst.cachedBlasGpuVA!=desc.AccelerationStructure ||
+                       !DW_P04D::aim(t,*mesh,desc.Transform[0],0))continue;
+                    auto& dst=rows[first+32*group+used[group]++];
+                    dst.position={t.origin[0],t.origin[1],t.origin[2]};
+                    dst.axisU={t.direction[0],t.direction[1],t.direction[2]};
+                    dst.samples=((i+1)<<6)|tag;
+                    float nearest=1.e30f;
+                    for(unsigned j=0;j<nativeCount;++j){
+                        const auto& l=rows[j];
+                        if(l.type!=GL_RAYTRACING_LIGHT_TYPE_POINT || l.halfWidth<=0 || l.intensity<=0 ||
+                           !(l.color.x>0 || l.color.y>0 || l.color.z>0))continue;
+                        const float x=t.origin[0]+.05f*t.direction[0]-l.position.x;
+                        const float y=t.origin[1]+.05f*t.direction[1]-l.position.y;
+                        const float z=t.origin[2]+.05f*t.direction[2]-l.position.z;
+                        const float d=x*x+y*y+z*z,r=l.radius*effects.dynamicLightRadiusScale;
+                        if(d>.01f && d<r*r && d<nearest){
+                            nearest=d;dst.axisV=l.position;dst.twoSided=unsigned(l.halfWidth);
+                        }
+                    }
+                }
+                QD3D12_P01Sample("ula06_brush_available",available[0]);
+                QD3D12_P01Sample("ula06_npc_available",available[1]);
+                QD3D12_P01Sample("ula06_targets_issued",used[0]+used[1]);
+                pad[1]|=0x00200000u;
+                end=auditRows;
             }
         }
         return sendRows(rows,end,true);
@@ -6864,7 +6970,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
         barrier.Transition.StateBefore=D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         barrier.Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
         p04cl->ResourceBarrier(1,&barrier);
-        p04cl->CopyBufferRegion(p04.cpu.resource.Get(),0,p04.gpu.resource.Get(),0,ticket?(directProbe?directBytes:auditBytes):p04Bytes);
+        p04cl->CopyBufferRegion(p04.cpu.resource.Get(),0,p04.gpu.resource.Get(),0,ticket?(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x00200000u?targetBytes:directProbe?directBytes:auditBytes):p04Bytes);
         std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
         p04cl->ResourceBarrier(1,&barrier);
     }
@@ -7049,6 +7155,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
             const auto& solar=*DW_Direct::batch().sky;
             for(int k=0;k<3;++k)p04.solarRGB[k]=solar.rgb[k]*solar.strength;
         }
+        p04.targetProbe=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x00200000u)!=0;
         p04.hardProbe=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x00400000u)!=0;
         p04.impactProbe=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x00800000u)!=0;
         p04.eventProbe=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x01000000u)!=0;

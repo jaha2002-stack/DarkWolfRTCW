@@ -1,8 +1,8 @@
-name: DarkWolf P05 ULA06 Hard Visibility Win64
+name: DarkWolf P05 ULA06 Offscreen Occluders Win64
 
 on:
   push:
-    branches: [research/p05-ula06-visibility]
+    branches: [research/p05-ula06-occluders]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -710,7 +710,7 @@ jobs:
       - name: ULA.04A scheduling, resource replay, ULA.03E visibility, WARP HDR and ULA.05 sky
         shell: cmd
         run: scripts\test-ula03.cmd
-      - name: ULA06 hard visibility, moving lights, lightstyle, grenade impact, transient lifetimes, directed sources, fire time, crossing cards, cage links, runtime identity, direct RGB and fallback
+      - name: ULA06 targeted occluders, hard visibility, moving lights, lightstyle, grenade impact, transient lifetimes, directed sources, fire time, crossing cards, cage links, runtime identity, direct RGB and fallback
         shell: cmd
         run: scripts\test-ula05.cmd
       - name: Verify evidence splitting without starting the game
@@ -794,10 +794,10 @@ jobs:
             if ($issues.Count) {throw 'Invalid PowerShell script'}
           }
           $readme = @'
-          P05 ULA.06A hard visibility diagnostics on Assault. Protected P04U Run 52080745692. No promotion.
+          P05 ULA.06A targeted occluders on Assault. Protected P04U Run 52080745692. No promotion.
           Extract into a separate copy with original game data. Keep all DLLs together. Launch RUN_ULA05.bat.
-          Assault starts in F11. Aim at a lit wall near a doorway. F12 twice without moving, 3 seconds apart.
-          Turn away, return to the same view and press F12. Walk 20 seconds without captures. No visible shadow change expected.
+          Assault starts in F11. Keep nearby NPCs alive. Near a doorway face the closed door and press F12.
+          Open it and press F12. Turn away from the NPCs and the door, then press F12 twice 3s apart. Wait 5s before exiting.
           Exit normally. Inspect ula05-results. For large ZIPs use all numbered files from the matching .parts folder.
           F1 = accepted P04U routing. F2 = native points. F3 = cage links. F4 = F3 plus subtle game-time fire modulation, bake preserved. No new ULA.06 shadows or global brightness change expected.
           '@
@@ -808,12 +808,12 @@ jobs:
           $manifest['base'] = '145dc686278ae14b275eb47907b7a967a4e9b3cb'
           $manifest['candidateSourceRun'] = '52080745692'
           $manifest['candidateSourceCommit'] = 'ba485387e671ae32159db97a42ba7e773ccc94c7'
-          $manifest['stage'] = 'P05-ULA06-Visibility'
+          $manifest['stage'] = 'P05-ULA06-Occluders'
           $manifest['generatedFiles'] = $materialized
           foreach ($path in $materialized) {
             if ((Get-FileHash -LiteralPath $path).Hash -ne $manifest.materializedSources[$path]) { throw "Materialized hash mismatch $path" }
           }
-          $manifest['profile'] = 'F1 OFF, F2 dw_ula05 1, F3 dw_ula05 2, F4 dw_ula05 3, F11 dw_ula05 4 + F12 ULA06 visibility, moving lights, lightstyles, grenade impacts and F12 sun, registry 2, cluster 1, guarded HDR, 75 FPS target'
+          $manifest['profile'] = 'F1 OFF, F2 dw_ula05 1, F3 dw_ula05 2, F4 dw_ula05 3, F11 dw_ula05 4 + F12 ULA06 targeted occluders, moving lights, lightstyles, grenade impacts and F12 sun, registry 2, cluster 1, guarded HDR, 75 FPS target'
           $manifest['protectedRun'] = '52080745692'
           $manifest['runId'] = $env:GITHUB_RUN_ID
           $manifest['promotion'] = $false
@@ -845,7 +845,7 @@ jobs:
         id: candidate
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P05-ULA06-Visibility-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA06-Occluders-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/ULA05/
           if-no-files-found: error
       - name: Retrieve the uploaded candidate for independent comparison
@@ -864,7 +864,7 @@ jobs:
         if: steps.retrieve.outcome == 'failure'
         uses: actions/download-artifact@v4
         with:
-          name: DarkWolf-P05-ULA06-Visibility-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA06-Occluders-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/P05-retry/
       - name: Verify downloaded artifact against stage and checksum list
         shell: pwsh

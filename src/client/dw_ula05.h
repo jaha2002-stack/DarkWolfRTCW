@@ -416,6 +416,39 @@ struct Pair {
 static_assert(sizeof(Pair)==80,"ULA05 probe layout");
 // ULA.06A. Clustered lamp metadata has 14 spare bits. The independent
 // reference keeps its existing solar flags. No change to the UAV stride.
+// F12 probes are separate from visible receiver statistics. Compare the
+// exact TLAS index and P03 role, not merely any opaque intersection.
+struct TargetResult {
+    unsigned ticket,expected,forward,reverse,ownerPlusOne,fromLight;
+};
+static_assert(sizeof(TargetResult)==24,"ULA06 target UAV stride");
+struct TargetSummary {
+    unsigned firstInstancePlusOne=0,firstLightPlusOne=0;
+    unsigned count=0,both=0,miss=0,other=0,lit=0,lightHit=0,invalid=0;
+    void add(const TargetResult& t,unsigned ticket,unsigned tag){
+        if(!ticket || t.ticket!=ticket){++invalid;return;}
+        if(!t.expected){
+            if(t.forward || t.reverse || t.ownerPlusOne || t.fromLight)++invalid;
+            return;
+        }
+        if((t.expected&63u)!=tag || !(t.expected>>6) ||
+           t.ownerPlusOne>DW_Events::limit+ImpactPlan::capacity ||
+           (!t.ownerPlusOne && t.fromLight)){++invalid;return;}
+        ++count;
+        if(t.forward==t.expected && t.reverse==t.expected)++both;
+        else if(!t.forward || !t.reverse)++miss;
+        else ++other;
+        if(t.ownerPlusOne){
+            ++lit;
+            if(t.fromLight==t.expected){
+                ++lightHit;
+                if(lightHit>1)return;
+                firstInstancePlusOne=t.expected>>6;
+                firstLightPlusOne=t.ownerPlusOne;
+            }
+        }
+    }
+};
 struct HardSummary {
     unsigned clear=0,blocked=0,invalid=0,range=0,asymmetric=0;
     unsigned offBrush=0,hiddenNPC=0,brush=0,personal=0;
