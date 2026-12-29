@@ -107,3 +107,14 @@ AUTO takes up to four thumbnails per process. No manual capture required.
 See docs/ula/ULA05.md for assumptions, source masks and telemetry.
 Hardware timing and visible moving silhouettes are still required.
 Keep ULA.06C blocked. No promotion.
+
+### P05 ULA.06B · research/p05-ula06b-receivers
+
+One combined candidate after SUNLIGHT Run 52497432669. Includes sparse
+lamp and fire controls, RGB solar visibility and skeletal receiver checks.
+Launch RUN_ULA05.bat. Play near NPCs in sunlight on Assault and shoot near
+cover. F9 opens Escape1 for grilles, fire and doors. Insert opens Crypt2
+for torches. F8 retains Factory. Exit normally and send the ZIP from
+ula05-results. No manual captures or separate diagnostic run. Check
+docs/ula/ULA05.md before acceptance. Keep P04U Run 52080745692 protected.
+ULA.06B remains open. No ULA.06C, merge or Promotion.

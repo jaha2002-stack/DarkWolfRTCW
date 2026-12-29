@@ -15,6 +15,7 @@ struct Point {
     float intensity;
     RGB axisU{},axisV{};
     float halfWidth=0, persistant=0, skipLegacyShadow=0, halfHeight=0;
+    unsigned twoSided=0;
 };
 Point point(const DW_ULA::Source& s) {
     return {{s.origin[0],s.origin[1],s.origin[2]},s.radius,{s.color[0],s.color[1],s.color[2]},1};
@@ -191,7 +192,58 @@ static void fireTest(){
     check(run(300,5,true),on.x,on.y,on.z); // owner re-created
     std::puts("ULA05 fire cross, ambiguity, time, range, replay, duplicate and RGB PASS");
 }
+static void directedFireTest(){
+    using namespace DW_ALDR;
+    World w;Candidate g{};Evidence e{};
+    g.family=Fire;g.crossed=true;g.faces=2;g.first=867;g.anchor={558,448,-450};
+    g.material="textures/sfx/xflame2_2500_nolick";g.shaderHash=5962287219757108919ull;
+    e.valid=e.located=e.steady=e.aimed=true;e.index=1307;e.target="t391";
+    e.p={548,448,-439};e.end={380,316,-532};e.axis={-.720976949f,-.566481888f,-.399112225f};
+    e.radius=300;e.width=64;e.rgb={1,.615686f,.235294f};
+    assert(directedFlame(g,e));
+    // Second shader, near the 20-unit ownership boundary in Escape1.
+    auto torch=g;auto aimed=e;
+    torch.material="textures/sfx/xflame2_1750_nolick";torch.shaderHash=1701640367652575787ull;
+    torch.first=1168;torch.anchor={1664,286,-646};
+    aimed.p={1664,272,-660};aimed.rgb={1,.501961f,0};aimed.radius=150;
+    aimed.target="t1023";aimed.index=1438;aimed.end={1660,196,-650};
+    aimed.axis={-.052110907f,-.990107238f,.130277261f};
+    assert(directedFlame(torch,aimed));
+    torch.anchor[2]+=1;
+    assert(!directedFlame(torch,aimed));
+    for(int k=0;k<7;++k){
+        auto bad=g;auto row=e;
+        if(!k)bad.shaderHash++;
+        if(k==1)bad.crossed=false;
+        if(k==2)row.aimed=false;
+        if(k==3)row.rgb[2]=1;
+        if(k==4)row.p[0]+=40;
+        if(k==5)row.rgb[1]=std::numeric_limits<float>::quiet_NaN();
+        if(k==6)row.located=false;
+        assert(!directedFlame(bad,row));
+    }
+    w.entities.push_back(e);w.groups.push_back(g);
+    auto ambiguous=w;ambiguous.groups.push_back(g);ambiguous.indexFire();ambiguous.indexDirected();
+    assert(!ambiguous.fixtureFor(e.index).flameCard && ambiguous.fixtureFor(e.index).outer>0);
+    w.indexFire();w.indexDirected();
+    auto fx=w.fixtureFor(e.index);
+    assert(fx.flameCard==868 && fx.outer>0 && !fx.fireSeed && !fx.face);
+    DW_ULA::Source src{77,{548,448,-439},300,{1,.615686f,.235294f}};
+    static Fixture links[DW_ULA::Capacity];links[77]=fx;
+    static DW_ULA::Registry<DW_ULA::Capacity> reg;static DW_ULA::Frame frame;
+    assert(reg.publish(&src,1,1,0,frame));
+    for(bool hard:{false,true}){
+        auto& b=DW_Direct::batch();b.begin(true,true,true,true,hard);
+        tag(1,77);b.publish(frame,links);
+        DW_Direct::Routing route;Point p=point(src);route.bind(b,1,p);
+        assert(route.spots==1 && !route.fires && route.directedFires==unsigned(hard));
+        assert(p.twoSided==(hard?868:0) && p.axisV.z==e.axis[2] && p.halfHeight==fx.outer);
+        assert(p.radius==300 && p.axisU.y==src.color[1]);
+    }
+    std::puts("ULA06B directed fire identity, ambiguity, spot preservation and rollback PASS");
+}
 static void directedTest(){
+    directedFireTest();
     using namespace DW_Direct;
     using namespace DW_ALDR;
     World w;

@@ -2543,6 +2543,7 @@ static void P04Collect(){
             screen.width==a.auditWidth && screen.height==a.auditHeight;
         unsigned modelChanges=0,blockerChanges=0,within[2]{},facing[2]{},blocked[2]{};
         DW_Direct::SourceContrast sources{};
+        unsigned witness[7]{},selfChanged=0,proxyChanged=0;
         bool noted=false,example=false;unsigned peakLane=0,peakSource=0;
         for(unsigned i=0;i<576;++i){
             DW_Spatial::Pair pair;
@@ -2560,6 +2561,8 @@ static void P04Collect(){
                     facing[j]+=(probe.ownerPlusOne>>(23+j))&1u;
                     blocked[j]+=(kinds>>(2+j))&1u;
                 }
+                const unsigned proof=probe.ownerPlusOne>>25;
+                for(unsigned j=0;j<7;++j)witness[j]+=(proof>>j)&1u;
                 probe.ownerPlusOne&=65535u;
                 direct.add(probe,ticket,i);
                 if(a.control){
@@ -2576,6 +2579,8 @@ static void P04Collect(){
                     const unsigned flags=probe.lamp.surfacePlusOne>>27;
                     if(contrast.changed>before){
                         sources.add(kinds,contrast.strong>oldStrong);
+                        selfChanged+=(proof&12u)!=0;
+                        proxyChanged+=(proof&64u)!=0;
                         modelChanges+=(flags&4)!=0;
                         blockerChanges+=(flags&8)!=0;
                         if(staged)screen.record(i,ticket,a.hardProbe,pair.reference,lane.display,kinds);
@@ -2669,6 +2674,15 @@ static void P04Collect(){
                     (!direct.tested && a.stamp.frame>750?32u:0u);
                 if(contrast.bad || direct.invalid)flags=64;
                 sample("ula06b_triggers",flags);
+                sample("ula06b_receiver_unresolved",witness[0]);
+                sample("ula06b_near_hit",witness[1]);
+                sample("ula06b_self_sun",witness[2]);
+                sample("ula06b_self_local",witness[3]);
+                sample("ula06b_other_instance",witness[4]);
+                sample("ula06b_model_proxy",witness[5]);
+                sample("ula06b_proxy_blocked",witness[6]);
+                sample("ula06b_self_changed",selfChanged);
+                sample("ula06b_proxy_changed",proxyChanged);
                 sample("ula06b_sun_strong",sources.strong[0]);
                 sample("ula06b_muzzle_strong",sources.strong[1]);
                 sample("ula06b_lamp_inside",within[0]);
@@ -4154,7 +4168,7 @@ float3 P02AcceptedLook(float3 c){
 // no extra Lambert 1/pi and no blanket removal of persistent emitters.
 // A single baked baseline, one diffuse increment, one specular increment.
 float3 P02CalibratedRadiance(float3 baseCode,float3 lighting,float3 specular,
-                             float cavityFactor,float visibility,float legacyWeight){
+                             float cavityFactor,float3 visibility,float legacyWeight){
     float rtWeight=1.0-saturate(legacyWeight);
     float3 base=baseCode*(saturate(legacyWeight)*visibility);
     float3 local=baseCode*max(lighting,0.0)*(rtWeight*cavityFactor);
@@ -4401,6 +4415,35 @@ float3 ULA06Normal(int2 pixel,float4 p,float3 n){
 }
 // Hard opaque reference. Retain same-instance intersections and both faces.
 // Mask FF includes the personal world mesh. The view weapon is not a receiver.
+// Sparse proof on an opaque skeletal receiver. Identify the live
+// instance from both sides of the raster hit, then require a separated
+// closest blocker on the same TLAS instance. No primary ray exclusions.
+bool ULA06ProxySurface(uint semantic,uint optical,float3 base,float4 layer){
+    // Both material policies must allow the fallback. Require the exact
+    // opaque reset value from P02AtmosOutput, before overlay composition.
+    return semantic!=10u && semantic!=11u && semantic!=14u &&
+           optical!=10u && optical!=11u && optical!=14u &&
+           all(isfinite(base)) && all(base>=0) && all(base<=1.001) &&
+           all(layer==float4(0,0,0,1));
+}
+uint ULA06Index(float3 p,float3 L,float stop,uint mask){
+    RayDesc ray;
+    ray.Origin=p;ray.Direction=L;ray.TMin=.001;ray.TMax=stop;
+    ShadowPayload h;h.hit=0x20000000u;
+    TraceRay(gSceneBVH,RAY_FLAG_FORCE_OPAQUE,mask,0,1,0,ray,h);
+    return h.hit;
+}
+uint ULA06Witness(float3 p,float3 origin,float3 L,float stop,bool sun){
+    float3 v=gCameraPos.xyz-p;
+    if(dot(v,v)<.01 || stop<=.1)return 0;
+    v=normalize(v);
+    uint a=ULA06Index(p+.04*v,-v,.08,2u);
+    if(!a || a!=ULA06Index(p-.04*v,v,.08,2u))return 512u;
+    if(ULA06Index(origin,L,.1,255u))return 1024u;
+    uint b=ULA06Index(origin,L,stop,255u);
+    if(!b)return 512u;
+    return b==a?(sun?2048u:4096u):8192u;
+}
 float ULA06Runtime(uint2 pixel,float4 pos,float3 n,float3 source,uint geo,
                   inout float3 face,inout uint bits){
     float3 p=pos.xyz;
@@ -5184,12 +5227,14 @@ R"DXRHLSL(                    gOutputTex[pixel]=float4(1,0,1,1);return;
                 if (ndl > 0.0001 && atten > 0.0)
                     shadow = PointLightShadow(worldPos, N, light, toCenter, dist, pixel, mask, pointLightBlockers,rawVisibility);
     // ULA06_BEGIN
+    bool flamePoint=light.halfHeight<0 ||
+        (light.halfHeight>0 && light.halfHeight<1 && light.twoSided!=0);
     if(p04Pass==3u && light.halfWidth>0 && !firstPersonViewModel && geoFlag!=GEOMETRY_FLAG_UNLIT){
-        uint group=light.halfHeight>=1?1u:light.halfHeight<0?2u:0u;
+        uint group=light.halfHeight>=1?1u:flamePoint?2u:0u;
         blockedKinds|=group<<5;
         if(ndl>0 && atten>0 && intensity>0)blockedKinds|=group<<7;
     }
-    bool isolate=(p04Pass==7u && light.halfHeight>=1) || (p04Pass==8u && light.halfHeight<0);
+    bool isolate=(p04Pass==7u && light.halfHeight>=1) || (p04Pass==8u && flamePoint);
     bool hard=p04Pass!=6u && !isolate && (gIndependentAlbedoPad.y&0x30100000u)==0x30100000u && light.halfWidth>0 &&
         i!=gCameraFillIndex && !firstPersonViewModel && geoFlag!=GEOMETRY_FLAG_UNLIT &&
         (gShadowsEnabled==0 || gDynamicLightShadows==0);
@@ -5236,9 +5281,15 @@ R"DXRHLSL(                float pointWeight = intensity * atten * ndl;
                     // Only tagged direct lights. The full pass bypasses the grid.
                     light.color=submittedRGB;
                     if(hard && shadow==0 && pointWeight>0 && any(submittedRGB>0)){
+                        [branch] if(p04Pass==3u && geoFlag==GEOMETRY_FLAG_SKELETAL && !(blockedKinds&4096u)){
+                            float bias=clamp(max(max(abs(worldPos.x),abs(worldPos.y)),abs(worldPos.z))*1.e-6,.012,.05);
+                            float3 origin=worldPos+hardFace*bias;
+                            float3 v=light.position-origin;
+                            blockedKinds|=ULA06Witness(worldPos,origin,normalize(v),length(v)-bias,false);
+                        }
                         uint owner=uint(light.halfWidth);
                         blockedKinds|=owner>2048u && owner<=4096u?2u:
-                            (light.halfHeight>=1?4u:light.halfHeight<0?8u:16u);
+                            (light.halfHeight>=1?4u:flamePoint?8u:16u);
                     }
                     if(probeDirect && nativePoint){
                         if(p04Pass==3u && !any(nativeRGB) && any(contribution>0.0))
@@ -5362,13 +5413,13 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
         p04Result.Store4(directOffset+48u,uint4(asuint(lampRGB),lampFace));
     }
     // ULA05_END
-    float mapVisibility = 1.0 - saturate(mapShadowLoss / max(mapLightEnergy + ambientEnergy, 0.001));
+    float3 mapVisibility = 1.0 - saturate(mapShadowLoss / max(mapLightEnergy + ambientEnergy, 0.001));
     if (gDebugEffect == 8)
     {
         // Raw diagnostic channels. Zero energy identifies a pixel with no coverage.
         float ambientFillEnergy = dot(max(ambientFill, 0.0), luminance);
         float fillEnergy = pointFillEnergy + ambientFillEnergy;
-        float fillVisibility = (ambientFillEnergy > 0.0) ? mapVisibility : pointFillVisibility;
+        float fillVisibility = (ambientFillEnergy > 0.0) ? mapVisibility.x : pointFillVisibility;
         float shadowMask = (mapLightEnergy > 0.0) ? saturate(1.0 - mapShadowLoss / mapLightEnergy) : 0.0;
         gOutputTex[pixel] = float4(mapLightEnergy / (1.0 + mapLightEnergy), shadowMask,
                                   fillEnergy / (1.0 + fillEnergy), fillVisibility);
@@ -5387,7 +5438,7 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
             else {
                 selection.y=ULA03EVisibility(worldPos,N,gLights[1120u+selection.x].position,
                     (gIndependentAlbedoPad.y&0x20000000u)!=0u,gShadowBias,gShadowMaxDistance);
-                exchange=ULA03EFactor(selection.y,best,mapLightEnergy+ambientEnergy,mapVisibility);
+                exchange=ULA03EFactor(selection.y,best,mapLightEnergy+ambientEnergy,mapVisibility.x);
             }
         }
         if(p04Pass==3u)p04Result.Store4(dstPair+112u,selection);
@@ -5408,16 +5459,34 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
     if(replaceDiffuse){
         specularAccum+=surfaceCode*directDiffuse*(lerp(1.0,cavity,.35)*microShadow*ao*
             (geoFlag==GEOMETRY_FLAG_SKELETAL?1.05:1.0));
+    }
+    // Tagged opaque animated surfaces can lack an independent texture
+    // companion. Use only their own raster response as a conservative
+    // proxy. No fallback for glass, cutouts, fog layers or the view gun.
+    bool modelProxy=false;
+    [branch] if(runtimeProfile && !replaceDiffuse && tagged && !fixedFog &&
+                gIndependentAlbedo!=0 && geoFlag==GEOMETRY_FLAG_SKELETAL &&
+                (gIndependentAlbedoPad.y&0x02000000u) && gSunEnabled==0)
+        modelProxy=ULA06ProxySurface(semantic,materialClass,baseAlbedo,gAtmosphereTex.Load(int3(pixel,0)));
+    if(modelProxy){surfaceCode=baseAlbedo;blockedKinds|=16384u;}
+    if(replaceDiffuse || modelProxy){
         float cosine=saturate(dot(N,gSunDirection.xyz));
         [branch] if(p04Pass!=6u && (gIndependentAlbedoPad.y&0x02000000u) &&
-                    gSunEnabled==0 && cosine>0 && mapVisibility==1 && all(isfinite(worldPos))){
+                    gSunEnabled==0 && cosine>0 && all(mapVisibility==1) && all(isfinite(worldPos))){
             if(!any(hardFace))hardFace=ULA06Normal(int2(pixel),positionSample,N);
             [branch] if(ULA06SunBlocked(worldPos,hardFace,gSunDirection.xyz)){
-                float predicted=dot(surfaceCode*gSunColor.rgb,luminance)*cosine;
-                float baseline=dot(expCandidate?foggedCode:calibratedBase,luminance);
-                float share=min(.6,predicted/max(baseline,1.0/255.0));
+                // Limit removal independently per channel. A warm sun
+                // must not remove the same fraction of cool indirect light.
+                float3 predicted=surfaceCode*gSunColor.rgb*cosine;
+                float3 baseline=expCandidate?foggedCode:calibratedBase;
+                float3 share=clamp(predicted/max(baseline,1.0/255.0),0,.6);
                 mapVisibility=1.0-share;
-                if(share>0)blockedKinds|=1u;
+                if(any(share>0))blockedKinds|=1u;
+                if(modelProxy)blockedKinds|=32768u;
+                [branch] if(p04Pass==3u && geoFlag==GEOMETRY_FLAG_SKELETAL){
+                    float bias=clamp(max(max(abs(worldPos.x),abs(worldPos.y)),abs(worldPos.z))*1.e-6,.012,.05);
+                    blockedKinds|=ULA06Witness(worldPos,worldPos+hardFace*bias,gSunDirection.xyz,131072,true);
+                }
             }
         }
     }
@@ -6132,7 +6201,7 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             direct.flashes=direct.blasts=0;
             direct.moving=direct.attached=direct.rockets=direct.bridged=0;
             direct.redStyles=direct.styles=direct.spots=0;
-            direct.bound=direct.lamps=direct.fires=0;
+            direct.bound=direct.lamps=direct.fires=direct.directedFires=0;
             written=count;
             if(!glRaytracingMapCopy(lighting.lightBuffer.resource.Get(),data,count*sizeof(*data)))return false;
             QD3D12_P01Sample("ula05_retry_original",1);
@@ -6175,6 +6244,7 @@ static bool DW_UploadCurrentLights(bool allowDirect)
             QD3D12_P01Sample("ula05_lamp_uploaded",direct.lamps);
             QD3D12_P01Sample("ula05_spot_uploaded",direct.spots);
             QD3D12_P01Sample("ula05_fire_uploaded",direct.fires);
+            QD3D12_P01Sample("ula06b_flame_spots",direct.directedFires);
         }
         if(written)std::memcpy(prior,data,written*sizeof(*data));
         lighting.residentRows=(std::max)(lighting.residentRows,count);
@@ -7320,7 +7390,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
         for(unsigned i=0;i<g_glRaytracingLighting.selectedSceneLightCount;++i){
             const auto& row=g_glRaytracingLighting.selectedLights[i];
             if(row.halfWidth>0 && row.intensity>0 && row.type==GL_RAYTRACING_LIGHT_TYPE_POINT)
-                available|=(row.halfWidth>2048 && row.halfWidth<=4096)?2u:row.halfHeight>=1?4u:row.halfHeight<0?8u:16u;
+                available|=(row.halfWidth>2048 && row.halfWidth<=4096)?2u:row.halfHeight>=1?4u:(row.halfHeight<0 || (row.halfHeight>0 && row.twoSided))?8u:16u;
         }
         static unsigned mixedSerial=0;
         p04.fixture=DW_Direct::fixturePass(available,mixedSerial);

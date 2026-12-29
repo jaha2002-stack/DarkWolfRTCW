@@ -351,6 +351,7 @@ struct Routing {
     }
     unsigned bound=0, duplicates=0, fallback=0;
     DW_ULA::LightID first{};
+    unsigned directedFires=0;
     unsigned lamps=0,firstLamp=0,firstSurface=0;
     unsigned spots=0,firstSpot=0;
     unsigned fires=0,firstFire=0,fireFace=0,fireSeed=0;
@@ -415,6 +416,11 @@ struct Routing {
                 const auto& axis=fixture->axis;
                 point.axisV={axis[0],axis[1],axis[2]};
                 point.halfHeight=fixture->outer; // (0,1), below every lamp ID
+                // Only area lights consume twoSided. Preserve both spot axes.
+                if(b.runtimeHard && b.fire && fixture->flameCard){
+                    point.twoSided=fixture->flameCard;
+                    ++directedFires;
+                }
                 if(!spots)firstSpot=s.entity+1;
                 ++spots;
                 return;

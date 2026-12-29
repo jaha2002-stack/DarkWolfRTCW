@@ -887,3 +887,39 @@ Reserve automatic shots for 1, 2, 4 and 8. Require a recent isolated
 change before staging for a fixture. Keep the baseline renderer and
 existing link validation. Use Crypt2 for confirmed fire in the next
 combined hardware run. No separate diagnostics-only release.
+
+### ULA.06B Receivers · combined hardware candidate
+
+Includes the fixture controls from d7f507f. Parent tested on hardware
+was SUNLIGHT 4499b3a, Run 52497432669. Keep P04U 52080745692 protected.
+
+* Resolve the existing bounded legacy solar estimate per RGB channel.
+  Keep the 60% ceiling per channel, live hit, static veto, sky and prior
+  visibility tests. A zero sun channel removes nothing. This estimate
+  cannot recover exact baked light separation or guarantee more contrast.
+* Allow a tagged skeletal receiver lacking the independent diffuse path
+  to use its raster color for the solar estimate only. Require the opaque
+  atmospheric reset, valid color, no fixed fog, view weapon, foliage,
+  glass or cutout-metal class. No new local light or change to local gain.
+* On sparse pass 3 only, two opposing short rays across a blocked skeletal
+  receiver must identify the same live TLAS instance. Reject ambiguous
+  identities and blockers in the first 0.1 world unit as self-hit evidence.
+  Compare the closest blocker to that instance. Check ula06b_self_sun,
+  self_local, other_instance, near_hit and receiver_unresolved. Proof is
+  per instance. Separate clothing meshes can appear as other instances.
+  Counts are per sample and can overlap across lights. self_changed and
+  proxy_changed indicate a co-located display change on the hard vs clear
+  comparison. They cannot attribute the full change to that one blocker.
+  Compare model_proxy, proxy_blocked and proxy_changed for fallback reach.
+* Escape1 has aimed native lights near crossed flame cards. Associate only
+  unique stationary warm pairs with validated shader hashes, direction and
+  live identity. In the previous log each candidate BSP hint (606, 1205,
+  1307, 1309, 1408 and 1438) had a live stationary row. The old log did
+  not prove crossed-card identity or actual visibility. Check directedCards and ula06b_flame_spots before reading
+  the fire control. Preserve the spot row, direction, cone and energy.
+  This affects classification and the isolated control. It does not
+  animate emitters, invent missing lights or claim hardware coverage.
+* Check lamp and fire controls alongside final-screen matching, active
+  coverage, frame-time tails and GPU dispatch timing. Require actual
+  moving shadows, clean contacts, stable 75 FPS and a visual review.
+  Leave ULA.06B open pending hardware acceptance. No ULA.06C or Promotion.

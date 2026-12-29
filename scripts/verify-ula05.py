@@ -36,7 +36,17 @@ old = shader(parent, 18)
 new = shader(candidate, 21)
 clean, count = re.subn(r'(?ms)^ +// ULA05_BEGIN\n.*?^ +// ULA05_END\n', '', new)
 clean, hard_count = re.subn(r'(?ms)^ +// ULA06_BEGIN\n.*?^ +// ULA06_END\n', '', clean)
-if hard_count != 14 or count != 5 or clean != old:
+# Only widen scalar visibility in the legacy term. Before the directional
+# split all channels agree, so scalar consumers continue to read x.
+expected=old
+for a,b in (("float cavityFactor,float visibility,float legacyWeight)", "float cavityFactor,float3 visibility,float legacyWeight)"),
+            ("float mapVisibility = 1.0 -","float3 mapVisibility = 1.0 -"),
+            ("? mapVisibility : pointFillVisibility;", "? mapVisibility.x : pointFillVisibility;"),
+            ("mapLightEnergy+ambientEnergy,mapVisibility);","mapLightEnergy+ambientEnergy,mapVisibility.x);")):
+    if expected.count(a)!=1:
+        raise ValueError(a)
+    expected=expected.replace(a,b)
+if hard_count != 14 or count != 5 or clean != expected:
     raise ValueError("Unexpected changes to protected P04U HLSL")
 for token in ("if(p04Pass>=6u)auditPair=true;", "dstRGB=121344u+48u*(dstPair/128u)", "bool hard=p04Pass!=6u && !isolate &&","dstRGB=148992u+32u*(dstPair/128u)", "shadow=ULA06Runtime(pixel,positionSample,N,light.position,geoFlag,hardFace,runtimeBits)",
               "RAY_FLAG_FORCE_OPAQUE|RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,255u", "if(!hard)\n    // ULA06_END\n                    mapShadowLoss",

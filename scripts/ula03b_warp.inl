@@ -67,9 +67,19 @@ float TraceVisibility(float3 o,float3 d,float t){
 }
 )";
     shader+=slice(ray,"uint ULA06Sky(","    // ULA05_END");
+    shader+=slice(ray,"bool ULA06ProxySurface(","uint ULA06Index(");
     shader+=slice(ray,"bool ULA06SunBlocked(","    // ULA06_END");
     shader+=slice(ray,"uint ULA03EVisibility(","\n)DXRHLSL");
     shader+=slice(ray,"uint ULA03CNext(","\n)DXRHLSL");
+    shader+=R"(
+static const float3 gCameraPos=float3(0,0,10);
+uint ULA06Index(float3 p,float3 L,float stop,uint mask){
+    if(mask==2u)return p.x>.5 && p.x<1.5 && L.z>0?128u:64u;
+    if(stop<=.1)return p.x==2?64u:0u;
+    return p.x==3?128u:64u;
+}
+)";
+    shader+=slice(ray,"uint ULA06Witness(","float ULA06Runtime(");
     shader+=R"(
 // Fixed native receiver. Exercise the production diffuse selection,
 // additive term and directional share without fabricating a DXR hit.
@@ -78,20 +88,20 @@ float3 fixture(float3 worldPos,float visibility,bool nativePoint,bool replaceDif
     float3 contribution=float3(.5,.25,.125)*visibility;
     float3 surfaceCode=float3(.5,.5,.5),calibratedBase=float3(.1,.1,.1),foggedCode=0;
     float3 N=float3(1,0,0),luminance=float3(.2126,.7152,.0722);
-    float4 gSunColor=solar?float4(.1,.1,.1,1):0;
-    float cavity=1,microShadow=1,ao=1,mapVisibility=1;
+    float4 gSunColor=solar?float4(.1,.04,0,1):0;
+    float cavity=1,microShadow=1,ao=1;float3 mapVisibility=1;
     uint geoFlag=0,GEOMETRY_FLAG_SKELETAL=1;
     bool expCandidate=false;
 )";
     shader+=slice(ray,"                    if(nativePoint && replaceDiffuse)","                    // ULA05_BEGIN\n                    // Only tagged");
     shader+=R"(    if(replaceDiffuse)
 )";
-    shader+=slice(ray,"        specularAccum+=surfaceCode*directDiffuse","        float cosine=saturate(dot(N,gSunDirection.xyz))");
+    shader+=slice(ray,"        specularAccum+=surfaceCode*directDiffuse","\n    }");
     shader+=R"(
     float cosine=1;
     if(solar && ULA06SunBlocked(worldPos,N,N)){
 )";
-    shader+=slice(ray,"                float predicted=dot(surfaceCode","                if(share>0)");
+    shader+=slice(ray,"                float3 predicted=surfaceCode","                if(any(share>0))");
     shader+=R"(
     }
     return P02EncodeLinearRGB(P02CalibratedRadiance(calibratedBase,lightingAccum,
@@ -118,6 +128,19 @@ RWStructuredBuffer<float4> values : register(u0);
 void main(uint3 id:SV_DispatchThreadID){
     uint n=id.x;
     float3 p=float3(0,0,0),normal=float3(1,0,0);
+    float4 clearLayer=float4(0,0,0,1);
+    if(!ULA06ProxySurface(1,2,normal,clearLayer) ||
+       ULA06ProxySurface(11,2,normal,clearLayer) ||
+       ULA06ProxySurface(1,14,normal,clearLayer) ||
+       ULA06ProxySurface(10,1,normal,clearLayer) ||
+       ULA06ProxySurface(1,2,normal,float4(0,0,0,.9)) ||
+       ULA06ProxySurface(1,2,normal,float4(.1,0,0,1)) ||
+       ULA06ProxySurface(1,2,-normal,clearLayer)){values[n]=0;return;}
+    if(ULA06Witness(p,p,normal,2,false)!=4096u ||
+       ULA06Witness(p,p,normal,2,true)!=2048u ||
+       ULA06Witness(normal,normal,normal,2,false)!=512u ||
+       ULA06Witness(normal*2,normal*2,normal,2,false)!=1024u ||
+       ULA06Witness(normal*3,normal*3,normal,2,false)!=8192u){values[n]=0;return;}
     // Wall x=2. Emitter x=6 and a smaller non-emitting sky x=5.
     if(ULA05Solar(float3(3,2,1),normal)!=(28u|(255u<<6)) ||
        ULA05Solar(float3(0,2,1),normal)!=20u ||
@@ -136,7 +159,7 @@ void main(uint3 id:SV_DispatchThreadID){
     if(abs(fixture(lit,1,true,true,false).r-.1875)>.0001 ||
        abs(fixture(lit,1,true,false,false).r-.1175)>.0001 ||
        abs(fixture(lit,0,true,true,false).r-.1)>.0001 ||
-       abs(fixture(lit,0,true,true,true).r-.0675)>.0001 ||
+       any(abs(fixture(lit,0,true,true,true)-float3(.0675,.087,.1))>.0001) ||
        abs(fixture(shade,0,true,true,true).r-.1)>.0001){values[n]=0;return;}
     float3 lamp=float3((n&1u)?4.0:1.0,0,0);
     uint state=ULA03EVisibility(p,normal,lamp,true,.02,16);

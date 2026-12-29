@@ -222,13 +222,28 @@ inline bool fireProfile(const Candidate& g,const Evidence& e){
     return g.material=="textures/sfx/xflame2_3750" && g.shaderHash==17304001520387985495ull &&
            along>=12 && along<=18 && (z==0 || z==-8 || z==8);
 }
+// Directed flame cards keep the native spot transform and game RGB.
+// This is an association only. Never create a second light or use the
+// shader's q3map power as a runtime intensity.
+inline bool directedFlame(const Candidate& g,const Evidence& e){
+    if(g.family!=Fire || !g.crossed || g.owner || g.faces!=2 || g.first<0 || g.first>=200000 ||
+       !e.located || !e.aimed || !e.steady || !e.valid || e.legacyComma || e.target.empty() ||
+       !(e.width>0 && e.radius>0 && e.rgb[0]==1.f && e.rgb[1]>=.5f &&
+         e.rgb[1]<=.7f && e.rgb[2]>=0 && e.rgb[2]<=.3f))return false;
+    const bool known=(g.material=="textures/sfx/xflame2_2500_nolick" && g.shaderHash==5962287219757108919ull) ||
+                     (g.material=="textures/sfx/xflame2_1750_nolick" && g.shaderHash==1701640367652575787ull);
+    float d2=0;
+    for(unsigned j=0;j<3;++j){float d=g.anchor[j]-e.p[j];d2+=d*d;}
+    return known && d2<=400 && d2<e.radius*e.radius;
+}
 struct Fixture {
     unsigned face=0; // surface + 1
     V origin{},rgb{};
     float radius=0;
     unsigned fireSeed=0; // zero denotes a steady lamp
     V axis{},target{};
-    float outer=0; // spot cosine, mutually exclusive with surface fixtures
+    float outer=0; // spot cosine
+    unsigned flameCard=0; // optional paired spot evidence, surface + 1
     bool exact(const DW_ULA::Source& s)const{
         return ((face && face<=200000) || (outer>0 && outer<1)) && s.radius==radius &&
             !std::memcmp(origin.data(),s.origin,sizeof(s.origin)) &&
@@ -306,7 +321,9 @@ struct World {
     }
     unsigned fireCandidates=0,fireLinks=0,fireConflicts=0,fireRejected=0;
     bool fireLimit=false;
+    std::map<int,unsigned> directedCards;
     void indexFire(){
+        directedCards.clear();
         fireCandidates=fireLinks=fireConflicts=fireRejected=0;fireLimit=false;
         for(auto it=fixtures.begin();it!=fixtures.end();)
             if(it->second.fireSeed)it=fixtures.erase(it);else ++it;
@@ -329,13 +346,14 @@ struct World {
                 if(d2<=20*20){++touches[e.index];++nearby;point=&e;}
             }
             if(nearby>1){++fireConflicts;continue;}
-            if(!point || !fireProfile(g,*point)){++fireRejected;continue;}
+            if(!point || !(fireProfile(g,*point) || directedFlame(g,*point))){++fireRejected;continue;}
             pairs.emplace_back(&g,point);
         }
         for(const auto& pair:pairs){
             const auto& g=*pair.first;const auto& e=*pair.second;
             if(touches[e.index]!=1 || fixtures.count(e.index)){++fireConflicts;continue;}
             const unsigned face=unsigned(g.first)+1;
+            if(e.aimed){directedCards[e.index]=face;continue;}
             const unsigned seed=(unsigned(fingerprint)^unsigned(fingerprint>>32)^(face*2654435761u))|1u;
             fixtures[e.index]={face,e.p,e.rgb,e.radius,seed};
             ++fireLinks;
@@ -357,7 +375,9 @@ struct World {
             }
             const float outer=float(std::sqrt(d2/(d2+double(e.width)*e.width)));
             if(!(outer>0 && outer<.99999f))continue;
-            fixtures.emplace(e.index,Fixture{0,e.p,e.rgb,e.radius,0,e.axis,e.end,outer});
+            const auto card=directedCards.find(e.index);
+            fixtures.emplace(e.index,Fixture{0,e.p,e.rgb,e.radius,0,e.axis,e.end,outer,
+                card==directedCards.end()?0u:card->second});
         }
     }
     Fixture fixtureFor(int bspHint) const {

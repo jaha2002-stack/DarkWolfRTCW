@@ -96,8 +96,8 @@ static void load(const char* mapname){
     active.indexDirected();
     Com_Printf("ULA05_SUN map=%s sources=%d triangles=%u incomplete=%d preserveBake=1\n",
         active.name.c_str(),active.suns,unsigned(active.solar.triangles.size()),int(active.solar.incomplete));
-    Com_Printf("ULA05_FIRE groups=%u links=%u conflicts=%u rejected=%u limit=%d preserveBake=1 newEmitters=0\n",
-        active.fireCandidates,active.fireLinks,active.fireConflicts,active.fireRejected,int(active.fireLimit));
+    Com_Printf("ULA05_FIRE groups=%u links=%u conflicts=%u rejected=%u limit=%d directedCards=%u preserveBake=1 newEmitters=0\n",
+        active.fireCandidates,active.fireLinks,active.fireConflicts,active.fireRejected,int(active.fireLimit),unsigned(active.directedCards.size()));
     report(campaignDone?"ula02/reload.txt":"ula02/campaign.txt",out.str());
     campaignDone=campaignDone || (ok>0 && !failed);
     Com_Printf("ULA02_LOAD map=%s valid=%d failed=%d rules=%u groups=%u solar=%d ms=%u\n",
@@ -157,7 +157,7 @@ static void consume(const DW_ULA::Frame& snapshot,const refdef_t* fd){
         Com_Printf("ULA02_ID %llu:%d:%llu profile=stationary@1 composition=runtime-native bspHint=%d lampSurfacePlus1=%u fireSurfacePlus1=%u xyz=%.3f,%.3f,%.3f r=%.3f rgb=%.4f,%.4f,%.4f\n",
             static_cast<unsigned long long>(l.id.epoch),l.id.owner,static_cast<unsigned long long>(l.id.generation),linkHint[l.id.owner],
                 fixtureSurface[l.id.owner].fireSeed?0u:fixtureSurface[l.id.owner].face,
-                fixtureSurface[l.id.owner].fireSeed?fixtureSurface[l.id.owner].face:0u,s.origin[0],s.origin[1],s.origin[2],s.radius,s.color[0],s.color[1],s.color[2]);
+                fixtureSurface[l.id.owner].fireSeed?fixtureSurface[l.id.owner].face:fixtureSurface[l.id.owner].flameCard,s.origin[0],s.origin[1],s.origin[2],s.radius,s.color[0],s.color[1],s.color[2]);
     }
     if(diag){
         QD3D12_P01Sample("ula05_lamp_linked",lampLinked);
