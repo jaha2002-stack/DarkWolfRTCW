@@ -713,3 +713,45 @@ roles 4/8/16/32. Skeletal blocked identifies a receiver, not proof of
 same-object identity. ULA.06A first-positive probes run after visibility
 and can lose coverage on fully dark lanes. Check paired RGB, current AS,
 door, NPC, equipment and floor shadows, F1 and Home rollback and pacing.
+
+### ULA.06B AUTO · non-disruptive evidence
+
+Parent Run 52461494115, c6c587c. The Assault recording had 172 Hard audits.
+95 had tested lanes, 87 had a blocked lane. Six of seven F12 captures had
+no tested lane, including two Home frames. Six of seven long gameplay
+frames coincided with AS resume on re-enabling Hard. F12 cost 106–131 ms.
+Do not use forced mode switches or synchronous F12 to automate comparison.
+
+RUN_ULA05.bat sets DARKWOLF_ULA06_AUTO only for the diagnostic process.
+Play normally and exit. No hotkeys or fixed camera required. The displayed
+mode stays Hard. Ordinary startup retains its original settings.
+Pass 6 evaluates the same 32×18 sample positions and submitted light colors
+as pass 4 with only ULA.06B visibility bypassed. A separate 48-byte lane
+past the Pairs tail stores HDR, display estimate and nearest tagged source
+by distance/radius. Validate both tickets. Exclude unlit/view weapon from
+reach. Compare display estimates before late draws, HUD and final AA.
+This is sparse evidence, not two full-resolution backbuffers. Unchanged
+samples alone cannot establish absence of shadows across the whole frame.
+
+* ula06b_ab_inside/outside/no_source measure receiver support. min_d_over_r
+  below 1 indicates overlap. Compare tested, blocked and skeletal counters.
+* ab_changed/strong count peak channel reductions above 1.5/5 display codes.
+  ab_brighter flags unexpected increases. ab_peak and ab_lane locate maximum.
+* ULA06B_GRID in console is row-major, 32 columns. Dot means untested,
+  c tested, b blocked without significant change, X changed, S changed on a
+  skeletal receiver, D changed with a tagged dynamic blocker. Flags combine
+  sources per lane. No inference of exact same-instance self-shadowing.
+* Triggers are bit flags for blocked skeletal receiver (1), combat light (2),
+  dynamic blocker including movers (4), strong change (8), blocked without
+  change (16), no tested light after frame 750 (32), invalid data (64).
+  A mover is not necessarily a door. Combat can request an extra audit at
+  most once per 45 frames. Periodic probes continue after the image quota.
+* Stage only eligible audit backbuffers. Poll the normal queue fence and
+  correlate decisions by frame. Never wait for a thumbnail. At most four
+  distinct reasons, 225 frames apart, eight write attempts, max 640×360.
+  Unsupported swap formats, failed allocations, pending frames at quit and
+  missing readbacks can reduce the number saved. Manual F12 remains separate.
+* CSV keeps per-frame pacing, AS, shadow metrics, sparse HDR checks and
+  selected anomalies. Routine background counters are sampled every 61 frames.
+  Missing rows must not be treated as zero. Full console, crash evidence,
+  inventory and manifest remain available. ZIP size depends on duration.

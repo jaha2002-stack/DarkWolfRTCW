@@ -1,4 +1,5 @@
 #pragma once
+#include "../game/dw_ula03.h"
 #include "dw_ula02.h"
 #include "../game/dw_ula02d.h"
 #include "../game/dw_ula08a.h"
@@ -492,6 +493,65 @@ struct TargetSummary {
         }
     }
 };
+// A full-light-loop pass with only ULA06B disabled shares the exact camera,
+// animation, exposure and sampled pixels of pass 4. No extra display frame.
+struct ControlLane {
+    DW_Spatial::Result hdr,display;
+    unsigned nearestPlusOne;float normalized;unsigned slot,ticket;
+};
+static_assert(sizeof(ControlLane)==48,"ULA06B control stride");
+struct Contrast {
+    unsigned valid=0,bad=0,changed=0,strong=0,brighter=0,lane=0;
+    float peak=0;
+    unsigned outside=0,inside=0,withoutSource=0,nearest=0,closestLane=0;
+    float minimum=1.e30f;
+    void reach(const ControlLane& r,unsigned stamp,unsigned index){
+        if(!stamp || (r.ticket!=stamp && r.ticket!=(stamp|1u))){++bad;return;}
+        if(r.ticket==stamp)return;
+        if(!r.nearestPlusOne){++withoutSource;return;}
+        if(!std::isfinite(r.normalized) || r.normalized<0 || r.slot>=256 ||
+           r.nearestPlusOne>DW_Events::limit+ImpactPlan::capacity){++bad;return;}
+        if(r.normalized<1)++inside;else ++outside;
+        if(r.normalized<minimum){minimum=r.normalized;nearest=r.nearestPlusOne;closestLane=index;}
+    }
+    void add(const DW_Spatial::Result& on,const DW_Spatial::Result& off,unsigned ticket,unsigned index){
+        if(!ticket || on.tag!=off.tag || (on.tag!=ticket && on.tag!=(ticket|1u))){++bad;return;}
+        if(on.tag==ticket)return;
+        float delta=0;
+        bool raised=false;
+        for(unsigned k=0;k<3;++k){
+            float a=on.rgb[k],b=off.rgb[k];
+            if(!std::isfinite(a)||!std::isfinite(b)){++bad;return;}
+            raised|=a-b>1.5f/255.f;
+            delta=(std::max)(delta,(b-a)*255.f);
+        }
+        ++valid;changed+=delta>1.5f;strong+=delta>5; brighter+=raised;
+        if(delta>peak){peak=delta;lane=index;}
+    }
+};
+// Single renderer thread. Never toggle the user's active profile.
+struct AutoEvidence {
+    using FrameId=std::uint64_t;
+    FrameId offered=0,reviewed=0,last=0,lastEvent=0;
+    unsigned saved=0,seen=0,reason=0,attempts=0;
+    bool eventDue(FrameId frame,bool event){
+        if(!event || frame<lastEvent+45)return false;
+        lastEvent=frame;return true;
+    }
+    bool eligible(FrameId frame)const{
+        return frame>=last+225 && saved<4 && attempts<8;
+    }
+    void review(FrameId frame,unsigned flags){
+        reviewed=frame;
+        unsigned fresh=flags&~seen;
+        reason=fresh&(~fresh+1u);
+    }
+    void finish(FrameId frame,unsigned why,bool ok){
+        ++attempts;last=frame;
+        if(ok){++saved;seen|=why;}
+    }
+};
+inline AutoEvidence& evidenceState(){static AutoEvidence state;return state;}
 struct HardSummary {
     unsigned clear=0,blocked=0,invalid=0,range=0,asymmetric=0;
     unsigned offBrush=0,hiddenNPC=0,brush=0,personal=0;

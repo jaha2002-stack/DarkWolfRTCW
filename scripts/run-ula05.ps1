@@ -3,7 +3,8 @@ $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 Remove-Item Env:DARKWOLF_DEF005_LEGACY -ErrorAction SilentlyContinue
 Remove-Item Env:DARKWOLF_P04A -ErrorAction SilentlyContinue
-Write-Host 'ULA.06B Hard ON. Assault lit door and NPC. Same view Home (Pairs) F12, End (Hard) F12. Open door F12, turn away F12. F9 Escape1 repeat Home/End near lit guard, walk 15s. Space captures 3s, wait 5s before map change or exit.'
+$env:DARKWOLF_ULA06_AUTO='1'
+Write-Host 'ULA.06B AUTO. Play normally. Doors, lit rooms and combat are useful. No hotkeys needed. Quit normally and send the ZIP in ula05-results.'
 $results=Join-Path $root 'ula05-results'
 $prior=@(Get-ChildItem -LiteralPath $results -Filter '*-ULA05.zip' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 try {

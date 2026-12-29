@@ -692,7 +692,47 @@ static void hardTest(){
     assert(a.invalid==2 && a.hard.clear==1);
     std::puts("ULA06 capture gate, offscreen tags, paired metadata and stale ticket PASS");
 }
+static void autoTest(){
+    using namespace DW_Direct;
+    Contrast ab;
+    DW_Spatial::Result on{{.2f,.4f,.4f},9},off=on;
+    ab.add(on,off,8,1);
+    assert(ab.valid==1 && !ab.changed && !ab.bad);
+    off.rgb[0]+=.04f;
+    ab.add(on,off,8,77);
+    assert(ab.strong==1 && ab.changed==1 && ab.peak>10 && ab.lane==77);
+    ab.add(off,on,8,78);
+    assert(ab.brighter==1 && ab.strong==1);
+    ab.add(on,off,12,1);
+    off.rgb[2]=std::numeric_limits<float>::quiet_NaN();
+    ab.add(on,off,8,1);
+    assert(ab.bad==2 && ab.valid==3);
+    ControlLane range{};
+    range.ticket=9;range.nearestPlusOne=20;range.normalized=1;
+    ab.reach(range,8,2);
+    range.normalized=.75f;ab.reach(range,8,4);
+    range.ticket=8;ab.reach(range,8,5);
+    range.ticket=9;range.slot=256;ab.reach(range,8,6);
+    assert(ab.inside==1 && ab.outside==1 && ab.closestLane==4 && ab.bad==3);
+    AutoEvidence plan;
+    assert(!plan.eventDue(100,false) && plan.eventDue(100,true) && !plan.eventDue(144,true));
+    assert(plan.eventDue(145,true) && !plan.eligible(224));
+    for(unsigned j=1;j<=4;++j){
+        unsigned f=j*225;
+        assert(plan.eligible(f));
+        plan.review(f,63);
+        assert(plan.reason==(1u<<(j-1)));
+        plan.finish(f,plan.reason,true);
+        assert(!plan.eligible(f+224));
+    }
+    assert(!plan.eligible(90000));
+    AutoEvidence fail;
+    for(unsigned j=0;j<8;++j)fail.finish(j*225,1,false);
+    assert(!fail.eligible(90000) && !fail.saved && !fail.seen);
+    std::puts("ULA06B AUTO same-frame control, invalid samples, deduplication and shot budget PASS");
+}
 int main() {
+    autoTest();
     targetTest();
     hardTest();
     motionTest();

@@ -80,3 +80,12 @@ same camera, F12 for each. Assault lit door closed/open, then turn away.
 F9 Escape1 lit guard and equipment, repeat pair and walk 15s. Leave 3s
 between captures, wait 5s before map changes and exit. See docs/ula/ULA05.md.
 Pending hardware measurements and visual acceptance. No promotion.
+
+### P05 ULA.06B AUTO · research/p05-ula06b-auto
+
+Parent Hard Run 52461494115. No visible shadow confirmed by the tester.
+Do not promote. Run RUN_ULA05.bat, play normally on Assault around doors,
+lights and NPCs, then exit normally and send the new ZIP in ula05-results.
+No F12 or Home/End needed. Check frame-matched ab_* and ULA06B_GRID,
+auto capture save status and frame pacing as described in docs/ula/ULA05.md.
+Automatic evidence does not constitute visual acceptance.

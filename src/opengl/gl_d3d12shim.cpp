@@ -1,3 +1,4 @@
+#include "../client/dw_ula05.h"
 #include "../game/dw_ula08a1.h"
 // gl_d3d12shim.cpp
 //
@@ -332,12 +333,37 @@ void QD3D12_P01SetReplay(bool replay)
 	g_p01Replay.store(replay, std::memory_order_relaxed);
 }
 
+static bool ULA06AutoEnabled(){
+    static const bool enabled=QD3D12_EnvFlag("DARKWOLF_ULA06_AUTO");
+    return enabled;
+}
+// Keep timing, shadow evidence and anomalies. Sample routine background
+// counters once per 61 frames. Never change the engine feedback cadence.
+static bool ULA06Keep(const char* k,double v,UINT64 frame){
+    if(frame%61==0 || !strncmp(k,"ula06",5) || !strcmp(k,"frame_ms") ||
+       !strcmp(k,"cpu_blas_path_ms") || !strcmp(k,"cpu_tlas_path_ms") ||
+       !strcmp(k,"gpu_dispatch_ms") || !strcmp(k,"gpu_frame_queue_ms") ||
+       !strcmp(k,"p02b9b_as_deferred") || !strcmp(k,"ula_epoch") ||
+       !strcmp(k,"p02b9b_as_resume") || !strcmp(k,"cpu_blas_fence_wait_ms") ||
+       !strcmp(k,"cpu_tlas_fence_wait_ms") || !strcmp(k,"cpu_frame_slot_wait_ms") ||
+       !strcmp(k,"ula05_invalid") || !strcmp(k,"ula05_mismatch") ||
+       !strcmp(k,"final_capture_frame") || !strcmp(k,"ula05_positive") ||
+       !strcmp(k,"ula03a_hdr_pairs") || !strcmp(k,"ula03a_hdr_errors") ||
+       !strcmp(k,"ula03b_no_hdr_input"))return true;
+    if(v==0)return false;
+    return v<0 || !std::isfinite(v) || strstr(k,"invalid") || strstr(k,"error") ||
+       strstr(k,"fail") || strstr(k,"stale") || strstr(k,"miss") || strstr(k,"overflow") ||
+       strstr(k,"mismatch") || strstr(k,"fallback") || strstr(k,"dropped") ||
+       strstr(k,"_flash") || strstr(k,"_blast") || strstr(k,"_impact") ||
+       (strstr(k,"_ms") && v>13.34);
+}
 void QD3D12_P01SampleAt(const char* metric, double value, QD3D12ProfileStamp stamp)
 {
 	if (FILE* file = QD3D12_P01Telemetry())
 	{
 		if(metric[0]=='g' && !strcmp(metric,"gpu_frame_queue_ms"))
             DW_Temporal::submit(unsigned(stamp.frame),value);
+        if(ULA06AutoEnabled() && !ULA06Keep(metric,value,stamp.frame))return;
         static const bool soak = QD3D12_EnvFlag("DARKWOLF_P02_SOAK");
 		// Use an odd stride so sampling also covers both phases of the default BLAS build interval.
 		if (soak && stamp.frame > 3000 && stamp.frame % 31 != 0 &&
@@ -877,6 +903,13 @@ struct QueuedBatch
 struct QD3D12Window
 {
     P04Audit audit{};
+    struct AutoShot {
+        ComPtr<ID3D12Resource> pixels;
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
+        UINT64 bytes=0,fence=0;
+        QD3D12ProfileStamp stamp{};
+        unsigned reason=0;
+    } shot;
 	HWND hwnd = nullptr;
 	HDC  hdc = nullptr;
 	bool ownsHdc = false;
@@ -5557,6 +5590,71 @@ void QD3D12_BeginFrame()
 	g_gl.frameOwner = &w;
 }
 
+// Stage only sampled backbuffers. Resolve the trigger from the matching
+// fenced DXR audit, without waiting, flushing or invoking the F12 path.
+static bool ULA06Stage(QD3D12Window& w){
+    auto& plan=DW_Direct::evidenceState();
+    auto& q=w.shot;
+    const auto now=QD3D12_CurrentProfileStamp();
+    if(q.fence){
+        if(plan.reviewed==q.stamp.frame)q.reason=plan.reason;
+        if(!g_gl.fence || QD3D12_FenceStatus(g_gl.fence.Get(),q.fence)!=S_OK)return false;
+        if(!q.reason && plan.reviewed<q.stamp.frame && now.frame<q.stamp.frame+5)return false;
+        q.fence=0;
+        if(q.reason){
+            const auto& fp=q.layout.Footprint;
+            const UINT step=(std::max)(1u,(std::max)((fp.Width+639)/640,(fp.Height+359)/360));
+            const UINT width=(fp.Width+step-1)/step,height=(fp.Height+step-1)/step;
+            std::vector<uint8_t> thumbnail(size_t(width)*height*4);
+            D3D12_RANGE range{0,SIZE_T(q.bytes)};
+            void* ptr=nullptr;
+            bool saved=false;
+            if(SUCCEEDED(q.pixels->Map(0,&range,&ptr))){
+                const auto* src=static_cast<const uint8_t*>(ptr)+q.layout.Offset;
+                for(UINT y=0;y<height;++y)for(UINT x=0;x<width;++x)
+                    memcpy(thumbnail.data()+4*(size_t(y)*width+x),src+size_t(y)*step*fp.RowPitch+4*x*step,4);
+                D3D12_RANGE empty{0,0};
+                q.pixels->Unmap(0,&empty);
+                char name[128];
+                snprintf(name,sizeof(name),"screenshots/final-auto-%llu-f%llu-trigger%u.tga",
+                    (unsigned long long)GetTickCount64(),(unsigned long long)q.stamp.frame,q.reason);
+                saved=QD3D12_SaveP02CaptureImage(name,width,height,thumbnail.data(),width*4,-1);
+            }
+            plan.finish(q.stamp.frame,q.reason,saved);
+            QD3D12_P01SampleAt("ula06b_auto_trigger",q.reason,q.stamp);
+            QD3D12_P01SampleAt("ula06b_auto_saved",saved,q.stamp);
+            QD3D12_P01Sample("ula06b_auto_write",1);
+        }
+    }
+    if(plan.offered!=now.frame || !plan.eligible(now.frame) || QD3D12_IsFinalCaptureRequested())return false;
+    auto* src=w.backBuffers[w.frameIndex].Get();
+    auto desc=src->GetDesc();
+    if(desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM || desc.SampleDesc.Count!=1 ||
+       desc.Width>4096 || desc.Height>4096){QD3D12_P01Sample("ula06b_auto_unsupported",1);return false;}
+    UINT64 bytes=0;
+    g_gl.device->GetCopyableFootprints(&desc,0,1,0,&q.layout,nullptr,nullptr,&bytes);
+    if(!q.pixels || bytes>q.bytes){
+        D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC rd{};rd.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;
+        rd.Width=bytes;rd.Height=1;rd.DepthOrArraySize=1;rd.MipLevels=1;
+        rd.SampleDesc.Count=1;rd.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        q.pixels.Reset();
+        if(FAILED(g_gl.device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&rd,
+            D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&q.pixels)))){
+            QD3D12_P01Sample("ula06b_auto_alloc_failed",1);return false;
+        }
+        q.bytes=bytes;
+    }
+    q.stamp=now;q.reason=0;
+    QD3D12_TransitionResource(g_gl.cmdList.Get(),src,w.backBufferState[w.frameIndex],D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION from{},to{};
+    from.pResource=src;from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    to.pResource=q.pixels.Get();to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;to.PlacedFootprint=q.layout;
+    g_gl.cmdList->CopyTextureRegion(&to,0,0,0,&from,nullptr);
+    QD3D12_P01Sample("ula06b_auto_staged",1);
+    return true;
+}
+
 void QD3D12_EndFrame()
 {
 	QD3D12HangScope watch("raster end frame");
@@ -5623,7 +5721,8 @@ void QD3D12_EndFrame()
         }
         QD3D12_P01Sample("final_capture_frame", 1.0);
 	}
-	QD3D12_TransitionResource(g_gl.cmdList.Get(), w.backBuffers[w.frameIndex].Get(), w.backBufferState[w.frameIndex], D3D12_RESOURCE_STATE_PRESENT);
+	const bool staged=ULA06AutoEnabled() && g_finalCapturePresentScope && !w.isPbuffer && w.swapChain && ULA06Stage(w);
+    QD3D12_TransitionResource(g_gl.cmdList.Get(), w.backBuffers[w.frameIndex].Get(), w.backBufferState[w.frameIndex], D3D12_RESOURCE_STATE_PRESENT);
 	w.profile.End(g_gl.cmdList.Get(), w.frameIndex);
 
 	QD3D12_CHECK(g_gl.cmdList->Close());
@@ -5633,6 +5732,7 @@ void QD3D12_EndFrame()
 	g_gl.frameOpen = false;
 	g_gl.frameOwner = nullptr;
 	w.frames[w.frameIndex].fenceValue = QD3D12_SignalQueue();
+    if(staged)w.shot.fence=w.frames[w.frameIndex].fenceValue;
 	if (!w.isPbuffer)
 		QD3D12_CommitMotionHistoryForFrame();
 
