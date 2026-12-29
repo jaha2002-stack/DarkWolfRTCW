@@ -5724,7 +5724,7 @@ static int glRaytracingLightingCreateBuffers(void)
 		g_glRaytracingLighting.lightBuffer.resource;
 }
 
-static void glRaytracingLightingUploadConstants(void)
+static bool glRaytracingLightingUploadConstants(void)
 {
 	glRaytracingLightingConstants_t upload = g_glRaytracingLighting.constants;
 	upload.lightCount = g_glRaytracingLighting.selectedLightCount;
@@ -5738,10 +5738,18 @@ static void glRaytracingLightingUploadConstants(void)
         upload.effects.sunDirection[3]=float(DW_Direct::batch().sky->triangles.size());
     }
 	upload.historyValid = g_glRaytracingLighting.historyValid ? 1u : 0u;
-	glRaytracingMapCopy(
-		g_glRaytracingLighting.constantBuffer.resource.Get(),
-		&upload,
-		sizeof(upload));
+    const bool copied=glRaytracingMapCopy(g_glRaytracingLighting.constantBuffer.resource.Get(),
+        &upload,sizeof(upload));
+    if(!copied)QD3D12_P01Sample("ula06b_constants_failed",1);
+    if(QD3D12_P01Enabled() && DW_Direct::batch().directed && !upload.debugMode && !upload.effects.debugEffect){
+        const unsigned flags=upload.independentAlbedoPad[1];
+        const bool active=copied && DW_Direct::hardActive(flags);
+        QD3D12_P01Sample("ula06b_active",active);
+        QD3D12_P01Sample("ula06b_compact",!(flags&65535u));
+        QD3D12_P01Sample("ula06b_audit",upload.independentAlbedoPad[2]!=0);
+        QD3D12_P01Sample("ula06b_mask_missing",(flags&0x00100000u) && !active);
+    }
+    return copied;
 }
 
 static void glRaytracingLightingUploadResolveConstants(void)
@@ -5908,11 +5916,9 @@ static bool DW_UploadCurrentLights(bool allowDirect)
         }
         if(hasEvents)pad[1]|=0x01000000u;
         if(direct.bound || direct.styles || direct.moving || direct.rockets || hasEvents)pad[1]|=0x10000000u;
-        const bool runtime=batch.needsRuntimeScene(worldSnapshot.count,effects.shadowsEnabled && effects.dynamicLightShadows)
-            && lighting.worldReady && (pad[1]&0x10000000u);
-        if(runtime)pad[1]|=0x00100000u;
+        const bool runtime=batch.needsRuntimeScene(worldSnapshot.count,effects.shadowsEnabled && effects.dynamicLightShadows);
+        pad[1]=DW_Direct::runtimeFlags(pad[1],runtime,lighting.worldReady);
         QD3D12_P01Sample("ula06b_requested",batch.runtimeHard);
-        QD3D12_P01Sample("ula06b_active",runtime);
         if(hardCapture && lighting.worldReady && (pad[1]&0x10000000u))pad[1]|=0x00400000u;
         if(direct.bound && batch.fire)pad[1]|=0x08000000u;
         if(batch.directed && (direct.bound || due)){
@@ -7040,14 +7046,16 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
         GLR_CHECK(g_glRaytracingCmd.cmdList->Close());
         return false;
     }
-	glRaytracingLightingUploadConstants();
+    if(!glRaytracingLightingUploadConstants()){
+        GLR_CHECK(g_glRaytracingCmd.cmdList->Close());
+        return false;
+    }
 	if (needsResolve)
 		glRaytracingLightingUploadResolveConstants();
 
     const unsigned ticket=g_glRaytracingLighting.constants.independentAlbedoPad[2];
     const bool directProbe=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x10000000u)!=0;
-    const bool control=ticket && directProbe &&
-        (g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x00100000u);
+    const bool control=ticket && DW_Direct::hardActive(g_glRaytracingLighting.constants.independentAlbedoPad[1]);
     // The existing BeginCmd fence protects both readback and allocator reuse.
     P04Collect();
     auto& p04=g_glRaytracingLighting.audit;

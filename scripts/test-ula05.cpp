@@ -692,6 +692,25 @@ static void hardTest(){
     assert(a.invalid==2 && a.hard.clear==1);
     std::puts("ULA06 capture gate, offscreen tags, paired metadata and stale ticket PASS");
 }
+static void runtimeRouteTest(){
+    using namespace DW_Direct;
+    constexpr unsigned native=0x90000000u,asReady=0x20000000u;
+    // AUTO marked the request active, but the shader rejected compact frames.
+    static_assert(!hardActive(native|0x00100000u));
+    static_assert(hardActive(native|0x00100000u|asReady));
+    for(unsigned i=0;i<8912;++i){
+        const bool audit=i<273;
+        const unsigned start=native|(i%2?0x01000000u:0u);
+        const unsigned flags=runtimeFlags(start,true,true);
+        assert(hardActive(flags) && (flags&65535u)==0 && !(flags&0x40000000u));
+        assert(hardActive(flags|(audit?asReady|94u:0u)));
+        assert(!hardActive(flags&~0x1ff00000u)); // original-row retry
+        assert(!hardActive(runtimeFlags(start,false,true)|asReady)); // Home / legacy
+        assert(!hardActive(runtimeFlags(start,true,false)));
+        assert(!hardActive(runtimeFlags(0x80000000u,true,true)|0x12000000u)); // solar probe only
+    }
+    std::puts("ULA06B compact and extended constant masks, rollback, AS and retry PASS");
+}
 static void autoTest(){
     using namespace DW_Direct;
     Contrast ab;
@@ -717,8 +736,10 @@ static void autoTest(){
     AutoEvidence plan;
     assert(!plan.eventDue(100,false) && plan.eventDue(100,true) && !plan.eventDue(144,true));
     assert(plan.eventDue(145,true) && !plan.eligible(224));
+    assert(!plan.eligible(749));
     for(unsigned j=1;j<=4;++j){
-        unsigned f=j*225;
+        if(j==4)assert(!plan.eligible(4499));
+        unsigned f=j==4?4500:750+(j-1)*225;
         assert(plan.eligible(f));
         plan.review(f,63);
         assert(plan.reason==(1u<<(j-1)));
@@ -732,6 +753,7 @@ static void autoTest(){
     std::puts("ULA06B AUTO same-frame control, invalid samples, deduplication and shot budget PASS");
 }
 int main() {
+    runtimeRouteTest();
     autoTest();
     targetTest();
     hardTest();

@@ -89,3 +89,11 @@ lights and NPCs, then exit normally and send the new ZIP in ula05-results.
 No F12 or Home/End needed. Check frame-matched ab_* and ULA06B_GRID,
 auto capture save status and frame pacing as described in docs/ula/ULA05.md.
 Automatic evidence does not constitute visual acceptance.
+
+### P05 ULA.06B · research/p05-ula06b-reach
+
+Parent AUTO Run 52467670158. Correct missing TLAS readiness on compact
+native-only frames. Same shader, same exposure and emitter parameters.
+Run RUN_ULA05.bat and play on Assault, including lit areas, moving NPCs
+and combat. Exit normally and collect the ZIP. No F12 or mode switching.
+Keep ULA.06B open pending hardware and visual confirmation. No promotion.

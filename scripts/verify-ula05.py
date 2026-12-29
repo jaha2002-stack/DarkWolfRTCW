@@ -48,6 +48,13 @@ for token in ("if(p04Pass==6u)auditPair=true;", "dstRGB=121344u+48u*(dstPair/128
               "73728u+80u*(dstPair/128u)", "lampRGB+=contribution", "asuint(lampRGB),lampFace", "p04Pass!=4u", "lightingAccum+=contribution;"):
     if new.count(token) != 1:
         raise ValueError(token)
+# The shader checks three bits even on the compact, non-audit path.
+upload = candidate.split("static bool DW_UploadCurrentLights(bool allowDirect)",1)[1].split("static bool glRaytracingLightingUploadLights",1)[0]
+compact = upload.split("if(!due && !eligible)",1)[0]
+if ("pad[1]=DW_Direct::runtimeFlags(pad[1],runtime,lighting.worldReady);" not in compact
+        or "(gIndependentAlbedoPad.y&0x30100000u)==0x30100000u" not in new
+        or "if(!glRaytracingLightingUploadConstants())" not in candidate):
+    raise ValueError("Lost compact hard-shadow constants or upload guard")
 # Both passes must use the submitted color. The shadowless pass owns
 # separate storage and must never resolve to the displayed output.
 for marker in ("if(nativePoint && p04Pass!=4u && p04Pass!=6u)", "if(p04Pass==4u || p04Pass==6u)",

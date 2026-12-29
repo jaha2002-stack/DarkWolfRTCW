@@ -539,7 +539,8 @@ struct AutoEvidence {
         lastEvent=frame;return true;
     }
     bool eligible(FrameId frame)const{
-        return frame>=last+225 && saved<4 && attempts<8;
+        // Suppress the startup fade. Leave the final slot for later gameplay.
+        return frame>=750 && frame>=last+225 && saved<4 && (saved<3 || frame>=4500) && attempts<8;
     }
     void review(FrameId frame,unsigned flags){
         reviewed=frame;
@@ -552,6 +553,14 @@ struct AutoEvidence {
     }
 };
 inline AutoEvidence& evidenceState(){static AutoEvidence state;return state;}
+// The compact light SRV omits stationary recovery rows. Its native DXR
+// consumers still need the current TLAS bit, even with no audit ticket.
+constexpr unsigned hardMask=0x30100000u;
+constexpr unsigned runtimeFlags(unsigned flags,bool requested,bool ready){
+    return requested && ready && (flags&0x10000000u) ? flags|0x20100000u : flags;
+}
+constexpr bool hardActive(unsigned flags){return (flags&hardMask)==hardMask;}
+
 struct HardSummary {
     unsigned clear=0,blocked=0,invalid=0,range=0,asymmetric=0;
     unsigned offBrush=0,hiddenNPC=0,brush=0,personal=0;

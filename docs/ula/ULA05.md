@@ -755,3 +755,28 @@ samples alone cannot establish absence of shadows across the whole frame.
   selected anomalies. Routine background counters are sampled every 61 frames.
   Missing rows must not be treated as zero. Full console, crash evidence,
   inventory and manifest remain available. ZIP size depends on duration.
+
+### ULA.06B Reach · continuous runtime visibility
+
+Parent a54fb5b, AUTO Run 52467670158, Assault. In the recorded trace 8912
+requested runtime frames included 273 comparisons. All 141 sampled compact
+uploads had the request bit but returned before 0x20000000 was set. The
+five sampled extended uploads coincided with audits. The old active metric
+was recorded before the short return and could not detect the missing bit.
+The shader requires 0x30100000. Native hard visibility and current TLAS
+readiness now travel together before either path. The low world count and
+hybrid permission remain unset on compact uploads. Retrying original rows
+clears the direct and hard gates. Abort dispatch if constant upload fails.
+
+The old control grid showed 2594 changed samples, 2443 in combat-light
+audits. Outside combat-light audits 78073 of 83923 supported receiver
+samples lay outside every tagged radius. Continuous delivery fixes a
+temporal defect but cannot light an area outside the source range. Keep
+the same attenuation, radii, baked ownership, camera fill and exposure
+to isolate this correction. No new light or shadow mask is added.
+
+Check ula06b_active against the final constants on both ula06b_compact
+and ula06b_audit frames. Require zero mask_missing and constants_failed.
+This reports eligibility at upload, not a per-pixel GPU hit. Inspect AUTO
+contrast and performance separately. Thumbnails start after the startup
+fade and reserve one slot until frame 4500. No key presses required.
