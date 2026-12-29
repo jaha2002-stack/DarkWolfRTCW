@@ -750,10 +750,18 @@ static void autoTest(){
         assert(x>=box.x0 && x<=box.x1 && y>=box.y0 && y<=box.y1);
     }
     SourceContrast counts;
-    counts.add(1,false);counts.add(3,true);counts.add(0,true);counts.add(16,true);
+    counts.add(1,false);counts.add(3,true);counts.add(0,true);counts.add(32,true);
     assert(!counts.mask && counts.mixed==1);
     for(unsigned k=0;k<4;++k)counts.add(1u<<k,true);
     assert(counts.mask==15 && counts.strong[0]==1 && counts.strong[3]==1);
+    counts.add(16,true);assert(counts.strong[4]==1 && counts.mask==31);
+    static_assert(fixturePass(19,0)==0 && fixturePass(4,1)==7 && fixturePass(8,0)==8);
+    static_assert(fixturePass(15,0)==7 && fixturePass(15,1)==8);
+    AutoEvidence idle;
+    idle.offer(100,4);idle.offer(400,4);assert(!idle.eligible(400));
+    idle.observe(400,7,1);idle.offer(450,4);assert(idle.eligible(450));
+    idle.offer(551,4);assert(!idle.eligible(551));
+    idle.offer(552,16);assert(!idle.eligible(552));
     AutoEvidence plan;
     assert(!plan.eventDue(100,false) && plan.eventDue(100,true) && !plan.eventDue(144,true));
     assert(plan.eventDue(145,true) && !plan.eligible(224));

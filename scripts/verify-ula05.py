@@ -38,7 +38,7 @@ clean, count = re.subn(r'(?ms)^ +// ULA05_BEGIN\n.*?^ +// ULA05_END\n', '', new)
 clean, hard_count = re.subn(r'(?ms)^ +// ULA06_BEGIN\n.*?^ +// ULA06_END\n', '', clean)
 if hard_count != 14 or count != 5 or clean != old:
     raise ValueError("Unexpected changes to protected P04U HLSL")
-for token in ("if(p04Pass==6u)auditPair=true;", "dstRGB=121344u+48u*(dstPair/128u)", "bool hard=p04Pass!=6u &&", "shadow=ULA06Runtime(pixel,positionSample,N,light.position,geoFlag,hardFace,runtimeBits)",
+for token in ("if(p04Pass>=6u)auditPair=true;", "dstRGB=121344u+48u*(dstPair/128u)", "bool hard=p04Pass!=6u && !isolate &&","dstRGB=148992u+32u*(dstPair/128u)", "shadow=ULA06Runtime(pixel,positionSample,N,light.position,geoFlag,hardFace,runtimeBits)",
               "RAY_FLAG_FORCE_OPAQUE|RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,255u", "if(!hard)\n    // ULA06_END\n                    mapShadowLoss",
               "if(p04Pass==3u)lampFace|=runtimeBits<<27", "if(InstanceIndex()!=(payload.hit&0x3ffffffu))IgnoreHit();", "TraceRay(gSceneBVH,RAY_FLAG_FORCE_NON_OPAQUE,127u,0,1,0,ray,h)", "uint dst=119808u+24u*lane", "Light t=gLights[3105u+lane]", "((InstanceIndex()+1u)<<6)|(InstanceID()&63u)",
               "if((gIndependentAlbedoPad.y&0x400000u)!=0)seed=1;", "if(payload.hit==0x40000000u)", "payload.hit=2u|((InstanceID()&63u)<<3)",
@@ -59,7 +59,7 @@ if ("pad[1]=DW_Direct::runtimeFlags(pad[1],runtime,lighting.worldReady);" not in
     raise ValueError("Lost compact hard-shadow constants or upload guard")
 # Both passes must use the submitted color. The shadowless pass owns
 # separate storage and must never resolve to the displayed output.
-for marker in ("if(nativePoint && p04Pass!=4u && p04Pass!=6u)", "if(p04Pass==4u || p04Pass==6u)",
+for marker in ("if(nativePoint && p04Pass!=4u && p04Pass<6u)", "if(p04Pass==4u || p04Pass>=6u)",
                "p04Result.Store4(dstRGB+32u,ULA06Reach(worldPos,ticket))"):
     if new.count(marker) != 1:
         raise ValueError(marker)

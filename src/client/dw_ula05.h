@@ -23,12 +23,17 @@ struct SkyBounds {
         x1=(std::max)(x1,x+.25f);y1=(std::max)(y1,y+.25f);
     }
 };
+// One additional sparse reference at most. Skip maps without verified fixtures.
+constexpr unsigned fixturePass(unsigned available,unsigned serial){
+    const unsigned f=available&12u;
+    return !f?0u:f==4?7u:f==8?8u:7u+(serial&1u);
+}
 struct SourceContrast {
-    unsigned strong[4]{},mixed=0,mask=0;
+    unsigned strong[5]{},mixed=0,mask=0;
     void add(unsigned kinds,bool significant){
-        if(!significant || !kinds || kinds>15)return;
+        if(!significant || !kinds || kinds>31)return;
         if(kinds&(kinds-1)){++mixed;return;}
-        for(unsigned i=0;i<4;++i)if(kinds==(1u<<i)){++strong[i];mask|=kinds;}
+        for(unsigned i=0;i<5;++i)if(kinds==(1u<<i)){++strong[i];mask|=kinds;}
     }
 };
 constexpr unsigned Limit = DW_StaticLight::Capacity;
@@ -557,6 +562,10 @@ struct AutoEvidence {
     using FrameId=std::uint64_t;
     FrameId offered=0,reviewed=0,last=0,lastEvent=0,first=0,staged=0,lastCopy=0;
     unsigned saved=0,seen=0,reason=0,attempts=0;
+    FrameId lastFixture[2]{};
+    void observe(FrameId frame,unsigned pass,unsigned changed){
+        if((pass==7 || pass==8) && changed)lastFixture[pass-7]=frame;
+    }
     unsigned available=0;
     struct Pixel { unsigned x,y; float on,off; unsigned channel,kinds; };
     Pixel samples[576]{};
@@ -595,7 +604,10 @@ struct AutoEvidence {
         lastEvent=frame;return true;
     }
     void offer(FrameId frame,unsigned kinds){
-        offered=frame;available=kinds;
+        offered=frame;available=kinds&3u;
+        for(unsigned j=0;j<2;++j)
+            if(lastFixture[j] && frame>=lastFixture[j] && frame-lastFixture[j]<=150)
+                available|=kinds&(4u<<j);
         if(!first)first=frame;
     }
     bool eligible(FrameId frame)const{

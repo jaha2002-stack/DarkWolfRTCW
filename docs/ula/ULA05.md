@@ -856,3 +856,34 @@ Use both maps in one session. F9 loads Escape1 after outdoor combat.
   with a live caster, static veto, auxiliary sky, missed sky, behind-sky
   and behind-receiver hits, native single ownership and rollback.
   Acceptance requires visible moving silhouettes on hardware.
+
+### ULA.06B Fixtures · local follow-up to Run 52497432669
+
+SUNLIGHT 4499b3a, 20261229T101516220Z. Both maps together gave 32994
+active uploads, 852 audits, 477176 valid lanes and 49880 above five codes.
+The saved sun example matched 17 of 20 targets, muzzle 1 of 1, other 0
+of 1. Four inconclusive, zero closer to OFF within two codes. The player
+reported visible but weak shadows from characters, doors and objects near
+fire. No proof of same-instance hits. Escape1 had 20 linked cage lights,
+up to seven submitted, zero isolated-class strong samples and no validated
+fire bindings. Of 46 flame groups, 39 had no authored light within 20 units,
+six had a single nearby light and one had four. Proximity alone is unsafe.
+For example, the two 300-unit lights have targets t391 and t392.
+
+After excluding 375 initial active frames per map, Assault averaged 74.973
+FPS and Escape1 74.949 FPS. Escape1 had seven frames over 20 ms with
+no audit or staging on those frames. Keep profiling. 334 staged copies
+on Escape1 produced no screenshots.
+
+The follow-up adds at most one 32x18 reference dispatch per control audit
+when linked fixtures are submitted. Pass 7 removes only cage occlusion,
+pass 8 only linked fire occlusion. Alternate when both are available.
+Compare each to pass 4 with the same ticket and solar visibility. Inspect
+fixture_pass, valid, invalid, brighter, peak, changed and strong with
+lamp/fire inside, facing and blocked counts. The main hard reference and
+pass 6 remain unchanged. No extra presentation or synchronous read.
+Strong source masks now use 8 for confirmed fire and 16 for other lights.
+Reserve automatic shots for 1, 2, 4 and 8. Require a recent isolated
+change before staging for a fixture. Keep the baseline renderer and
+existing link validation. Use Crypt2 for confirmed fire in the next
+combined hardware run. No separate diagnostics-only release.
