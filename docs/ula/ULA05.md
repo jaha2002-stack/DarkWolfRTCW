@@ -1091,3 +1091,33 @@ No new shader math. The clean loader test originally failed on the missing
 solar axis. Verify direct startup and frame pacing on hardware when possible.
 Use the tagged interim commit as the next development parent. Keep P04U
 protected and retain the ULA.06B acceptance gate.
+
+### ULA.06B overlap research from p05-ula06b-interim-52740699818
+
+Parent dc3bb36437e774ac94f10a99d811e4f0b419fc38, CI 52740699818.
+Publication workflow 52741531994 verified the same ZIP, SHA-256
+a6fdb440833a716505e2ba3204fd3f435a930d1ef60b4e85b3562280c3b93822.
+Use the tagged production commit as the source, never the publication workflow.
+
+Xlabs frame 29172 has four downward surfaces 6155, 6156, 6159 and 6160
+around the player. Their estimated floor weights are 0.624, 0.592, 0.623
+and 0.591. A blocker projects away from the source. Selecting three by
+weight at the receiver can therefore discard precisely the blocked ray.
+Reproduction using the campaign grid and the production HLSL local function
+on software Vulkan substitutes a sphere at (55.7,959.7,48), radius 8,
+for the TLAS hit routine. Floor samples (x/2-8,y/2+912,0) on a 256 by 256
+grid with upward normals, density 2. The three-source algorithm retained
+58 of 6828 analytical hits, the fourth candidate restored all 6828.
+The separate WARP regression puts a blocker only on the fourth of four
+equal rays. Expect a 0.195 loss at gain 1. This case failed before the change.
+No claim of measured coverage on a real actor or on an untested map.
+
+The fourth weight fades between 12.5 and 35 percent of the first.
+Use identical weights for denominator and blocked energy. With five or
+more strong competing sources truncation is still possible. Measure GPU
+cost and stability at source boundaries before considering acceptance.
+Do not infer duplicates from multiple silhouettes alone. Escape1 owners
+408, 1002 and 1003 aim at t222, t223 and t224. The reference shader retains
+98 percent color outside the authored cone. Check cone isolation and
+prop membership independently before changing energy or grouping sources.
+The published interim ZIP does not contain the fourth-source experiment.

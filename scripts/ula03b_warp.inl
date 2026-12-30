@@ -51,6 +51,8 @@ void ULA03Mask(uint row,out uint4 lo,out uint4 hi){
 float3 ApplyOutputPost(float3 x){return x;}
 // Analytic test wall at x=2. Only the ray intersection primitive is substituted.
 uint TraceShadowHit(float3 origin,float3 dir,float maxT,bool closest,uint mask){
+    // Four equal ceiling panels. Only the fourth ray hits the blocker.
+    if(origin.z>120)return (mask==158u && dir.x>0 && dir.y>0)?1u:0u;
     if(mask==158u)return origin.y<3?1u:0u;
     if(mask==32u)return origin.y>=1 && origin.y<2?1u:0u;
     if(mask==16u)return origin.y>=2?1u:0u;
@@ -149,6 +151,9 @@ void main(uint3 id:SV_DispatchThreadID){
     if(((n&3u)==0u && (abs(localShade-.78)>.0001 || !(flagsLocal&4u))) ||
        ((n&3u)==2u && (abs(localShade-.507)>.0001)) ||
        ((n&1u)!=0u && localShade!=0)){values[n]=0;return;}
+    float3 up=float3(0,0,1);
+    float overlap=ULA06Local(float3(128,128,128),up,int2(0,0),0,up,1,flagsLocal);
+    if(abs(overlap-.195)>.0001){values[n]=0;return;}
     float previous=(1-u)*(1-u);
     float broadened=ULA06Falloff(previous,u*u,1,.22);
     if(ULA06Mask(0)!=255u || ULA06Mask(9)!=251u || ULA06Mask(10)!=127u ||
@@ -247,13 +252,23 @@ void main(uint3 id:SV_DispatchThreadID){
     assert(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&dev,nullptr,&ctx)));
     ComPtr<ID3D11ComputeShader> cs;
     assert(SUCCEEDED(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cs)));
-    static float sky[3938][24]{};
+    static float sky[3942][24]{};
     const unsigned one=1;
     for(unsigned row:{3169u,3425u,3681u}){
         std::memcpy(&sky[row][0],&one,4);
         std::memcpy(&sky[row][16],&one,4);
     }
     sky[3937][0]=50;sky[3937][3]=200;sky[3937][7]=.5f;
+    const unsigned four=30; // indices 1..4, in slice 2
+    for(unsigned row:{3171u,3427u,3683u}){
+        std::memcpy(&sky[row][0],&four,4);
+        std::memcpy(&sky[row][16],&one,4);
+    }
+    for(unsigned j=0;j<4;++j){
+        auto& light=sky[3938+j];
+        light[0]=(j&1)?192.f:64.f;light[1]=(j&2)?192.f:64.f;
+        light[2]=319;light[3]=544;light[7]=.8f;light[10]=-1;
+    }
     sky[1122][0]=6;sky[1122][3]=1;sky[1122][13]=sky[1122][18]=4;
     sky[1122][4]=-4.25f;sky[1122][5]=-.25f;
     sky[1122][8]=sky[1122][9]=.25f;
@@ -264,7 +279,7 @@ void main(uint3 id:SV_DispatchThreadID){
     assert(SUCCEEDED(dev->CreateBuffer(&sd,&init,&triangles)));
     ComPtr<ID3D11ShaderResourceView> srv;
     D3D11_SHADER_RESOURCE_VIEW_DESC view{};
-    view.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;view.Buffer.NumElements=3938;
+    view.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;view.Buffer.NumElements=3942;
     assert(SUCCEEDED(dev->CreateShaderResourceView(triangles.Get(),&view,&srv)));
     ctx->CSSetShaderResources(0,1,srv.GetAddressOf());
     D3D11_BUFFER_DESC b{512,D3D11_USAGE_DEFAULT,D3D11_BIND_UNORDERED_ACCESS,0,D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,16};

@@ -4667,8 +4667,8 @@ float ULA06Local(float3 p,float3 N,int2 pixel,float4 samplePos,inout float3 face
     Light x=gLights[3169u+c.x],y=gLights[3425u+c.y],z=gLights[3681u+c.z];
     uint words=asuint(x.axisV.x)&asuint(y.axisV.x)&asuint(z.axisV.x);
     if(!words)return 0;
-    float3 top=0;
-    uint3 ids=0;
+    float4 top=0;
+    uint4 ids=0;
     [loop] while(words){
         uint index=firstbitlow(words);words&=words-1u;
         uint g=index>>2;
@@ -4687,16 +4687,19 @@ float ULA06Local(float3 p,float3 N,int2 pixel,float4 samplePos,inout float3 face
             float w=ULA06Weight(dd,rr,s.intensity,dot(N,L),facing);
             if(w<.002)continue;
             kinds|=kind<<7;
-            if(w>top.x){top=float3(w,top.xy);ids=uint3(j,ids.xy);}
-            else if(w>top.y){top.yz=float2(w,top.y);ids.yz=uint2(j,ids.y);}
-            else if(w>top.z){top.z=w;ids.z=j;}
+            if(w>top.x){top=float4(w,top.xyz);ids=uint4(j,ids.xyz);}
+            else if(w>top.y){top.yzw=float3(w,top.yz);ids.yzw=uint3(j,ids.yz);}
+            else if(w>top.z){top.zw=float2(w,top.z);ids.zw=uint2(j,ids.z);}
+            else if(w>top.w){top.w=w;ids.w=j;}
         }
     }
     if(!top.x)return 0;
     if(!any(face))face=ULA06Normal(pixel,samplePos,N);
     float3 a=p+.025*face;
     float loss=0;
-    [loop] for(uint i=0;i<3u;++i){
+    // Keep comparable fourth lights. Fade weak tails before skipping the ray.
+    top.w*=smoothstep(.125*top.x,.35*top.x,top.w);
+    [loop] for(uint i=0;i<4u;++i){
         if(top[i]<=0)break;
         Light s=gLights[3937u+ids[i]];
         if((p04Pass==7u && !s.type) || (p04Pass==8u && s.type))continue;
@@ -4719,7 +4722,7 @@ float ULA06Local(float3 p,float3 N,int2 pixel,float4 samplePos,inout float3 face
     }
     // Normalize against exactly the traced set. Keep it fixed during
     // category isolation, so removing a lamp cannot amplify another.
-    return min(.82,.78*loss/max(.16,top.x+top.y+top.z));
+    return min(.82,.78*loss/max(.16,top.x+top.y+top.z+top.w));
 }
 // Only a new occlusion between the receiver and the authored sky can
 // remove the estimated directional share. No new flux on a clear ray.
