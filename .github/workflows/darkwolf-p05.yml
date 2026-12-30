@@ -1,8 +1,8 @@
-name: DarkWolf P05 ULA06B Universal Win64
+name: DarkWolf P05 ULA06B Density Win64
 
 on:
   push:
-    branches: [research/p05-ula06b-universal]
+    branches: [research/p05-ula06b-density]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -794,11 +794,14 @@ jobs:
             if ($issues.Count) {throw 'Invalid PowerShell script'}
           }
           $readme = @'
-          P05 ULA.06B UNIVERSAL campaign fixtures, props and electrical arcs, door, player and NPC controls. Protected P04U Run 52080745692. No promotion.
+          P05 ULA.06B DENSITY high fixtures, local shadow contrast and automatic Tesla isolation. Protected P04U Run 52080745692. No promotion.
           Extract into a separate copy with original game data. Keep all DLLs together. Launch RUN_ULA05.bat.
-          Play Assault in the warehouse near the truck and boxes with NPCs. No hotkeys needed for capture.
+          Walk through both Assault warehouses under rectangular ceiling panels with NPCs. No hotkeys needed for capture.
           F9 opens Escape1. Observe the Tesla arc. PgUp opens Dig for torches. PgDn opens Xlabs for electrical doors.
-          The audit samples both lighting modes without switching the displayed image.
+          AUTO checks the same frame with Tesla shadows disabled and with Tesla removed. The displayed mode stays fixed.
+          Optional console tuning after a default pass: /set dw_shadowDensity 1.2 (default 1, range 0 to 2).
+          Individual controls: dw_shadowSunStrength, dw_shadowLampStrength, dw_shadowFireStrength, dw_shadowElectricStrength.
+          Native direct shadows saturate at full occlusion. Zero removes the corresponding shadow, not the emitter.
           Up to four automatic thumbnails per launch. Manual F12 is optional, full-size and synchronous.
           Exit normally. Inspect ula05-results. For large ZIPs use all numbered files from the matching .parts folder.
           F1 = accepted P04U routing. F2 = native points. F3 = cage links. F4 = F3 plus subtle game-time fire modulation, bake preserved. End restores ULA.06B directional and local shadows.
@@ -810,12 +813,14 @@ jobs:
           $manifest['base'] = '145dc686278ae14b275eb47907b7a967a4e9b3cb'
           $manifest['candidateSourceRun'] = '52080745692'
           $manifest['candidateSourceCommit'] = 'ba485387e671ae32159db97a42ba7e773ccc94c7'
-          $manifest['stage'] = 'P05-ULA06B-Universal'
+          $manifest['stage'] = 'P05-ULA06B-Density'
+          $manifest['candidateParentRun'] = '52713986876'
+          $manifest['candidateParentCommit'] = '12ee8c9e1a3df21376d3608b4caf3f88534e3685'
           $manifest['generatedFiles'] = $materialized
           foreach ($path in $materialized) {
             if ((Get-FileHash -LiteralPath $path).Hash -ne $manifest.materializedSources[$path]) { throw "Materialized hash mismatch $path" }
           }
-          $manifest['profile'] = 'Spatial emitter coverage, props, Tesla, door, personal and NPC isolation, RGB sun, instance witnesses, SCREEN and isolated fixture controls, up to four source-class thumbnails, F1 OFF, F2 dw_ula05 1, F3 dw_ula05 2, F4 dw_ula05 3, Home Pairs, End or F11 hard, F12 ULA06 runtime hard shadows and hidden NPC pairs, moving lights, lightstyles, grenade impacts and continuous solar visibility, registry 2, cluster 1, guarded HDR, 75 FPS target'
+          $manifest['profile'] = 'High fixture reach, bounded density, Tesla light and shadow controls, props, door, personal and NPC isolation, RGB sun, instance witnesses, SCREEN and isolated fixture controls, up to four source-class thumbnails, F1 OFF, F2 dw_ula05 1, F3 dw_ula05 2, F4 dw_ula05 3, Home Pairs, End or F11 hard, F12 ULA06 runtime hard shadows and hidden NPC pairs, moving lights, lightstyles, grenade impacts and continuous solar visibility, registry 2, cluster 1, guarded HDR, 75 FPS target'
           $manifest['protectedRun'] = '52080745692'
           $manifest['runId'] = $env:GITHUB_RUN_ID
           $manifest['promotion'] = $false
@@ -847,7 +852,7 @@ jobs:
         id: candidate
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P05-ULA06B-Universal-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA06B-Density-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/ULA05/
           if-no-files-found: error
       - name: Retrieve the uploaded candidate for independent comparison
@@ -866,7 +871,7 @@ jobs:
         if: steps.retrieve.outcome == 'failure'
         uses: actions/download-artifact@v4
         with:
-          name: DarkWolf-P05-ULA06B-Universal-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA06B-Density-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/P05-retry/
       - name: Verify downloaded artifact against stage and checksum list
         shell: pwsh

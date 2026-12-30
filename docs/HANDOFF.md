@@ -156,3 +156,9 @@ P04U 52080745692 remains protected. No promotion or ULA.06C transition.
 ULA.06B Universal follows Overhead Run 52678990561 on research/p05-ula06b-universal.
 Campaign-wide lamp and flame visibility, opaque props and active Tesla effects
 are pending hardware validation. See docs/ula/ULA05.md. P04U is unchanged.
+
+ULA.06B Density on research/p05-ula06b-density follows Universal Run 52713986876
+(12ee8c9e1a3df21376d3608b4caf3f88534e3685). Test the high fixtures and Tesla
+controls together. See docs/ula/ULA05.md for controls, evidence and limits.
+Hardware acceptance is pending. P04U Run 52080745692 remains protected.
+No promotion or ULA.06C transition.

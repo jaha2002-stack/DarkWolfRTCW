@@ -1595,6 +1595,17 @@ void CL_CGameRendering( stereoFrame_t stereo ) {
     const int directMode=directProfile?Cvar_VariableIntegerValue("dw_ula05"):0;
     DW_Direct::batch().begin(directMode>=1 && directMode<=4,directMode>=2,directMode>=3,directMode==4,
         directMode==4 && Cvar_VariableIntegerValue("dw_ula06b")==1);
+    if(DW_Direct::batch().runtimeHard){
+        static cvar_t* controls[]={
+            Cvar_Get("dw_shadowDensity","1",CVAR_ARCHIVE),
+            Cvar_Get("dw_shadowSunStrength","1",CVAR_ARCHIVE),
+            Cvar_Get("dw_shadowLampStrength","1",CVAR_ARCHIVE),
+            Cvar_Get("dw_shadowFireStrength","1",CVAR_ARCHIVE),
+            Cvar_Get("dw_shadowElectricStrength","1",CVAR_ARCHIVE)
+        };
+        DW_Direct::batch().density={controls[0]->value,controls[1]->value,
+            controls[2]->value,controls[3]->value,controls[4]->value};
+    }
     if(directProfile)QD3D12_P01Sample("ula05_directed_requested",directMode==4);
     if(directProfile)QD3D12_P01Sample("ula05_fire_requested",DW_Direct::batch().fire);
     if(directProfile)QD3D12_P01Sample("ula05_lamp_requested",DW_Direct::batch().lamps);

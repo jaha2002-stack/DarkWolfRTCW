@@ -48,7 +48,7 @@ for a,b in (("float cavityFactor,float visibility,float legacyWeight)", "float c
     expected=expected.replace(a,b)
 if hard_count != 16 or count != 5 or clean != expected:
     raise ValueError("Unexpected changes to protected P04U HLSL")
-for token in ("if(p04Pass>=6u)auditPair=true;", "dstRGB=121344u+48u*(dstPair/128u)", "bool hard=p04Pass!=6u && p04Pass<12u && !isolate &&","dstRGB=148992u+32u*(dstPair/128u)", "shadow=ULA06Runtime(pixel,positionSample,N,light.position,geoFlag,hardFace,runtimeBits)",
+for token in ("if(p04Pass>=6u)auditPair=true;", "dstRGB=121344u+48u*(dstPair/128u)", "bool hard=p04Pass!=6u && (p04Pass<12u || p04Pass>=14u) && !isolate &&","dstRGB=148992u+32u*(dstPair/128u)", "shadow=ULA06Runtime(pixel,positionSample,N,light.position,geoFlag,hardFace,runtimeBits)",
               "RAY_FLAG_FORCE_OPAQUE|RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,ULA06Mask(p04Pass)", "if(!hard)\n    // ULA06_END\n                    mapShadowLoss",
               "if(p04Pass==3u)lampFace|=runtimeBits<<27", "if(InstanceIndex()!=(payload.hit&0x3ffffffu))IgnoreHit();", "TraceRay(gSceneBVH,RAY_FLAG_FORCE_NON_OPAQUE,127u,0,1,0,ray,h)", "uint dst=119808u+24u*lane", "Light t=gLights[3105u+lane]", "((InstanceIndex()+1u)<<6)|(InstanceID()&63u)",
               "if((gIndependentAlbedoPad.y&0x400000u)!=0)seed=1;", "if(payload.hit==0x40000000u)", "payload.hit=2u|((InstanceID()&63u)<<3)",
@@ -63,7 +63,10 @@ upload = candidate.split("static bool DW_UploadCurrentLights(bool allowDirect)",
 compact = upload.split("if(!due && !eligible && !(pad[1]&0x02010000u))",1)[0]
 if not compact.index("direct.bind(")<compact.index("l.normal.x=DW_Direct::fixtureReach")<compact.index("grid.set("):
     raise ValueError("Fixture routing must precede cluster bounds")
-for token in ("dstRGB=167424u+32u*(dstPair/128u)", "if(linked && p04Pass!=13u)", "if(p04Pass!=6u && p04Pass<12u && (gIndependentAlbedoPad.y&0x02000000u)", "if(p04Pass!=6u && p04Pass<12u && (hdrPixel || !fixedFog || modelProxy)", "atten=ULA06Falloff("):
+for token in ("if(p04Pass>=9u && p04Pass!=14u)", "if(arc && p04Pass==15u)continue;",
+              "(arc && p04Pass==14u)", "light.twoSided==0x40000000u",
+              "return min(.82,.78*loss/max(.16,top.x+top.y+top.z));",
+              "dstRGB=167424u+32u*(dstPair/128u)", "if(linked && p04Pass!=13u)", "if(p04Pass!=6u && (p04Pass<12u || p04Pass>=14u) && (gIndependentAlbedoPad.y&0x02000000u)", "if(p04Pass!=6u && (p04Pass<12u || p04Pass>=14u) && (hdrPixel || !fixedFog || modelProxy)", "atten=ULA06Falloff("):
     if new.count(token)!=1:
         raise ValueError(token)
 if compact==upload or "batch.solarReady(worldSnapshot.count)" not in compact:

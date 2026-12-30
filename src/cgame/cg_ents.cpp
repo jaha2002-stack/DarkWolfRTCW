@@ -1675,7 +1675,7 @@ static void CG_Efx( centity_t *cent ) {
 					RotatePointAroundVector( stickPoint, trace.plane.normal, perpvec, crandom() * 360 );
 
 					// scale it so it won't move too far with bolts that have long boltTimer's
-					movePerUpdate = 1.0f / (float)( cent->boltTimes[i] - cg.time );
+					movePerUpdate = 1.0f / DW_StaticLight::interval(cent->boltTimes[i]-cg.time);
 
 					// move a max of 64 away from the 'original' target location
 					VectorScale( stickPoint, movePerUpdate * trace.fraction * 64.0f, cent->boltCrawlDirs[i] );
@@ -1706,7 +1706,28 @@ static void CG_Efx( centity_t *cent ) {
 										i * i * 2 );     // randseed
 		}
 
-		// add dlight
+        // Keep one submission and the authored pulse cadence. Pull the
+        // light away from the electrode along the first clipped segment.
+        vec3_t emitter;
+        VectorCopy(cent->currentState.origin,emitter);
+        static int sampled=-1;
+        static bool hardMode=false;
+        if(sampled!=cg.time){
+            sampled=cg.time;
+            char hard[16]={},direct[16]={};
+            sys->Cvar_VariableStringBuffer("dw_ula06b",hard,sizeof(hard));
+            sys->Cvar_VariableStringBuffer("dw_ula05",direct,sizeof(direct));
+            hardMode=atoi(hard)==1 && atoi(direct)==4;
+        }
+        if(hardMode){
+            vec3_t delta;
+            VectorSubtract(cent->boltLocs[0],emitter,delta);
+            const float length=VectorLength(delta);
+            if(length>1 && length<8192){
+                const float fraction=length>192 ? 96.f/length : .5f;
+                VectorMA(emitter,fraction,delta,emitter);
+            }
+        }
 		if ( cent->currentState.dl_intensity ) {
 			int r, g, b;
 			int dli;
@@ -1717,15 +1738,12 @@ static void CG_Efx( centity_t *cent ) {
 				r = dli & 255;
 				g = ( dli >> 8 ) & 255;
 				b = ( dli >> 16 ) & 255;
-				sys->R_AddLightToScene( cent->currentState.origin, cent->currentState.time, (float)r / 255.0f, (float)g / 255.0f, (float)b / 255.0f, DW_StaticLight::arc(cent->currentState.number) );
+				sys->R_AddLightToScene( emitter, cent->currentState.time, (float)r / 255.0f, (float)g / 255.0f, (float)b / 255.0f, DW_StaticLight::arc(cent->currentState.number) );
 			}
 		} else if(cent->currentState.density>0 && cent->currentState.frame>0){
             // A map arc without DLIGHT has no authored pulse. One small
             // source on the clipped segment, never one per bolt or branch.
-            vec3_t middle;
-            VectorAdd(cent->currentState.origin,cent->boltLocs[0],middle);
-            VectorScale(middle,.5f,middle);
-            sys->R_AddLightToScene(middle,128.f,.22f,.43f,.78f,DW_StaticLight::arc(cent->currentState.number,true));
+            sys->R_AddLightToScene(emitter,224.f,.22f,.43f,.78f,DW_StaticLight::arc(cent->currentState.number,true));
         }
 	} else if ( cent->currentState.eType == ET_SPOTLIGHT_EF )     {
 

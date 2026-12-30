@@ -1012,3 +1012,52 @@ facing, blocked rays and small display deltas. A missing arc counter can
 also mean a different game effect or a rejected light. Check contact,
 door leakage, thin geometry, p99 and long frames on hardware. WARP tests
 use the actual local function and analytic hit masks. No acceptance implied.
+
+### ULA.06B Density — candidate after Universal Run 52713986876
+
+The two upper warehouse traversals in 20261230T090453552Z yielded zero
+strong lamp changes across 130 sampled frames. There were blocked rays,
+but the peaks were below 4 display codes. The lower depot had strong samples.
+For the 16 downward xlight_2500 panels the previous radius was 384.
+With the receiver estimated 32 units below the camera, 55 of the 130 points
+had no meaningful weight from those panels. The revised shared CPU/GPU
+support of 544 and longer tail reduce that count to 16. These are estimates
+without wall tests. No map names or camera coordinates enter the renderer.
+
+Downward reach scales with power and axis. Use the three highest weights
+for both occlusion and normalization, including during isolated controls.
+Keep the wall veto, baked headroom test for static props and exclusive
+solar/local routing. Bound the estimated local loss at 82 percent. Native
+direct light can lose at most its own contribution. No new global multiplier
+on ambient, exposure or output. More indexed candidates can cost GPU time
+even with the same three-source ray limit.
+
+In hard mode use /set dw_shadowDensity 1.2 to adjust all categories.
+dw_shadowSunStrength, dw_shadowLampStrength, dw_shadowFireStrength and
+dw_shadowElectricStrength tune the categories individually. Default 1,
+range 0 to 2. The combined value is capped at 2 and sampled each frame.
+Local channels use steps of 1/30. Zero removes that shadow contribution.
+A fully blocked native term saturates at 1. This includes Tesla. Reset
+edited controls to 1 to restore candidate defaults.
+
+On a Tesla pulse move the single light halfway along the first clipped
+segment, at most 96 units. Preserve authored timing. Use one proxy only
+when no authored light exists. Minimum support before radius scale is
+256 and the arc intensity multiplier is 1.35. Compare accepted sources
+(ula06b_arc_accepted) to bound ones (ula06b_arcs). On an eligible active
+frame reuse both control slots at most once per 45 frames. Pass 14 removes
+only arc occlusion. Pass 15 removes the arc. Compare with the same-frame
+reference using ula06b_arc_shadow_peak and ula06b_arc_light_peak, changed
+counts and valid samples. An unoccluded arc can have light without shadow.
+Zero on both can mean no sampled receiver, a fully blocked contribution
+or no visible light. Check valid lanes and entity/radius before interpreting.
+The controls never replace the presented frame.
+
+Walk through both Assault warehouses with NPCs, then visit the Xlabs
+electrical doors (PgDn) and Escape1 Tesla (F9). Start at defaults, no
+capture keys. Quit normally for the ula05-results ZIP. Compare visible
+player, NPC and object shadows, lit areas, transitions and flicker.
+Check steady frame time against 13.33 ms and count frames over 20 ms.
+Separate loading, captures, audit cost and ordinary frames. Universal
+had four such gameplay frames on Escape1 and one on Dig after warmup
+and excluding manual captures. Hardware acceptance remains open.

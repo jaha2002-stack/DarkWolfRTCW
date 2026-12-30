@@ -2574,8 +2574,10 @@ static void P04Collect(){
                     std::memcpy(&lane,static_cast<const unsigned char*>(mapped)+targetBytes+i*sizeof(lane),sizeof(lane));
                     DW_Spatial::Result comparison{};
                     std::memcpy(&comparison,static_cast<const unsigned char*>(mapped)+checkOffset+32*i+16,sizeof(comparison));
-                    // Compare reach and falloff on clear lanes only.
-                    if(a.checkPass<12)alternative.add(pair.reference,comparison,ticket,i);
+                    // Pass 15 removes light, so it is the lower side of
+                    // the pair. Passes 12/13 compare unshadowed falloff.
+                    if(a.checkPass==15)alternative.add(comparison,pair.reference,ticket,i);
+                    else if(a.checkPass<12)alternative.add(pair.reference,comparison,ticket,i);
                     else alternative.add(comparison,lane.display,ticket,i);
                     if(a.fixture){
                         DW_Spatial::Result off{};
@@ -2683,6 +2685,14 @@ static void P04Collect(){
                     (!direct.tested && a.stamp.frame>750?32u:0u);
                 if(contrast.bad || direct.invalid)flags=64;
                 sample("ula06b_triggers",flags);
+                if(a.fixture==14 && a.checkPass==15){
+                    sample("ula06b_arc_valid",isolated.valid);
+                    sample("ula06b_arc_light_changed",alternative.changed);
+                    sample("ula06b_arc_light_peak",alternative.peak);
+                    sample("ula06b_arc_shadow_changed",isolated.changed);
+                    sample("ula06b_arc_shadow_peak",isolated.peak);
+                    sample("ula06b_arc_shadow_strong",isolated.strong);
+                }
                 sample("ula06b_check_pass",a.checkPass);
                 sample("ula06b_check_valid",alternative.valid);
                 sample("ula06b_check_invalid",alternative.bad);
@@ -4644,6 +4654,13 @@ uint4 ULA06Word(Light cell,uint n){
     if(n==2)return uint4(asuint(cell.normal),cell.type);
     return asuint(float4(cell.axisU,cell.halfWidth));
 }
+float ULA06Gain(uint shift){
+    return float(((uint)gSunColor.w>>shift)&63u)/30.0;
+}
+float ULA06Weight(float dd,float rr,float power,float cosine,float facing){
+    float u=saturate(dd/rr),t=1-u;
+    return t*t*(1+1.4*u)*power*saturate(cosine)*saturate(facing);
+}
 float ULA06Local(float3 p,float3 N,int2 pixel,float4 samplePos,inout float3 face,
                  float headroom,inout uint kinds){
     uint3 c=asuint((int3)floor(p/64.0))&255u;
@@ -4652,7 +4669,6 @@ float ULA06Local(float3 p,float3 N,int2 pixel,float4 samplePos,inout float3 face
     if(!words)return 0;
     float3 top=0;
     uint3 ids=0;
-    float total=0;
     [loop] while(words){
         uint index=firstbitlow(words);words&=words-1u;
         uint g=index>>2;
@@ -4667,12 +4683,10 @@ float ULA06Local(float3 p,float3 N,int2 pixel,float4 samplePos,inout float3 face
             uint kind=s.type?2u:1u;
             kinds|=kind<<5;
             float3 L=delta*rsqrt(dd);
-            float t=1-dd/rr;
-            float w=t*t*saturate(dot(N,L))*s.intensity;
-            if(any(s.normal))w*=saturate(-dot(L,s.normal));
+            float facing=any(s.normal)?-dot(L,s.normal):1;
+            float w=ULA06Weight(dd,rr,s.intensity,dot(N,L),facing);
             if(w<.002)continue;
             kinds|=kind<<7;
-            total+=w;
             if(w>top.x){top=float3(w,top.xy);ids=uint3(j,ids.xy);}
             else if(w>top.y){top.yz=float2(w,top.y);ids.yz=uint2(j,ids.y);}
             else if(w>top.z){top.z=w;ids.z=j;}
@@ -4686,6 +4700,8 @@ float ULA06Local(float3 p,float3 N,int2 pixel,float4 samplePos,inout float3 face
         if(top[i]<=0)break;
         Light s=gLights[3937u+ids[i]];
         if((p04Pass==7u && !s.type) || (p04Pass==8u && s.type))continue;
+        float gain=ULA06Gain(s.type?12u:6u);
+        if(gain<=0)continue;
         float3 v=s.position-a;
         float len=length(v);
         float3 L=v/len;
@@ -4697,11 +4713,13 @@ float ULA06Local(float3 p,float3 N,int2 pixel,float4 samplePos,inout float3 face
         if(TraceShadowHit(a,L,stop,false,16u)){
             // Leave baked darks alone. Only estimate residual direct light
             // on bright receivers, never apply a second dynamic reduction.
-            share=.55*headroom;
+            share=.65*headroom;
         }
-        if(share>0){loss+=top[i]*share;kinds|=s.type?8u:4u;}
+        if(share>0){loss+=top[i]*share*gain;kinds|=s.type?8u:4u;}
     }
-    return .68*loss/max(.25,total);
+    // Normalize against exactly the traced set. Keep it fixed during
+    // category isolation, so removing a lamp cannot amplify another.
+    return min(.82,.78*loss/max(.16,top.x+top.y+top.z));
 }
 // Only a new occlusion between the receiver and the authored sky can
 // remove the estimated directional share. No new flux on a clear ray.
@@ -4925,7 +4943,7 @@ void RayGen()
     uint dstRGB=dstPair+(p04Pass==5u?112u:(p04Pass==4u?16u:0u));
     uint dstDisplay=dstPair+(p04Pass==5u?80u:64u);
     // ULA06_BEGIN
-    if(p04Pass>=9u){
+    if(p04Pass>=9u && p04Pass!=14u){
         dstRGB=167424u+32u*(dstPair/128u);
         dstDisplay=dstRGB+16u;
     }else if(p04Pass>=7u){
@@ -5304,6 +5322,10 @@ R"DXRHLSL(                    gOutputTex[pixel]=float4(1,0,1,1);return;
             }
             float radius = max(light.radius * max(gDynamicLightRadiusScale, 0.01), 0.01);
     // ULA06_BEGIN
+    bool arc=runtimeProfile && light.type==GL_RAYTRACING_LIGHT_TYPE_POINT &&
+        light.halfWidth>0 && light.twoSided==0x40000000u && i!=gCameraFillIndex;
+    if(arc && p04Pass==15u)continue;
+    if(arc)intensity*=1.35;
     float nativeRadius=radius;
     bool linked=runtimeProfile && light.type==GL_RAYTRACING_LIGHT_TYPE_POINT &&
         light.halfWidth>0 && light.normal.x>0 && i!=gCameraFillIndex && p04Pass!=12u;
@@ -5342,13 +5364,18 @@ R"DXRHLSL(                    gOutputTex[pixel]=float4(1,0,1,1);return;
         blockedKinds|=group<<5;
         if(ndl>0 && atten>0 && intensity>0)blockedKinds|=group<<7;
     }
-    bool isolate=(p04Pass==7u && light.halfHeight>=1) || (p04Pass==8u && flamePoint);
-    bool hard=p04Pass!=6u && p04Pass<12u && !isolate && (gIndependentAlbedoPad.y&0x30100000u)==0x30100000u &&
+    bool isolate=(arc && p04Pass==14u) || (p04Pass==7u && light.halfHeight>=1) || (p04Pass==8u && flamePoint);
+    bool hard=p04Pass!=6u && (p04Pass<12u || p04Pass>=14u) && !isolate && (gIndependentAlbedoPad.y&0x30100000u)==0x30100000u &&
         (light.halfWidth>0 || (light.skipLegacyShadow==0 && light.persistant==0 && all(light.color>=0) && any(light.color>0))) &&
         i!=gCameraFillIndex && !firstPersonViewModel && geoFlag!=GEOMETRY_FLAG_UNLIT &&
         (gShadowsEnabled==0 || gDynamicLightShadows==0);
     [branch] if(hard && ndl>0 && atten>0 && intensity>0)
+    {
         shadow=ULA06Runtime(pixel,positionSample,N,light.position,geoFlag,hardFace,runtimeBits);
+        float gain=ULA06Gain(arc?18u:light.halfHeight>=1?6u:flamePoint?12u:0u);
+        // A fully occluded direct term cannot lose more than its full energy.
+        shadow=lerp(1,shadow,saturate(gain));
+    }
     // ULA06_END
                 debugShadow = min(debugShadow, shadow);
 )DXRHLSL",
@@ -5580,7 +5607,7 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
     if(modelProxy){surfaceCode=baseAlbedo;blockedKinds|=16384u;}
     if(replaceDiffuse || modelProxy){
         float cosine=saturate(dot(N,gSunDirection.xyz));
-        [branch] if(p04Pass!=6u && p04Pass<12u && (gIndependentAlbedoPad.y&0x02000000u) &&
+        [branch] if(p04Pass!=6u && (p04Pass<12u || p04Pass>=14u) && (gIndependentAlbedoPad.y&0x02000000u) &&
                     gSunEnabled==0 && cosine>0 && all(mapVisibility==1) && all(isfinite(worldPos))){
             if(!any(hardFace))hardFace=ULA06Normal(int2(pixel),positionSample,N);
             [branch] if(ULA06SunBlocked(worldPos,hardFace,gSunDirection.xyz)){
@@ -5598,7 +5625,7 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
                 }
             }
         }
-        [branch] if(p04Pass!=6u && p04Pass<12u && (hdrPixel || !fixedFog || modelProxy) &&
+        [branch] if(p04Pass!=6u && (p04Pass<12u || p04Pass>=14u) && (hdrPixel || !fixedFog || modelProxy) &&
             (gIndependentAlbedoPad.y&0x10000u) && exchange==1 && all(mapVisibility==1) &&
             all(abs(worldPos)<66000)){
             float3 baseCode=expCandidate?foggedCode:calibratedBase;
@@ -6063,12 +6090,15 @@ static bool glRaytracingLightingUploadConstants(void)
 	const uint32_t sceneLights = g_glRaytracingLighting.selectedSceneLightCount;
 	upload.cameraFillIndex = upload.lightCount > sceneLights ? sceneLights : UINT32_MAX;
 	upload.passMode = 0;
+    const auto& density=DW_Direct::batch().density;
+    if(DW_Direct::hardActive(upload.independentAlbedoPad[1]))
+        upload.effects.sunColor[3]=float(density.pack());
     if(upload.independentAlbedoPad[1]&0x02000000u){
         const auto& axis=DW_Direct::batch().solarAxis;
         std::memcpy(upload.effects.sunDirection,axis.data(),3*sizeof(float));
         const auto& sky=*DW_Direct::batch().sky;
         upload.effects.sunDirection[3]=float(sky.triangles.size());
-        for(int k=0;k<3;++k)upload.effects.sunColor[k]=sky.rgb[k]*(sky.strength/255.f);
+        for(int k=0;k<3;++k)upload.effects.sunColor[k]=sky.rgb[k]*(sky.strength/255.f)*density.gain(density.sun);
     }
 	upload.historyValid = g_glRaytracingLighting.historyValid ? 1u : 0u;
     const bool copied=glRaytracingMapCopy(g_glRaytracingLighting.constantBuffer.resource.Get(),
@@ -6205,7 +6235,9 @@ static bool DW_UploadCurrentLights(bool allowDirect)
     const auto auditFrame=QD3D12_CurrentProfileStamp().frame;
     const bool doorDue=auditEnabled && batch.runtimeHard && DW_Direct::evidenceState().doorDue(
         auditFrame,DW_DoorProbe::motion().active(auditFrame));
-    const bool due=scheduled || solarCapture || impactDue || hardCapture || eventDue || doorDue;
+    const bool arcDue=auditEnabled && batch.runtimeHard &&
+        DW_Direct::evidenceState().arcDue(auditFrame,batch.acceptedArcs!=0);
+    const bool due=arcDue || scheduled || solarCapture || impactDue || hardCapture || eventDue || doorDue;
     if(due)++auditState.phase;
     DW_Direct::Routing direct{};
     if(allowDirect && batch.enabled && spatial==1 && DW_Spatial::recover() && !lighting.constants.debugMode && !effects.debugEffect){
@@ -6277,11 +6309,26 @@ static bool DW_UploadCurrentLights(bool allowDirect)
     // Keep radius unchanged for membership, fallback and the original control.
     if((pad[1]&0x30100000u)==0x30100000u){
         QD3D12_P01Sample("ula06b_arcs",direct.arcs);
+        QD3D12_P01Sample("ula06b_arc_accepted",batch.acceptedArcs);
+        if(due){
+            const auto& s=batch.density;
+            QD3D12_P01Sample("ula06b_density",s.gain(1));
+            QD3D12_P01Sample("ula06b_density_sun",s.gain(s.sun));
+            QD3D12_P01Sample("ula06b_density_lamp",s.gain(s.lamp));
+            QD3D12_P01Sample("ula06b_density_fire",s.gain(s.fire));
+            QD3D12_P01Sample("ula06b_density_arc",s.gain(s.electric));
+        }
         unsigned expanded=0;
         for(unsigned i=0;i<nativeCount;++i){
             auto& l=lighting.selectedLights[i];
             if(l.type!=GL_RAYTRACING_LIGHT_TYPE_POINT || l.halfWidth<=0 || l.intensity<=0)continue;
-            if(l.halfHeight>=1 || l.halfHeight<0 || (l.halfHeight>0 && l.twoSided)){
+            if(l.twoSided==DW_Direct::arcMarker){
+                l.normal.x=(std::max)(l.radius,256.f);
+                if(due){
+                    QD3D12_P01Sample("ula06b_arc_entity",l.halfWidth-1);
+                    QD3D12_P01Sample("ula06b_arc_radius",l.normal.x);
+                }
+            }else if(l.halfHeight>=1 || l.halfHeight<0 || (l.halfHeight>0 && l.twoSided)){
                 l.normal.x=DW_Direct::fixtureReach(l.radius,l.halfHeight,l.twoSided);
                 expanded+=l.normal.x>l.radius;
             }
@@ -7557,6 +7604,7 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
         }
         for(unsigned i=0;i<g_glRaytracingLighting.selectedSceneLightCount;++i){
             const auto& row=g_glRaytracingLighting.selectedLights[i];
+            if(row.twoSided==DW_Direct::arcMarker && row.intensity>0)available|=32u;
             if(row.halfWidth>0 && row.intensity>0 && row.type==GL_RAYTRACING_LIGHT_TYPE_POINT)
                 available|=(row.halfWidth>2048 && row.halfWidth<=4096)?2u:row.halfHeight>=1?4u:(row.halfHeight<0 || (row.halfHeight>0 && row.twoSided))?8u:16u;
         }
@@ -7567,6 +7615,12 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
             9u:DW_Direct::checkPass(checks++,(available&12u)!=0);
         p04.fixture=DW_Direct::fixturePass(available,mixedSerial);
         if((available&12u)==12u)++mixedSerial;
+        // Reuse the existing control slots on active pulses. Ordinary
+        // audits between pulses retain independent actor and fixture probes.
+        if(DW_Direct::evidenceState().arcPair(frame,available)){
+            p04.fixture=14;  // unoccluded Tesla
+            p04.checkPass=15; // Tesla removed
+        }
     }
     if(ticket){
         g_glRaytracingCmd.profile.Begin(p04cl,ULA03A_PROBE);

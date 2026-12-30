@@ -901,6 +901,8 @@ static void universalTest(){
     local.publish(empty,nullptr,{},&w.solar);
     assert(local.needsRuntimeScene(0,false) && !local.solarReady(0));
     local.begin(false);assert(!local.needsRuntimeScene(0,false));
+    assert(w.solar.panels[0].radius==544);
+    assert(384*384<320*320+300*300 && 544*544>320*320+300*300);
     Evidence e;e.located=true;e.p=g.anchor;w.entities={e};
     w.indexLamps();assert(w.solar.panels.size()==47 && w.solar.nearby==1);
     w.entities.clear();w.groups.push_back(g);w.indexLamps();assert(w.solar.merged==1);
@@ -930,7 +932,24 @@ static void universalTest(){
     auto& b=batch();Routing r;
     Point p={{0,0,1},200,{.2f,.6f,1},1};
     b.begin(true,true,true,true,true);tag(17,ArcBase+14);r.bind(b,17,p);
-    assert(r.arcs==1 && p.halfWidth==15 && p.axisU.y==p.color.y);
+    assert(r.arcs==1 && b.acceptedArcs==1 && p.twoSided==arcMarker && p.halfWidth==15 && p.axisU.y==p.color.y);
+    AutoEvidence scheduler{};
+    assert(!scheduler.arcDue(5,false) && scheduler.arcDue(6,true));
+    assert(!scheduler.arcDue(50,true) && scheduler.arcDue(51,true));
+    assert(!scheduler.arcPair(6,16) && scheduler.arcPair(7,32));
+    assert(!scheduler.arcPair(51,36) && scheduler.arcPair(52,36));
+    scheduler.map(5);assert(scheduler.arcDue(53,true) && scheduler.arcPair(53,32));
+    Density gains;
+    assert(gains.pack()==30u*266305u);
+    gains.master=0;assert(!gains.pack() && !gains.gain(gains.sun));
+    gains={1.5f,1,2,.5f,-1};
+    assert((gains.pack()&63)==45 && ((gains.pack()>>6)&63)==60 &&
+           ((gains.pack()>>12)&63)==23 && !(gains.pack()>>18));
+    assert(Density::limit(std::numeric_limits<float>::infinity())==1);
+    for(int j=0;j<=60;++j){
+        gains={float(j)/30.f,1,1,1,1};
+        assert(unsigned(float(gains.pack()))==unsigned(j)*266305u);
+    }
     b.begin(true,true,true,true,false);tag(17,ArcBase+14);assert(!b.tags[17]);
     b.begin(false);
     static_assert(DW_Direct::casterMask(8)==8 && DW_Direct::casterMask(8,4)==2);

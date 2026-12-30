@@ -328,7 +328,11 @@ struct World {
             const float power=g.strength/(g.strength+2500.f);
             V axis=g.direction;
             if(fire || !unit(axis))axis={};
-            s.panels.push_back({p,axis,fire?160.f+144.f*power:288.f+192.f*power,power,fire});
+            // Give downward area fixtures enough support to reach tall bays.
+            // Use the same bound for slice membership and the GPU distance test.
+            const float reach=fire ? 160.f+144.f*power :
+                288.f+192.f*power+320.f*power*(std::max)(0.f,-axis[2]);
+            s.panels.push_back({p,axis,reach,power,fire});
             s.flames+=fire;
         }
         if(s.overflow){s.panels.clear();s.flames=0;}

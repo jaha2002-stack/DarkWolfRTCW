@@ -64,6 +64,7 @@ uint TraceShadowHit(float3 origin,float3 dir,float maxT,bool closest,uint mask){
     shader+=slice(ray,"struct Light\n{","struct ShadowPayload");
     shader+=R"(
 static const uint p04Pass=0;
+static const float4 gSunColor=float4(0,0,0,7989150);
 static const float4 gSunDirection=float4(1,0,0,2);
 static const uint3 gIndependentAlbedoPad=uint3(0,1,0);
 StructuredBuffer<Light> gLights : register(t0);
@@ -138,11 +139,15 @@ void main(uint3 id:SV_DispatchThreadID){
     uint n=id.x;
     float3 p=float3(0,0,0),normal=float3(1,0,0);
     float u=float(n)/31;
+    if(ULA06Gain(6)!=1 || ULA06Gain(12)!=1 || ULA06Gain(18)!=1 ||
+       ULA06Weight(320*320+300*300,544*544,.5,.7,.7)<.04 ||
+       ULA06Weight(544*544,544*544,.5,1,1)!=0 ||
+       ULA06Weight(100,544*544,.5,1,-1)!=0){values[n]=0;return;}
     float3 face=normal;
     uint flagsLocal=0;
     float localShade=ULA06Local(float3(0,n&3u,0),normal,int2(0,0),0,face,1,flagsLocal);
-    if(((n&3u)==0u && (localShade<.67 || !(flagsLocal&4u))) ||
-       ((n&3u)==2u && (localShade<.36 || localShade>.38)) ||
+    if(((n&3u)==0u && (abs(localShade-.78)>.0001 || !(flagsLocal&4u))) ||
+       ((n&3u)==2u && (abs(localShade-.507)>.0001)) ||
        ((n&1u)!=0u && localShade!=0)){values[n]=0;return;}
     float previous=(1-u)*(1-u);
     float broadened=ULA06Falloff(previous,u*u,1,.22);

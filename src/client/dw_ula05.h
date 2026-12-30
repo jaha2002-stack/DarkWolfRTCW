@@ -123,7 +123,22 @@ constexpr int MovingBase=StyleBase+DW_Events::owners;
 constexpr int RocketBase=MovingBase+DW_Events::owners;
 constexpr int ArcBase=RocketBase+DW_Events::owners;
 static_assert(ArcBase+DW_Events::owners<=65535,"dynamic tag storage");
+// Four six-bit gains fit exactly in the unused float sunColor.w.
+struct Density {
+    float master=1,sun=1,lamp=1,fire=1,electric=1;
+    static float limit(float x){
+        return std::isfinite(x)?(std::min)(2.f,(std::max)(0.f,x)):1.f;
+    }
+    float gain(float category)const{return limit(limit(master)*limit(category));}
+    unsigned pack()const{
+        auto channel=[&](float x){return unsigned(gain(x)*30.f+.5f);};
+        return channel(1)|(channel(lamp)<<6)|(channel(fire)<<12)|(channel(electric)<<18);
+    }
+};
+constexpr unsigned arcMarker=0x40000000u;
 struct Batch {
+    Density density{};
+    unsigned acceptedArcs=0;
     ImpactPlan impacts;
     // CGame reports the event immediately before the corresponding renderer call.
     // Only the accepted row keeps a key. A held registry slot cannot emit alone.
@@ -165,7 +180,7 @@ struct Batch {
 
     void begin(bool on,bool useLamps=false,bool useFire=false,bool useDirected=false,bool useHard=false) {
         impacts.clear();
-        nextEvent=nullptr;events=nullptr;reported=acceptedEvents=0;
+        nextEvent=nullptr;events=nullptr;reported=acceptedEvents=acceptedArcs=0;
         solarAxis={};sky=nullptr;
         directed=on && useLamps && useFire && useDirected;
         runtimeHard=directed && useHard;
@@ -184,6 +199,7 @@ struct Batch {
         if((directed && submitting>=StyleBase && submitting<RocketBase) ||
            (runtimeHard && submitting>=ArcBase && submitting<ArcBase+DW_Events::owners))
             tags[index]=submitting+1;
+        if(tags[index]>ArcBase)++acceptedArcs;
         if(s && submitting<0 && directed){
             const bool rocket=s->kind==DW_Events::Projectile;
             tags[index]=(rocket?RocketBase+s->owner:DW_Events::View::lane(*s))+1;
@@ -379,6 +395,7 @@ struct Routing {
         if(b.tags[index]>ArcBase){
             if(b.runtimeHard && point.radius>0 && point.intensity==1 && !point.halfWidth && !point.halfHeight){
                 point.axisU=point.color;
+                point.twoSided=arcMarker; // POINT has no two-sided area flag
                 point.halfWidth=float(b.tags[index]-ArcBase);
                 ++arcs;
             }
@@ -594,7 +611,7 @@ struct AutoEvidence {
     FrameId lastFixture[2]{},mapEpoch=0;
     void map(FrameId epoch){
         if(!epoch || mapEpoch==epoch)return;
-        mapEpoch=epoch;
+        mapEpoch=epoch;lastArc=lastArcPair=0;
         // Allow one new fire/lamp example on a different map, with the
         // same global cap and no carry-over of stale fixture evidence.
         seen&=3u;lastFixture[0]=lastFixture[1]=0;
@@ -635,6 +652,16 @@ struct AutoEvidence {
         samples[count++]={((i%32*32+(seed*13u)%31u+1u)*width)/1024u,
                           ((i/32*32+(seed*17u)%29u+1u)*height)/576u,
                           on.rgb[k]*255.f,off.rgb[k]*255.f,k,kinds};
+    }
+    FrameId lastArc=0,lastArcPair=0;
+    bool arcPair(FrameId frame,unsigned kinds){
+        // A missing AS or an empty GPU light list must not consume this slot.
+        if(!(kinds&32u) || (lastArcPair && frame>=lastArcPair && frame-lastArcPair<45))return false;
+        lastArcPair=frame;return true;
+    }
+    bool arcDue(FrameId frame,bool active){
+        if(!active || (lastArc && frame>=lastArc && frame-lastArc<45))return false;
+        lastArc=frame;return true;
     }
     FrameId lastDoor=0;
     bool doorDue(FrameId frame,bool moving){
