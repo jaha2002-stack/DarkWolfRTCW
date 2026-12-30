@@ -1,0 +1,58 @@
+name: Publish P05 ULA06B interim 52740699818
+on:
+  push:
+    branches: ['release/p05-ula06b-interim-52740699818']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'jaha2002-stack/DarkWolfRTCW'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify exact interim archive and publish without moving Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET: dc3bb36437e774ac94f10a99d811e4f0b419fc38
+          SHA: a6fdb440833a716505e2ba3204fd3f435a930d1ef60b4e85b3562280c3b93822
+          ZIP: DarkWolf-P05-ULA06B-Interim-Production-Windows-x64-52740699818.zip
+          TAG: p05-ula06b-interim-52740699818
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO"
+          test "$(gh api "$api/commits/production/p05-ula06b-interim" --jq .sha)" = "$TARGET"
+          test "$(gh api "$api/actions/runs/52740699818" --jq '.conclusion + .head_sha')" = "success$TARGET"
+          test "$(gh api "$api/actions/artifacts/18236861342" --jq .workflow_run.id)" = 52740699818
+          test "$(gh api "$api/releases/latest" --jq .tag_name)" = p04u-clean-52080745692
+          gh api "$api/actions/artifacts/18236861342/zip" > "$ZIP"
+          echo "$SHA  $ZIP" | sha256sum -c -
+          unzip -tq "$ZIP"
+          mkdir verify
+          (cd verify && unzip -q "../$ZIP" && sha256sum -c SHA256SUMS.txt)
+          test "$(jq -r .commit verify/BUILD-MANIFEST.json)" = "$TARGET"
+          test "$(jq -r .stage verify/BUILD-MANIFEST.json)" = P05-ULA06B-Interim-Production
+          cat > notes.md <<'RELEASE'
+          Промежуточная рабочая база P05 для Windows x64 с жёсткими DXR-тенями. Основана на игровом тесте [Density 52722581982](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/52722581982). [Windows CI 52740699818](https://github.com/jaha2002-stack/DarkWolfRTCW/actions/runs/52740699818) собирает чистый пакет из коммита dc3bb36437e774ac94f10a99d811e4f0b419fc38.
+
+          Распакуйте ZIP в отдельную копию RTCW с оригинальными игровыми данными. Сохраните структуру каталогов и все DLL. Запускайте `WolfSP.exe` напрямую. Тестовые скрипты, конфигурации и игровые данные в архив не входят.
+
+          - Прямое освещение, индексация ламп и огня, солнечное освещение и жёсткие тени работают независимо от тестовой телеметрии.
+          - На новом профиле плотность равна 2. Команда `/set dw_shadowDensity 1` возвращает начальное значение тестовой сборки. Доступный диапазон от 0 до 2.
+          - Открыты вопросы раздельных силуэтов при нескольких источниках, контраста теней мебели и редких длинных кадров. При четырёх близких потолочных панелях выбор трёх сильнейших источников может обрезать тень. Это воспроизведено в расчётной сцене. На целевом GPU чистый пакет отдельно не проверен. Мягкие тени в этот выпуск не входят.
+
+          Работа над P05 продолжается. [P04U Clean Production](https://github.com/jaha2002-stack/DarkWolfRTCW/releases/tag/p04u-clean-52080745692) остаётся принятой версией для отката.
+
+          SHA-256
+
+              a6fdb440833a716505e2ba3204fd3f435a930d1ef60b4e85b3562280c3b93822
+          RELEASE
+          gh release create "$TAG" "$ZIP" --latest=false --target "$TARGET" --title "DarkWolf IceBridge — P05 ULA.06B Interim Production · Windows x64 · 52740699818" --notes-file notes.md
+          mkdir check
+          gh release download "$TAG" --pattern "$ZIP" --dir check
+          echo "$SHA  check/$ZIP" | sha256sum -c -
+          test "$(gh api "$api/commits/$TAG" --jq .sha)" = "$TARGET"
+          test "$(gh api "$api/releases/latest" --jq .tag_name)" = p04u-clean-52080745692
+          gh release view "$TAG" --json url,assets,isDraft,isPrerelease
