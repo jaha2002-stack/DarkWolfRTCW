@@ -183,7 +183,7 @@ struct Candidate {
 };
 struct Evidence {
     Text target;
-    bool staticPoint=false,steady=false;
+    bool staticPoint=false,steady=false,modelOnly=false;
     V axis{},end{};float width=64;bool aimed=false,located=false;
     V p{},rgb{};float radius=0;int index=0;bool valid=false,legacyComma=false;
     bool agrees(const DW_ULA::Source& s)const{
@@ -257,9 +257,14 @@ struct SkyTriangle {
     bool emitter;
 };
 struct Solar {
-    // Indexed in BSP face order. These are visibility endpoints only.
-    std::array<V,10> panels{};
-    unsigned panelCount=0;
+    struct Panel { V p,axis;float radius,power;bool fire; };
+    std::vector<Panel> panels;
+    unsigned nearby=0,merged=0,flames=0,rejected=0;
+    bool overflow=false;
+    std::vector<std::array<unsigned,17>> cells;
+    static unsigned slice(unsigned axis,unsigned position){
+        return axis*256+(position&255u);
+    }
     static constexpr unsigned limit=1536;
     std::vector<SkyTriangle> triangles;
     V rgb{};
@@ -279,29 +284,69 @@ struct World {
     std::map<int,Fixture> fixtures;
     unsigned lampCandidates=0, lampConflicts=0;
     bool lampLimit=false;
+    // Visibility proxies for the existing bake. No flux, no new light IDs.
     void indexPanels(){
-        solar.panelCount=0;
-        if(name!="maps/assault.bsp" || fingerprint!=15529043112379052781ull)return;
-        unsigned seen=0;
+        auto& s=solar;
+        s.panels.clear();s.nearby=s.merged=s.flames=s.rejected=0;s.overflow=false;
+        s.cells.clear();
+        size_t budget=3000000;
         for(const auto& g:groups){
-            if(g.first<7074 || g.first>7119 || (g.first-7074)%5)continue;
-            unsigned i=(g.first-7074)/5;
+            const auto& m=g.material;
+            const bool fire=g.family==Fire || (g.family==Baked && !m.find("textures/sfx/c_flame_"));
+            const bool lamp=g.family==Cage || (g.family==Baked &&
+                (!m.find("textures/lights/light_") || !m.find("textures/lights/mlight_") ||
+                 !m.find("textures/decals/light_") || !m.find("models/mapobjects/light/") ||
+                 !m.find("models/mapobjects/lamps/") || m=="textures/props/light" || m=="textures/props/refer_light"));
+            if(!fire && !lamp)continue;
             const auto& p=g.anchor;
-            if((seen&(1u<<i)) || g.family!=Baked || g.owner || g.faces!=1 ||
-               g.material!="textures/lights/light_xlight_2500" ||
-               g.shaderHash!=3827948618448853482ull || g.direction!=V{0,0,-1} ||
-               !(p[0]>=2048 && p[0]<=3456 && p[1]>=3072 && p[1]<=3504 &&
-                 (p[2]==280 || p[2]==320)))return;
-            for(unsigned j=0;j<10;++j)if((seen&(1u<<j)) && solar.panels[j]==p)return;
-            for(const auto& e:entities)if(e.located){
-                float d2=0;
-                for(int k=0;k<3;++k){float d=p[k]-e.p[k];d2+=d*d;}
-                if(d2<=32*32)return;
+            if(g.owner || !g.shaderHash || g.first<0 || g.faces<1 ||
+               !(g.strength>0 && g.strength<=100000) ||
+               !(std::abs(p[0])<65536 && std::abs(p[1])<65536 && std::abs(p[2])<65536)){
+                ++s.rejected;continue;
             }
-            solar.panels[i]=p;
-            seen|=1u<<i;
+            if(entities.size()+s.panels.size()>budget){s.overflow=true;break;}
+            budget-=entities.size()+s.panels.size();
+            auto distance2=[&](const V& q){
+                float r=0;
+                for(int k=0;k<3;k++){float t=p[k]-q[k];r+=t*t;}
+                return r;
+            };
+            bool occupied=false;
+            for(const auto& e:entities)if(e.located && !e.modelOnly && distance2(e.p)<=1024){occupied=true;break;}
+            if(occupied){++s.nearby;continue;}
+            // Collapse crossed cards and multiple luminous skins. Never sum duplicate power.
+            for(auto& a:s.panels)if(distance2(a.p)<=64){
+                if(fire==a.fire && m=="textures/sfx/flame2"){
+                    a.axis={};
+                    for(int k=0;k<3;k++)a.p[k]=.5f*(a.p[k]+p[k]);
+                }
+                occupied=true;break;
+            }
+            if(occupied){++s.merged;continue;}
+            if(s.panels.size()==512){s.overflow=true;break;}
+            // Compiler power supplies only a bounded relative weight, not lumens.
+            const float power=g.strength/(g.strength+2500.f);
+            V axis=g.direction;
+            if(fire || !unit(axis))axis={};
+            s.panels.push_back({p,axis,fire?160.f+144.f*power:288.f+192.f*power,power,fire});
+            s.flames+=fire;
         }
-        if(seen==1023)solar.panelCount=10;
+        if(s.overflow){s.panels.clear();s.flames=0;}
+        if(s.panels.empty())return;
+        s.cells.resize(768);
+        for(unsigned i=0;i<s.panels.size();i++){
+            const auto& a=s.panels[i];
+            for(int j=0;j<3;j++){
+                const float p=a.p[j]+a.axis[j];
+                const int lo=int(std::floor((p-a.radius)/64.f));
+                const int hi=int(std::floor((p+a.radius)/64.f));
+                for(int k=lo;k<=hi;k++){
+                    auto& cell=s.cells[Solar::slice(j,k)];
+                    cell[i/32]|=1u<<(i%32);
+                    cell[16]|=1u<<(i/32);
+                }
+            }
+        }
     }
     void indexLamps(){
         indexPanels();
@@ -494,6 +539,7 @@ inline bool scan(const Text& name,const Text& b,const Rules& rules,World& world,
                raw.substr(0,comma).find_first_not_of("0123456789")==Text::npos &&
                number(raw.substr(0,comma),fade))a.legacyComma=true;
         }
+        a.modelOnly=e["classname"]=="lightjunior";
         a.located=triple(e["origin"],a.p);
         a.valid=e["classname"]=="light" && a.located &&
             number(e["light"],p) && p>0 && p==std::floor(p) &&

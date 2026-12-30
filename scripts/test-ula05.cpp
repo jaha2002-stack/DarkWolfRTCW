@@ -883,24 +883,56 @@ static void autoTest(){
     assert(!fail.eligible(90000) && !fail.saved && !fail.seen);
     std::puts("ULA06B AUTO same-frame control, invalid samples, deduplication and shot budget PASS");
 }
-static void overheadTest(){
+static void universalTest(){
     using namespace DW_ALDR;
+    using namespace DW_Direct;
     World w;
-    w.name="maps/assault.bsp";w.fingerprint=15529043112379052781ull;
     Candidate g;
     g.family=Baked;g.faces=1;g.material="textures/lights/light_xlight_2500";
-    g.shaderHash=3827948618448853482ull;g.direction={0,0,-1};
-    for(int i=0;i<10;++i){
-        g.first=7074+5*i;g.anchor={2048.f+100*i,3152,320};
+    g.shaderHash=3827948618448853482ull;g.direction={0,0,-1};g.strength=2500;
+    for(int i=0;i<48;++i){
+        g.first=700+i;g.anchor={-2048.f+100*i,3152,320};
         w.groups.push_back(g);
     }
-    w.indexLamps();assert(w.solar.panelCount==10 && w.fixtures.empty());
+    w.indexLamps();assert(w.solar.panels.size()==48 && w.fixtures.empty());
+    static DW_ULA::Frame empty{};
+    empty.serial=1;empty.epoch=1;
+    auto& local=batch();local.begin(true,true,true,true,true);
+    local.publish(empty,nullptr,{},&w.solar);
+    assert(local.needsRuntimeScene(0,false) && !local.solarReady(0));
+    local.begin(false);assert(!local.needsRuntimeScene(0,false));
     Evidence e;e.located=true;e.p=g.anchor;w.entities={e};
-    w.indexLamps();assert(!w.solar.panelCount);
-    w.entities.clear();w.groups.push_back(g);w.indexLamps();assert(!w.solar.panelCount);
-    w.groups.pop_back();++w.fingerprint;w.indexLamps();assert(!w.solar.panelCount);
-    --w.fingerprint;++w.groups.back().shaderHash;w.indexLamps();assert(!w.solar.panelCount);
-    w.groups.pop_back();w.indexLamps();assert(!w.solar.panelCount);
+    w.indexLamps();assert(w.solar.panels.size()==47 && w.solar.nearby==1);
+    w.entities.clear();w.groups.push_back(g);w.indexLamps();assert(w.solar.merged==1);
+    w.groups.pop_back();++w.fingerprint;w.indexLamps();assert(w.solar.panels.size()==48);
+    w.groups[0].owner=1;w.groups[1].shaderHash=0;w.groups[2].strength=0;
+    w.groups[3].strength=7000;w.indexLamps();
+    assert(w.solar.panels.size()==45 && w.solar.panels[0].power>w.solar.panels[1].power);
+    for(unsigned i=0;i<w.solar.panels.size();++i){
+        auto& s=w.solar.panels[i];
+        for(float x:{-s.radius,0.f,s.radius}){
+            for(int k=0;k<3;k++){
+                int position=int(std::floor((s.p[k]+s.axis[k]+x)/64.f));
+                auto& cell=w.solar.cells[Solar::slice(k,position)];
+                assert((cell[i/32]&(1u<<(i%32))) && (cell[16]&(1u<<(i/32))));
+            }
+        }
+    }
+    w.groups.clear();g.family=Fire;g.material="textures/sfx/flame2";g.anchor={-768,-3134,-598};
+    w.groups.push_back(g);g.anchor={-766,-3136,-598};w.groups.push_back(g);
+    w.indexLamps();assert(w.solar.panels.size()==1 && w.solar.flames==1);
+    assert(w.solar.panels[0].p[0]==-767 && w.solar.panels[0].axis==V{});
+    w.groups.clear();w.indexLamps();assert(w.solar.cells.empty() && !w.solar.flames);
+    for(int j=0;j<513;++j){g.anchor[0]=float(j*10);w.groups.push_back(g);}
+    w.indexLamps();assert(w.solar.overflow && w.solar.panels.empty());
+    static_assert((casterMask(17)&1)==1 && (casterMask(33)&1)==1 && !(casterMask(17)&142));
+    static_assert(DW_StaticLight::electric(DW_StaticLight::arc(11,true)) && DW_StaticLight::interval(0)==1);
+    auto& b=batch();Routing r;
+    Point p={{0,0,1},200,{.2f,.6f,1},1};
+    b.begin(true,true,true,true,true);tag(17,ArcBase+14);r.bind(b,17,p);
+    assert(r.arcs==1 && p.halfWidth==15 && p.axisU.y==p.color.y);
+    b.begin(true,true,true,true,false);tag(17,ArcBase+14);assert(!b.tags[17]);
+    b.begin(false);
     static_assert(DW_Direct::casterMask(8)==8 && DW_Direct::casterMask(8,4)==2);
     float phase=.2f,alpha=1;
     DW_FlameVisual::stopped(500,0,1000,420,phase,alpha);
@@ -913,7 +945,7 @@ static void overheadTest(){
     DW_FlameVisual::stopped(500,0,500,500,phase,alpha);assert(!alpha);
 }
 int main() {
-    overheadTest();
+    universalTest();
     runtimeRouteTest();
     autoTest();
     targetTest();

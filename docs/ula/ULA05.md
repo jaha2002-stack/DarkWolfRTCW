@@ -981,3 +981,34 @@ the truck. Zero hits with ten anchors calls for receiver and TLAS inspection.
 Crypt2 ULA06B_STOP logs up to twelve stalled zombie sprite observations.
 No samples would leave other effect paths open. Home disables hard mode
 and the sprite correction. No changes to damage, lifetime or collision.
+
+### ULA.06B Universal (research)
+
+Parent 4a4b2da, Run 52678990561. Overhead showed 10 depot panels but no
+dedicated Dig fire and 4.54/255 peak fixture response at Assault frame 10395.
+Use the active world's imported geometry even without an authored sun.
+The importer accepts world-owned luminous lamp and fire materials with
+positive compile power, merges anchors within 8 units, and leaves locations
+within 32 units of an authored non-junior point for native routing. The new
+path estimates a share of the existing bake, never an extra renderer light.
+The saturation scale 2500 and support bounds are relative calibration, not
+photometric units. 512 proxies maximum, fail closed on overflow.
+
+Three 256-slice bitsets intersect before exact support tests. Rank three
+contributors per receiver, weighted by power, squared falloff and incidence.
+Static bit 1 remains visible to old paths, 16 identifies opaque mapobject
+and props skins and 32 blocks through-wall removal. Static prop response
+uses a brightness heuristic and needs review for double shadowing. The
+legacy bake cannot identify its direct and indirect components exactly.
+Cutouts, glass, unlit faces and weapon overlays have no new fallback.
+Animated world models retain their existing capture and lifetime policies.
+
+ET_TESLA_EF retains authored pulses. Only an active bolt lacking DLIGHT
+can submit a single hard-mode midpoint proxy. No persistent bolt slot.
+ULA06B_LOCAL records routing, ULA06B_BSP reports geometry and ula06b_arcs
+counts selected electric lights. Compare fixture passes 7/8 and caster
+passes 9/10/11. For a missing shadow, distinguish zero candidates, failed
+facing, blocked rays and small display deltas. A missing arc counter can
+also mean a different game effect or a rejected light. Check contact,
+door leakage, thin geometry, p99 and long frames on hardware. WARP tests
+use the actual local function and analytic hit masks. No acceptance implied.

@@ -33,7 +33,7 @@ for start in ("float P02EncodeLinear(", "uint ULA03EVisibility(", "uint ULA03CNe
     if warp_slice(parent) != warp_slice(candidate):
         raise ValueError("Changed WARP shader input " + start)
 old = shader(parent, 18)
-new = shader(candidate, 21)
+new = shader(candidate, 22)
 clean, count = re.subn(r'(?ms)^ +// ULA05_BEGIN\n.*?^ +// ULA05_END\n', '', new)
 clean, hard_count = re.subn(r'(?ms)^ +// ULA06_BEGIN\n.*?^ +// ULA06_END\n', '', clean)
 # Only widen scalar visibility in the legacy term. Before the directional
@@ -60,10 +60,10 @@ for token in ("if(p04Pass>=6u)auditPair=true;", "dstRGB=121344u+48u*(dstPair/128
         raise ValueError(token)
 # The shader checks three bits even on the compact, non-audit path.
 upload = candidate.split("static bool DW_UploadCurrentLights(bool allowDirect)",1)[1].split("static bool glRaytracingLightingUploadLights",1)[0]
-compact = upload.split("if(!due && !eligible && !(pad[1]&0x02000000u))",1)[0]
+compact = upload.split("if(!due && !eligible && !(pad[1]&0x02010000u))",1)[0]
 if not compact.index("direct.bind(")<compact.index("l.normal.x=DW_Direct::fixtureReach")<compact.index("grid.set("):
     raise ValueError("Fixture routing must precede cluster bounds")
-for token in ("dstRGB=167424u+32u*(dstPair/128u)", "if(linked && p04Pass!=13u)", "if(p04Pass!=6u && p04Pass<12u &&", "atten=ULA06Falloff("):
+for token in ("dstRGB=167424u+32u*(dstPair/128u)", "if(linked && p04Pass!=13u)", "if(p04Pass!=6u && p04Pass<12u && (gIndependentAlbedoPad.y&0x02000000u)", "if(p04Pass!=6u && p04Pass<12u && (hdrPixel || !fixedFog || modelProxy)", "atten=ULA06Falloff("):
     if new.count(token)!=1:
         raise ValueError(token)
 if compact==upload or "batch.solarReady(worldSnapshot.count)" not in compact:

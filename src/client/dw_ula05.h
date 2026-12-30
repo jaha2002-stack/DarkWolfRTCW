@@ -11,7 +11,7 @@ namespace DW_Direct {
 // Preserve 0x7f and 0xff membership. Static BSP 1, general live 2,
 // door 4, tagged NPC 8 and personal 128. Solar live union is 142.
 constexpr unsigned char casterMask(unsigned mask,unsigned role=0){
-    return mask==1?1:mask==128?128:mask==4 && (role==4 || role==16)?4:(role==32 || (role==0 && mask==8))?8:2;
+    return (mask==1 || mask==17 || mask==33)?mask:mask==128?128:mask==4 && (role==4 || role==16)?4:(role==32 || (role==0 && mask==8))?8:2;
 }
 // Only exact, already-bound POINT fixtures. The authored radius remains
 // the registry key. No second row, no change to the selection budget.
@@ -121,7 +121,8 @@ struct ImpactAudit {
 constexpr int StyleBase=DW_Events::limit;
 constexpr int MovingBase=StyleBase+DW_Events::owners;
 constexpr int RocketBase=MovingBase+DW_Events::owners;
-static_assert(RocketBase+DW_Events::owners<=65535,"dynamic tag storage");
+constexpr int ArcBase=RocketBase+DW_Events::owners;
+static_assert(ArcBase+DW_Events::owners<=65535,"dynamic tag storage");
 struct Batch {
     ImpactPlan impacts;
     // CGame reports the event immediately before the corresponding renderer call.
@@ -148,7 +149,8 @@ struct Batch {
     // F12 already prevents deferral. Periodic audits may use a fresh scene
     // required by gameplay, but must never force a synchronous rebuild.
     bool needsHardScene(unsigned count,bool capture)const{
-        return capture && directed && frame && count && unsigned(frame->count)==count;
+        return capture && directed && frame && unsigned(frame->count)==count &&
+            (count || (runtimeHard && sky && !sky->panels.empty()));
     }
     bool runtimeHard=false;
     bool needsRuntimeScene(unsigned count,bool legacy)const{
@@ -179,7 +181,8 @@ struct Batch {
         nextEvent=nullptr;
         if (!enabled || index>=Limit)return;
         tags[index]=submitting>=0 && submitting<DW_ULA::Capacity ? submitting+1 : 0;
-        if(directed && submitting>=StyleBase && submitting<RocketBase)
+        if((directed && submitting>=StyleBase && submitting<RocketBase) ||
+           (runtimeHard && submitting>=ArcBase && submitting<ArcBase+DW_Events::owners))
             tags[index]=submitting+1;
         if(s && submitting<0 && directed){
             const bool rocket=s->kind==DW_Events::Projectile;
@@ -193,7 +196,8 @@ struct Batch {
         impacts.clear();
         events=nullptr;nextEvent=nullptr;
         frame = nullptr;sky=nullptr;solarAxis={};
-        if (!enabled || !f.epoch || !f.serial || f.count <= 0 || f.count > DW_ULA::Capacity) return;
+        if (!enabled || !f.epoch || !f.serial || f.count < 0 || f.count > DW_ULA::Capacity ||
+            (!f.count && !(runtimeHard && geometry && !geometry->panels.empty()))) return;
         // SV_DWCollectStationaryLights emits strictly increasing entity numbers.
         for (int i=0; i<f.count; ++i) {
             const auto& l = f.lights[i];
@@ -205,7 +209,8 @@ struct Batch {
         if(directed && live && live->epoch==f.epoch && live->time==f.time &&
            !live->overflow && !live->invalid)events=live;
         surfaces=lamps?faces:nullptr;
-        if(directed && sun[2]>0 && DW_ALDR::unit(sun)){solarAxis=sun;sky=geometry;}
+        if(directed)sky=geometry;
+        if(directed && sun[2]>0 && DW_ALDR::unit(sun))solarAxis=sun;
     }
     const DW_Events::Slot* event(unsigned index)const{
         if(!frame || !events || index>=Limit || tags[index]<=DW_ULA::Capacity ||
@@ -262,6 +267,7 @@ inline DW_ALDR::V flameGain(unsigned seed,int time){
 }
 
 struct Routing {
+    unsigned arcs=0;
     unsigned moving=0,attached=0,rockets=0,bridged=0,motionFallback=0;
     std::uint64_t motionGeneration=0;
     int motionOwner=-1;
@@ -370,6 +376,14 @@ struct Routing {
     template<class Point>
     void bind(const Batch& b, unsigned index, Point& point) {
         if (!b.enabled || index>=Limit || !b.tags[index]) return;
+        if(b.tags[index]>ArcBase){
+            if(b.runtimeHard && point.radius>0 && point.intensity==1 && !point.halfWidth && !point.halfHeight){
+                point.axisU=point.color;
+                point.halfWidth=float(b.tags[index]-ArcBase);
+                ++arcs;
+            }
+            return;
+        }
         if(b.tags[index]>MovingBase){
             const bool rocket=b.tags[index]>RocketBase;
             const int owner=b.tags[index]-1-(rocket?RocketBase:MovingBase);

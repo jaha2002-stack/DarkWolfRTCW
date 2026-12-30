@@ -152,3 +152,7 @@ ULA.06B Overhead follows Contrast be7ba8c (52673905483) on
 research/p05-ula06b-overhead. See docs/ula/ULA05.md for the Assault depot
 and Crypt2 zombie fire checks. Pending hardware timing and visual acceptance.
 P04U 52080745692 remains protected. No promotion or ULA.06C transition.
+
+ULA.06B Universal follows Overhead Run 52678990561 on research/p05-ula06b-universal.
+Campaign-wide lamp and flame visibility, opaque props and active Tesla effects
+are pending hardware validation. See docs/ula/ULA05.md. P04U is unchanged.

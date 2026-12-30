@@ -1655,7 +1655,7 @@ static void CG_Efx( centity_t *cent ) {
 				VectorNormalize2( cent->boltLocs[i], cent->boltLocs[i] );
 				VectorMA( cent->currentState.origin2, rnd, cent->boltLocs[i], cent->boltLocs[i] );
 
-				cent->boltTimes[i] = cg.time + rand() % cent->currentState.time2;     // hold this position for ~1 second ('stickytime' value is stored in .time2)
+				cent->boltTimes[i] = cg.time + rand() % DW_StaticLight::interval(cent->currentState.time2);     // hold this position for ~1 second ('stickytime' value is stored in .time2)
 
 				// cut the bolt short if it collides w/ something
 				CG_Trace( &trace, cent->currentState.origin, NULL, NULL, cent->boltLocs[i], -1, MASK_SOLID | CONTENTS_BODY );
@@ -1710,16 +1710,23 @@ static void CG_Efx( centity_t *cent ) {
 		if ( cent->currentState.dl_intensity ) {
 			int r, g, b;
 			int dli;
-			int randomness = cent->currentState.time2;
+			int randomness = DW_StaticLight::interval(cent->currentState.time2);
 
 			if ( ( cg.time / 50 ) % ( randomness + ( cg.time % randomness ) ) == 0 ) {
 				dli = cent->currentState.dl_intensity;
 				r = dli & 255;
 				g = ( dli >> 8 ) & 255;
 				b = ( dli >> 16 ) & 255;
-				sys->R_AddLightToScene( cent->currentState.origin, cent->currentState.time, (float)r / 255.0f, (float)g / 255.0f, (float)b / 255.0f, 0 );
+				sys->R_AddLightToScene( cent->currentState.origin, cent->currentState.time, (float)r / 255.0f, (float)g / 255.0f, (float)b / 255.0f, DW_StaticLight::arc(cent->currentState.number) );
 			}
-		}
+		} else if(cent->currentState.density>0 && cent->currentState.frame>0){
+            // A map arc without DLIGHT has no authored pulse. One small
+            // source on the clipped segment, never one per bolt or branch.
+            vec3_t middle;
+            VectorAdd(cent->currentState.origin,cent->boltLocs[0],middle);
+            VectorScale(middle,.5f,middle);
+            sys->R_AddLightToScene(middle,128.f,.22f,.43f,.78f,DW_StaticLight::arc(cent->currentState.number,true));
+        }
 	} else if ( cent->currentState.eType == ET_SPOTLIGHT_EF )     {
 
 		vec3_t targetpos, normalized_direction, direction;

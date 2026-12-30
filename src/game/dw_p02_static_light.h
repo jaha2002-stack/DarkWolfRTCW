@@ -21,6 +21,10 @@ constexpr int id(int value){return value&0xffff;}
 constexpr int StyleTag=0x40010000;
 constexpr int style(int owner){return unsigned(owner)<2048u ? StyleTag|owner : 0;}
 constexpr bool styled(int value){return (unsigned(value)&0xfffff800u)==unsigned(StyleTag);}
+constexpr int ArcTag=0x40030000,ArcProxy=0x40040000;
+constexpr int arc(int n,bool proxy=false){return unsigned(n)<2048u ? (proxy?ArcProxy:ArcTag)|n : 0;}
+constexpr bool electric(int tag){return (unsigned(tag)&0xfffff800u)==ArcTag || (unsigned(tag)&0xfffff800u)==ArcProxy;}
+constexpr int interval(int t){return t>0?t:1;}
 constexpr int MovingTag=0x40020000;
 constexpr int moving(int owner){return unsigned(owner)<2048u ? MovingTag|owner : 0;}
 constexpr bool mobile(int value){return (unsigned(value)&0xfffff800u)==unsigned(MovingTag);}

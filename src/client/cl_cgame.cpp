@@ -1003,7 +1003,15 @@ public:
         auto& direct=DW_Direct::batch();
         if(!ulaCollected || dwLightProbeMode==3 || DW_StaticLight::tagged(overdraw))direct.nextEvent=nullptr;
 		if(dwLightProbeMode==3)return;
-		if(DW_StaticLight::styled(overdraw) || DW_StaticLight::mobile(overdraw)){
+		if(DW_StaticLight::electric(overdraw)){
+            direct.nextEvent=nullptr;
+            const bool enabled=ulaCollected && direct.runtimeHard;
+            if(!enabled && (overdraw&0xffff0000u)==DW_StaticLight::ArcProxy)return;
+            DW_Direct::Submission tag(enabled ? DW_Direct::ArcBase+DW_StaticLight::id(overdraw) : -1);
+            re.AddLightToScene(org,intensity,r,g,b,0);
+            return;
+        }
+        if(DW_StaticLight::styled(overdraw) || DW_StaticLight::mobile(overdraw)){
             direct.nextEvent=nullptr;
             const int owner=DW_StaticLight::id(overdraw);
             const int base=DW_StaticLight::mobile(overdraw)?DW_Direct::MovingBase:DW_Direct::StyleBase;

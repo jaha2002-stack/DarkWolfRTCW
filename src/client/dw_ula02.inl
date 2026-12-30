@@ -90,6 +90,10 @@ static void load(const char* mapname){
     }
     if(!diag)return;
     active.indexLamps();
+    const auto& local=active.solar;
+    Com_Printf("ULA06B_LOCAL map=%s lamps=%u fire=%u nearby=%u merged=%u rejected=%u overflow=%d\n",
+        active.name.c_str(),unsigned(local.panels.size())-local.flames,local.flames,
+        local.nearby,local.merged,local.rejected,int(local.overflow));
     Com_Printf("ULA05_LAMPS cages=%u links=%u conflicts=%u limit=%d preserveBake=1 newEmitters=0\n",
         active.lampCandidates,unsigned(active.fixtures.size()),active.lampConflicts,int(active.lampLimit));
     active.indexFire();

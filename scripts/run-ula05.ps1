@@ -4,7 +4,7 @@ $root=$PSScriptRoot
 Remove-Item Env:DARKWOLF_DEF005_LEGACY -ErrorAction SilentlyContinue
 Remove-Item Env:DARKWOLF_P04A -ErrorAction SilentlyContinue
 $env:DARKWOLF_ULA06_AUTO='1'
-Write-Host 'ULA.06B OVERHEAD + SCREEN. Assault depot under ceiling lights with NPCs. F9 Escape1 lamps and doors. Insert Crypt2 zombie fire. No capture keys needed. Quit normally and send the ZIP in ula05-results.'
+Write-Host 'ULA.06B UNIVERSAL + SCREEN. Assault depot under ceiling lights with NPCs. F9 Escape1 Tesla. PgUp Dig torches and PgDn Xlabs doors. No capture keys needed. Quit normally and send the ZIP in ula05-results.'
 $results=Join-Path $root 'ula05-results'
 $prior=@(Get-ChildItem -LiteralPath $results -Filter '*-ULA05.zip' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 try {

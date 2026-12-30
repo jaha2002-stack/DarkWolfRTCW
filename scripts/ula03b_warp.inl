@@ -6,6 +6,7 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <fstream>
+#include <cstring>
 #include <string>
 #pragma comment(lib,"d3d11.lib")
 #pragma comment(lib,"d3dcompiler.lib")
@@ -50,6 +51,9 @@ void ULA03Mask(uint row,out uint4 lo,out uint4 hi){
 float3 ApplyOutputPost(float3 x){return x;}
 // Analytic test wall at x=2. Only the ray intersection primitive is substituted.
 uint TraceShadowHit(float3 origin,float3 dir,float maxT,bool closest,uint mask){
+    if(mask==158u)return origin.y<3?1u:0u;
+    if(mask==32u)return origin.y>=1 && origin.y<2?1u:0u;
+    if(mask==16u)return origin.y>=2?1u:0u;
     if(dir.x<=0 || closest)return 0u;
     if(mask!=255u && mask!=1u && mask!=142u)return 0u;
     float wall=mask==142u?(origin.y>2.5?7.0:4.5):2.0;
@@ -69,6 +73,10 @@ float TraceVisibility(float3 o,float3 d,float t){
 )";
     shader+=slice(ray,"uint ULA06Sky(","    // ULA05_END");
     shader+=slice(ray,"bool ULA06ProxySurface(","uint ULA06Index(");
+    shader+=R"(
+float3 ULA06Normal(int2 pixel,float4 samplePos,float3 n){return n;}
+)";
+    shader+=slice(ray,"uint4 ULA06Word(","// Only a new occlusion between");
     shader+=slice(ray,"bool ULA06SunBlocked(","    // ULA06_END");
     shader+=slice(ray,"uint ULA03EVisibility(","\n)DXRHLSL");
     shader+=slice(ray,"uint ULA03CNext(","\n)DXRHLSL");
@@ -130,6 +138,12 @@ void main(uint3 id:SV_DispatchThreadID){
     uint n=id.x;
     float3 p=float3(0,0,0),normal=float3(1,0,0);
     float u=float(n)/31;
+    float3 face=normal;
+    uint flagsLocal=0;
+    float localShade=ULA06Local(float3(0,n&3u,0),normal,int2(0,0),0,face,1,flagsLocal);
+    if(((n&3u)==0u && (localShade<.67 || !(flagsLocal&4u))) ||
+       ((n&3u)==2u && (localShade<.36 || localShade>.38)) ||
+       ((n&1u)!=0u && localShade!=0)){values[n]=0;return;}
     float previous=(1-u)*(1-u);
     float broadened=ULA06Falloff(previous,u*u,1,.22);
     if(ULA06Mask(0)!=255u || ULA06Mask(9)!=251u || ULA06Mask(10)!=127u ||
@@ -228,7 +242,13 @@ void main(uint3 id:SV_DispatchThreadID){
     assert(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&dev,nullptr,&ctx)));
     ComPtr<ID3D11ComputeShader> cs;
     assert(SUCCEEDED(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cs)));
-    static float sky[1124][24]{};
+    static float sky[3938][24]{};
+    const unsigned one=1;
+    for(unsigned row:{3169u,3425u,3681u}){
+        std::memcpy(&sky[row][0],&one,4);
+        std::memcpy(&sky[row][16],&one,4);
+    }
+    sky[3937][0]=50;sky[3937][3]=200;sky[3937][7]=.5f;
     sky[1122][0]=6;sky[1122][3]=1;sky[1122][13]=sky[1122][18]=4;
     sky[1122][4]=-4.25f;sky[1122][5]=-.25f;
     sky[1122][8]=sky[1122][9]=.25f;
@@ -239,7 +259,7 @@ void main(uint3 id:SV_DispatchThreadID){
     assert(SUCCEEDED(dev->CreateBuffer(&sd,&init,&triangles)));
     ComPtr<ID3D11ShaderResourceView> srv;
     D3D11_SHADER_RESOURCE_VIEW_DESC view{};
-    view.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;view.Buffer.NumElements=1124;
+    view.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;view.Buffer.NumElements=3938;
     assert(SUCCEEDED(dev->CreateShaderResourceView(triangles.Get(),&view,&srv)));
     ctx->CSSetShaderResources(0,1,srv.GetAddressOf());
     D3D11_BUFFER_DESC b{512,D3D11_USAGE_DEFAULT,D3D11_BIND_UNORDERED_ACCESS,0,D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,16};

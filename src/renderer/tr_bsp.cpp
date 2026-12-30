@@ -2889,7 +2889,7 @@ static void R_CreateRaytracingWorldMeshes(void) {
         s_p03SurfaceMeshes.resize(s_worldData.numsurfaces,0);
         s_p03BrushModels.resize(s_p03BmodelCount);
     }
-    unsigned worldInstances=0, submodelMeshes=0, failedInstances=0;
+    unsigned worldInstances=0, submodelMeshes=0, failedInstances=0, propMeshes=0;
 
 	if (!s_worldData.surfaces || s_worldData.numsurfaces <= 0) {
 		return;
@@ -2959,7 +2959,13 @@ static void R_CreateRaytracingWorldMeshes(void) {
 			instDesc.meshHandle = mesh;
 			instDesc.instanceID = (surf < worldModel.firstSurface || surf >= worldSurfaceEnd)
 				? GL_RAYTRACING_INSTANCE_BAKED_SUBMODEL : 0;
-			instDesc.mask = 1; // Static BSP. Both legacy masks 0x7f and 0xff still include it.
+			// Keep bit 1 for every static query. Distinguish opaque prop skins
+            // from structural occluders only in the local baked visibility path.
+            const auto* sh=surf->shader;
+            const bool prop=!instDesc.instanceID && sh && sh->sort==SS_OPAQUE &&
+                (!Q_stricmpn(sh->name,"models/mapobjects/",18) || !Q_stricmpn(sh->name,"textures/props/",15));
+            instDesc.mask=prop?17u:33u;
+            propMeshes+=prop;
 
 			instDesc.transform[0] = 1.0f; instDesc.transform[1] = 0.0f; instDesc.transform[2] = 0.0f; instDesc.transform[3] = 0.0f;
 			instDesc.transform[4] = 0.0f; instDesc.transform[5] = 1.0f; instDesc.transform[6] = 0.0f; instDesc.transform[7] = 0.0f;
@@ -2982,6 +2988,7 @@ static void R_CreateRaytracingWorldMeshes(void) {
 	}
 
 	s_numBspRtMeshes = count;
+    ri.Printf(PRINT_ALL,"ULA06B_BSP meshes=%d opaqueProps=%u failed=%u\n",count,propMeshes,failedInstances);
     if(ri.Cvar_Get("dw_p04Audit","0",0)->integer){
         unsigned mapped=0,unique=0;
         bool seen[MAX_SHADERS]={};
