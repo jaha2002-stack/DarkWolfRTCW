@@ -66,7 +66,7 @@ if not compact.index("direct.bind(")<compact.index("l.normal.x=DW_Direct::fixtur
 for token in ("if(p04Pass>=9u && p04Pass!=14u)", "if(arc && p04Pass==15u)continue;",
               "(arc && p04Pass==14u)", "light.twoSided==0x40000000u",
               "return min(.82,.78*loss/max(.16,top.x+top.y+top.z+top.w));",
-              "dstRGB=167424u+32u*(dstPair/128u)", "if(linked && p04Pass!=13u)", "if(p04Pass!=6u && (p04Pass<12u || p04Pass>=14u) && (gIndependentAlbedoPad.y&0x02000000u)", "if(p04Pass!=6u && (p04Pass<12u || p04Pass>=14u) && (hdrPixel || !fixedFog || modelProxy)", "atten=ULA06Falloff("):
+              "dstRGB=167424u+32u*(dstPair/128u)", "if(linked && p04Pass!=13u)", "if(p04Pass!=6u && (p04Pass<12u || p04Pass>=14u) && (gIndependentAlbedoPad.y&0x02000000u)", "if((p04Pass<12u || p04Pass>=14u) && (hdrPixel || !fixedFog || modelProxy)", "atten=ULA06Falloff("):
     if new.count(token)!=1:
         raise ValueError(token)
 if compact==upload or "batch.solarReady(worldSnapshot.count)" not in compact:

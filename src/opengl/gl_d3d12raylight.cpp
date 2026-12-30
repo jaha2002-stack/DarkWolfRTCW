@@ -2577,7 +2577,7 @@ static void P04Collect(){
                     // Pass 15 removes light, so it is the lower side of
                     // the pair. Passes 12/13 compare unshadowed falloff.
                     if(a.checkPass==15)alternative.add(comparison,pair.reference,ticket,i);
-                    else if(a.checkPass<12)alternative.add(pair.reference,comparison,ticket,i);
+                    else if(a.checkPass<12 || a.checkPass>=16)alternative.add(pair.reference,comparison,ticket,i);
                     else alternative.add(comparison,lane.display,ticket,i);
                     if(a.fixture){
                         DW_Spatial::Result off{};
@@ -2692,6 +2692,11 @@ static void P04Collect(){
                     sample("ula06b_arc_shadow_changed",isolated.changed);
                     sample("ula06b_arc_shadow_peak",isolated.peak);
                     sample("ula06b_arc_shadow_strong",isolated.strong);
+                }
+                if(a.checkPass>=16 && a.checkPass<=19){
+                    static const char* const names[]={"ula06b_cone_delta","ula06b_pulse_delta",
+                        "ula06b_prop_delta","ula06b_overlap_delta"};
+                    sample(names[a.checkPass-16],alternative.changed+alternative.brighter);
                 }
                 sample("ula06b_check_pass",a.checkPass);
                 sample("ula06b_check_valid",alternative.valid);
@@ -4454,9 +4459,9 @@ bool ULA06ProxySurface(uint semantic,uint optical,float3 base,float4 layer){
            all(isfinite(base)) && all(base>=0) && all(base<=1.001) &&
            all(layer==float4(0,0,0,1));
 }
-// 9 verified door models, 10 personal, 11 tagged NPC.
+// 18 omits static prop mask 17 while retaining structural mask 33.
 uint ULA06Mask(uint mode){
-    return mode==9u?251u:mode==10u?127u:mode==11u?247u:255u;
+    return mode==9u?251u:mode==10u?127u:mode==11u?247u:mode==18u?238u:255u;
 }
 float ULA06Falloff(float oldWeight,float d2,float radius,float tail){
     float t=saturate(1-d2/(radius*radius));
@@ -4646,8 +4651,6 @@ uint ULA05Solar(float3 origin,float3 N){
 }
     // ULA05_END
     // ULA06_BEGIN
-)DXRHLSL",
-R"DXRHLSL(// Intersect three 512-bit axial masks before fetching local lights.
 uint4 ULA06Word(Light cell,uint n){
     if(n==0)return asuint(float4(cell.position,cell.radius));
     if(n==1)return asuint(float4(cell.color,cell.intensity));
@@ -4656,6 +4659,17 @@ uint4 ULA06Word(Light cell,uint n){
 }
 float ULA06Gain(uint shift){
     return float(((uint)gSunColor.w>>shift)&63u)/30.0;
+}
+// cameraPos.w is a one-minute game-time clock. Integer cycles wrap cleanly.
+float ULA06Pulse(float seed,float clock){
+    float phase=frac(seed*.618034);
+    float2 wave=sin(6.2831853*(clock*float2(109,233)+phase*float2(1,3)));
+    return dot(wave,float2(.105,.045));
+}
+float ULA06Cone(float cosine,float outer,bool flame){
+    // A paired flame has diffuse spill around its authored directional lobe.
+    float t=smoothstep(max(-1.0,outer-.16),lerp(outer,1.0,.36),cosine);
+    return lerp(flame?.8:0,1,t);
 }
 float ULA06Weight(float dd,float rr,float power,float cosine,float facing){
     float u=saturate(dd/rr),t=1-u;
@@ -4698,30 +4712,36 @@ float ULA06Local(float3 p,float3 N,int2 pixel,float4 samplePos,inout float3 face
     float3 a=p+.025*face;
     float loss=0;
     // Keep comparable fourth lights. Fade weak tails before skipping the ray.
-    top.w*=smoothstep(.125*top.x,.35*top.x,top.w);
+    top.w*=p04Pass==19u?0:smoothstep(.125*top.x,.35*top.x,top.w);
     [loop] for(uint i=0;i<4u;++i){
         if(top[i]<=0)break;
         Light s=gLights[3937u+ids[i]];
-        if((p04Pass==7u && !s.type) || (p04Pass==8u && s.type))continue;
+        bool noShadow=p04Pass==6u || (p04Pass==7u && !s.type) || (p04Pass==8u && s.type);
+        bool liveFire=s.type!=0 && headroom>0 && p04Pass!=17u;
         float gain=ULA06Gain(s.type?12u:6u);
-        if(gain<=0)continue;
+        if(!liveFire && (gain<=0 || noShadow))continue;
         float3 v=s.position-a;
         float len=length(v);
         float3 L=v/len;
         float stop=len-.1;
         // 16 opaque map props, 32 structural BSP. Both retain static bit 1.
-        [branch] if(!TraceShadowHit(a,L,stop,false,158u&ULA06Mask(p04Pass)))continue;
+        // Include structural BSP on the first fire query. Only a clear
+        // segment can modulate the bright part of a baked receiver.
+        uint mask=liveFire?190u:158u;
+        [branch] if(!TraceShadowHit(a,L,stop,false,mask&ULA06Mask(p04Pass))){
+            if(liveFire)loss-=top[i]*headroom*ULA06Pulse(ids[i]+1,gCameraPos.w);
+            continue;
+        }
+        if(noShadow || gain<=0)continue;
         [branch] if(TraceShadowHit(a,L,stop,false,32u))continue;
         float share=1;
         if(TraceShadowHit(a,L,stop,false,16u)){
             // Leave baked darks alone. Only estimate residual direct light
             // on bright receivers, never apply a second dynamic reduction.
-            share=.65*headroom;
+            share=p04Pass==18u?0:.65*headroom;
         }
         if(share>0){loss+=top[i]*share*gain;kinds|=s.type?8u:4u;}
     }
-    // Normalize against exactly the traced set. Keep it fixed during
-    // category isolation, so removing a lamp cannot amplify another.
     return min(.82,.78*loss/max(.16,top.x+top.y+top.z+top.w));
 }
 // Only a new occlusion between the receiver and the authored sky can
@@ -4738,7 +4758,8 @@ bool ULA06SunBlocked(float3 p,float3 face,float3 L){
     return TraceShadowHit(origin,L,stop,false,142u&ULA06Mask(p04Pass))!=0u;
 }
     // ULA06_END
-float ULA03DWeight(Light l,float3 p,float3 n){
+)DXRHLSL",
+R"DXRHLSL(float ULA03DWeight(Light l,float3 p,float3 n){
     float3 d=l.position-p;
     float r=max(l.radius*max(gDynamicLightRadiusScale,.01),.01);
     float dd=dot(d,d);
@@ -5360,8 +5381,14 @@ R"DXRHLSL(                    gOutputTex[pixel]=float4(1,0,1,1);return;
                 if (ndl > 0.0001 && atten > 0.0)
                     shadow = PointLightShadow(worldPos, N, light, toCenter, dist, pixel, mask, pointLightBlockers,rawVisibility);
     // ULA06_BEGIN
-    bool flamePoint=light.halfHeight<0 ||
-        (light.halfHeight>0 && light.halfHeight<1 && light.twoSided!=0);
+    bool spotPoint=light.halfHeight>0 && light.halfHeight<1;
+    bool flamePoint=light.halfHeight<0 || (spotPoint && light.twoSided!=0);
+    if(runtimeProfile && light.halfWidth>0 && i!=gCameraFillIndex){
+        if(spotPoint && probeSpot && p04Pass!=16u)
+            atten*=ULA06Cone(dot(-L,light.axisV),light.halfHeight,flamePoint);
+        if(flamePoint && p04Pass!=17u)
+            intensity*=1+ULA06Pulse(spotPoint?float(light.twoSided):-light.halfHeight,gCameraPos.w);
+    }
     if(p04Pass==3u && light.halfWidth>0 && !firstPersonViewModel && geoFlag!=GEOMETRY_FLAG_UNLIT){
         uint group=light.halfHeight>=1?1u:flamePoint?2u:0u;
         blockedKinds|=group<<5;
@@ -5628,13 +5655,13 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
                 }
             }
         }
-        [branch] if(p04Pass!=6u && (p04Pass<12u || p04Pass>=14u) && (hdrPixel || !fixedFog || modelProxy) &&
+        [branch] if((p04Pass<12u || p04Pass>=14u) && (hdrPixel || !fixedFog || modelProxy) &&
             (gIndependentAlbedoPad.y&0x10000u) && exchange==1 && all(mapVisibility==1) &&
             all(abs(worldPos)<66000)){
             float3 baseCode=expCandidate?foggedCode:calibratedBase;
             float3 luma=float3(.2126,.7152,.0722);
             float lit=dot(baseCode,luma)/max(.05,dot(surfaceCode,luma));
-            float spare=replaceDiffuse?smoothstep(.55,1.05,lit):0;
+            float spare=replaceDiffuse?smoothstep(.45,1.0,lit):0;
             mapVisibility=1-ULA06Local(worldPos,N,int2(pixel),positionSample,hardFace,spare,blockedKinds);
         }
     }
@@ -6095,7 +6122,11 @@ static bool glRaytracingLightingUploadConstants(void)
 	upload.passMode = 0;
     const auto& density=DW_Direct::batch().density;
     if(DW_Direct::hardActive(upload.independentAlbedoPad[1]))
+    {
         upload.effects.sunColor[3]=float(density.pack());
+        const auto* frame=DW_Direct::batch().frame;
+        upload.cameraPos[3]=frame?float((std::max)(frame->time,0)%60000)/60000.f:0.f;
+    }
     if(upload.independentAlbedoPad[1]&0x02000000u){
         const auto& axis=DW_Direct::batch().solarAxis;
         std::memcpy(upload.effects.sunDirection,axis.data(),3*sizeof(float));

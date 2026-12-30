@@ -13,6 +13,12 @@ inline void stopped(int now,int start,int end,int lastMove,float& phase,float& a
 }
 }
 namespace DW_StaticLight {
+// Only individual narrow and upright metal faces, never a grille texture
+// across an opening. Reject invalid bounds, wall-sized sheets and trim.
+constexpr bool uprightBar(float x,float y,float z){
+    return x>=0 && y>=0 && x<=8 && y<=8 && x+y>=.5f &&
+           z>=24 && z<=384 && z>=6*(x>y?x:y);
+}
 constexpr int Tag=0x40000000, Capacity=256;
 constexpr int encode(int id){return Tag|id;}
 constexpr bool tagged(int value){return (unsigned(value)&0xffff0000u)==unsigned(Tag);}

@@ -2889,7 +2889,7 @@ static void R_CreateRaytracingWorldMeshes(void) {
         s_p03SurfaceMeshes.resize(s_worldData.numsurfaces,0);
         s_p03BrushModels.resize(s_p03BmodelCount);
     }
-    unsigned worldInstances=0, submodelMeshes=0, failedInstances=0, propMeshes=0;
+    unsigned worldInstances=0, submodelMeshes=0, failedInstances=0, propMeshes=0, bars=0, furniture=0;
 
 	if (!s_worldData.surfaces || s_worldData.numsurfaces <= 0) {
 		return;
@@ -2962,8 +2962,21 @@ static void R_CreateRaytracingWorldMeshes(void) {
 			// Keep bit 1 for every static query. Distinguish opaque prop skins
             // from structural occluders only in the local baked visibility path.
             const auto* sh=surf->shader;
-            const bool prop=!instDesc.instanceID && sh && sh->sort==SS_OPAQUE &&
-                (!Q_stricmpn(sh->name,"models/mapobjects/",18) || !Q_stricmpn(sh->name,"textures/props/",15));
+            const bool opaque=!instDesc.instanceID && sh && sh->sort==SS_OPAQUE;
+            bool bar=false;
+            if(opaque && *data==SF_FACE && !Q_stricmpn(sh->name,"textures/metal",14)){
+                const auto* face=(const srfSurfaceFace_t*)data;
+                vec3_t lo,hi;
+                ClearBounds(lo,hi);
+                for(int k=0;k<face->numPoints;++k)AddPointToBounds(face->points[k],lo,hi);
+                bar=DW_StaticLight::uprightBar(hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2]);
+            }
+            const bool object=opaque && (!Q_stricmpn(sh->name,"models/furniture/",17) ||
+                !Q_stricmpn(sh->name,"textures/crypt/crypt_sarcoph_",29) ||
+                !Q_stricmpn(sh->name,"textures/furniture/",19));
+            const bool prop=object || bar || (opaque && (!Q_stricmpn(sh->name,"models/mapobjects/",18) ||
+                !Q_stricmpn(sh->name,"textures/props/",15)));
+            bars+=bar;furniture+=object;
             instDesc.mask=prop?17u:33u;
             propMeshes+=prop;
 
@@ -2988,6 +3001,7 @@ static void R_CreateRaytracingWorldMeshes(void) {
 	}
 
 	s_numBspRtMeshes = count;
+    if(QD3D12_P01Enabled())ri.Printf(PRINT_ALL,"ULA06B_OPAQUE barFaces=%u furnitureFaces=%u\n",bars,furniture);
     ri.Printf(PRINT_ALL,"ULA06B_BSP meshes=%d opaqueProps=%u failed=%u\n",count,propMeshes,failedInstances);
     if(ri.Cvar_Get("dw_p04Audit","0",0)->integer){
         unsigned mapped=0,unique=0;

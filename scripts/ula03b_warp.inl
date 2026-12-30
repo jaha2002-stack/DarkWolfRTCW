@@ -66,6 +66,7 @@ uint TraceShadowHit(float3 origin,float3 dir,float maxT,bool closest,uint mask){
     shader+=slice(ray,"struct Light\n{","struct ShadowPayload");
     shader+=R"(
 static const uint p04Pass=0;
+static const float4 gCameraPos=float4(0,0,10,0);
 static const float4 gSunColor=float4(0,0,0,7989150);
 static const float4 gSunDirection=float4(1,0,0,2);
 static const uint3 gIndependentAlbedoPad=uint3(0,1,0);
@@ -84,7 +85,7 @@ float3 ULA06Normal(int2 pixel,float4 samplePos,float3 n){return n;}
     shader+=slice(ray,"uint ULA03EVisibility(","\n)DXRHLSL");
     shader+=slice(ray,"uint ULA03CNext(","\n)DXRHLSL");
     shader+=R"(
-static const float3 gCameraPos=float3(0,0,10);
+
 uint ULA06Index(float3 p,float3 L,float stop,uint mask){
     if(mask==14u)return p.x>.5 && p.x<1.5 && L.z>0?128u:64u;
     if(stop<=.1)return p.x==2?64u:0u;
@@ -152,12 +153,18 @@ void main(uint3 id:SV_DispatchThreadID){
        ((n&3u)==2u && (abs(localShade-.507)>.0001)) ||
        ((n&1u)!=0u && localShade!=0)){values[n]=0;return;}
     float3 up=float3(0,0,1);
+    float tick=float(n)/32;
+    if(ULA06Cone(-1,.8,false)!=0 || ULA06Cone(1,.8,false)!=1 ||
+       abs(ULA06Cone(-1,.8,true)-.8)>.001 ||
+       abs(ULA06Pulse(37,tick))>.151 ||
+       abs(ULA06Pulse(37,0)-ULA06Pulse(37,1))>.0001 ||
+       abs(ULA06Pulse(37,0)-ULA06Pulse(37,.01))<.01){values[n]=0;return;}
     float overlap=ULA06Local(float3(128,128,128),up,int2(0,0),0,up,1,flagsLocal);
     if(abs(overlap-.195)>.0001){values[n]=0;return;}
     float previous=(1-u)*(1-u);
     float broadened=ULA06Falloff(previous,u*u,1,.22);
     if(ULA06Mask(0)!=255u || ULA06Mask(9)!=251u || ULA06Mask(10)!=127u ||
-       ULA06Mask(11)!=247u || ULA06Mask(12)!=255u || broadened<previous ||
+       ULA06Mask(11)!=247u || ULA06Mask(12)!=255u || ULA06Mask(18)!=238u || broadened<previous ||
        broadened>1 || ULA06Falloff(0,160*160,160,.16)!=0 ||
        abs(ULA06Falloff(0,80*80,160,.16)-.09)>.00001 ||
        abs(ULA06Falloff(.04,80*80,160,.22)-.1588)>.00001){values[n]=0;return;}

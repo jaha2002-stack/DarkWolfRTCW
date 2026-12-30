@@ -170,3 +170,8 @@ subsequent P05 work. The parent test was Density 81c665c, Run 52722581982.
 Keep P04U Run 52080745692 as the immutable accepted rollback. This checkpoint
 does not close ULA.06B or promote P05. Launch WolfSP.exe directly in a clean
 copy with the original data. See docs/ula/ULA05.md for outstanding findings.
+
+ULA.06B Overlap AUTO follows Interim Production 52740699818 on
+research/p05-ula06b-overlap. See docs/ula/ULA05.md for Crypt2, Escape1,
+Xlabs and controls 16–19. Hardware timing and visual acceptance pending.
+Keep both production baselines unchanged. ULA.06C stays gated.

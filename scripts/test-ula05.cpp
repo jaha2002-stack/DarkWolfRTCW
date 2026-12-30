@@ -1,4 +1,5 @@
 #include "../src/client/dw_ula05.h"
+#include "../src/game/dw_p02_static_light.h"
 #include "../src/game/dw_ula03.h"
 #include "../src/game/dw_ula04.h"
 #include <cassert>
@@ -816,7 +817,11 @@ static void autoTest(){
     static_assert(fixtureReach(575,.8f,971)==575 && fixtureReach(150,.8f,1169)==225);
     static_assert(fixtureReach(65,.8f,0)==65 && fixtureReach(32,0,0)==32);
     for(unsigned j=0;j<15;++j){
-        assert(checkPass(j,true)==9+j%5 && checkPass(j,false)==9+j%3);
+        assert(checkPass(2*j,true)==9+j%5 && checkPass(2*j,false)==9+j%3);
+        assert(checkPass(2*j+1,true)==16+j%4 && checkPass(2*j+1,false)==16+j%4);
+        static_assert(DW_StaticLight::uprightBar(0,4,96) && DW_StaticLight::uprightBar(3,3,64));
+        static_assert(!DW_StaticLight::uprightBar(0,64,96) && !DW_StaticLight::uprightBar(4,4,4));
+        static_assert(!DW_StaticLight::uprightBar(0,0,48) && !DW_StaticLight::uprightBar(-1,4,48));
     }
     DW_Spatial::Scene bounds{};
     float center[]={0,0,0},floor[]={0,0,-139};

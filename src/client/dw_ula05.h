@@ -20,7 +20,9 @@ constexpr float fixtureReach(float r,float height,unsigned card){
         height<0 || (height>0 && card) ? (std::max)(r,(std::min)(240.f,(std::max)(160.f,r*1.5f))) : r;
 }
 constexpr unsigned checkPass(unsigned serial,bool linked){
-    return 9u+serial%(linked?5u:3u);
+    // The same comparison slot rotates through cone, flame, props and overlap.
+    if(serial&1u)return 16u+((serial>>1)%4u);
+    return 9u+(serial>>1)%(linked?5u:3u);
 }
 // Parallel rays have constant (xy*L.z-z*L.xy). Conservative rectangles
 // reject whole blocks, never reorder the closest/auxiliary sky tie break.

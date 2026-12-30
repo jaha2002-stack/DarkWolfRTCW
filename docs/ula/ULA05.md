@@ -1121,3 +1121,32 @@ Do not infer duplicates from multiple silhouettes alone. Escape1 owners
 98 percent color outside the authored cone. Check cone isolation and
 prop membership independently before changing energy or grouping sources.
 The published interim ZIP does not contain the fourth-source experiment.
+
+### ULA.06B Overlap AUTO
+
+Parent Interim Production Run 52740699818, dc3bb36437e774ac94f10a99d811e4f0b419fc38.
+Compare with the Density gameplay trace (52722581982) and Crypt2 trace
+20261230T044733424Z. The latter loads crypt_sarcoph_01 and metal_misc
+surfaces. A material load does not establish which exact bar faces exist.
+Previously only models/mapobjects and textures/props received static prop
+ownership. Extend to opaque furniture and sarcophagus skins and narrow
+upright planar metal faces. Other structural BSP retains its veto. Do not
+treat an alpha grille as a solid bar. Check ULA06B_OPAQUE during map loads.
+
+Runtime spots used to retain 98% outside the cone. Fade to zero outside
+the padded lobe except for confirmed paired flames, which keep diffuse
+spill. The game-time signal modulates a single existing native contribution
+or the lit fraction of an unobstructed local baked receiver. The latter
+has no persistent positive offset, respects headroom, uses the existing
+first ray with structural coverage and never spawns a duplicate emitter.
+No movement of the emitter, alpha masks or soft shadows in this step.
+
+AUTO reuses the existing sparse comparison dispatch. Pass 16 restores
+prior cone response, 17 holds the new flame signal, 18 excludes prop
+occlusion (native mask also excludes unclassified static bit 1), 19 drops
+the fourth light. Inspect ula06b_check_pass, valid, changed, brighter,
+peak, and lane with camera coordinates. Check corresponding *_delta
+metrics in both directions. Zero changes outside contributing pixels
+are inconclusive. Compare gpu_ula03a_probe_ms, queue time, frame p99 and
+rare frames over 20 ms by scene. Keep manual captures out of timing.
+Start on Crypt2, then F9 Escape1 and PgDn Xlabs. Density 2. No promotion.
