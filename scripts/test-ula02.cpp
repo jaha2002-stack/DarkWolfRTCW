@@ -161,16 +161,17 @@ static void testLoader(){
     basePack[map]=fixture();
     basePack[shader]="sky { surfaceparm sky\n q3map_sun 1 1 0 150 90 30 }";
     load(map);assert(active.suns==1 && active.entities.size()==4);
+    assert(active.solarAxis[2]>0); // Clean launch must build the directed index without logging.
     const auto original=active.fingerprint;
     overridePack[shader]="sky { surfaceparm sky }";
-    load(map);assert(!active.suns && campaignScripts);
+    load(map);assert(!active.suns && campaignScripts && active.solarAxis[2]==0);
     overridePack[map]=fixture()+"x";
     load(map);assert(active.fingerprint!=original);
     overridePack[map]="IBSP";
     load(map);assert(active.name.empty() && active.entities.empty());
     overridePack.clear();
     for(int i=0;i<32;++i){
-        load(map);assert(!current && active.suns==1 && active.fingerprint==original);
+        load(map);assert(!current && active.suns==1 && active.solarAxis[2]>0 && active.fingerprint==original);
         assert(!dynamicRegistry.view().count && !previousEpoch);
         previousEpoch=1;
     }

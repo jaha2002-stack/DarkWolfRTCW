@@ -162,3 +162,11 @@ ULA.06B Density on research/p05-ula06b-density follows Universal Run 52713986876
 controls together. See docs/ula/ULA05.md for controls, evidence and limits.
 Hardware acceptance is pending. P04U Run 52080745692 remains protected.
 No promotion or ULA.06C transition.
+
+### P05 ULA.06B Interim Production
+
+Use the tagged production/p05-ula06b-interim source as the working parent for
+subsequent P05 work. The parent test was Density 81c665c, Run 52722581982.
+Keep P04U Run 52080745692 as the immutable accepted rollback. This checkpoint
+does not close ULA.06B or promote P05. Launch WolfSP.exe directly in a clean
+copy with the original data. See docs/ula/ULA05.md for outstanding findings.

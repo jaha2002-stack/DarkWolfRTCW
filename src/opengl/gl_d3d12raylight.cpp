@@ -6195,7 +6195,7 @@ static bool DW_UploadCurrentLights(bool allowDirect)
     const unsigned nativeCount=lighting.selectedSceneLightCount;
     const auto& batch=DW_Direct::batch();
     const bool allowImpacts=allowDirect && batch.directed && batch.frame && batch.events &&
-        DW_Spatial::mode()==1 && DW_Spatial::recover() && QD3D12_P01Enabled() &&
+        DW_Spatial::mode()==1 && DW_Spatial::recover() &&
         !lighting.constants.debugMode && !effects.debugEffect;
     unsigned added=allowImpacts?batch.impacts.append(lighting.selectedLights,nativeCount,
         effects.maxLights,GL_RAYTRACING_LIGHT_TYPE_POINT):0;

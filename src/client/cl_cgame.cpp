@@ -1591,13 +1591,22 @@ void CL_CGameRendering( stereoFrame_t stereo ) {
     DW_Spatial::snapshot().count=0;
     // RC_RAYTRACE executes later. A HUD model can clear its own scene
     // after world submission. Keep the world tags through that clear.
-    const bool directProfile=QD3D12_P01Enabled() && DW_ALDR::watch && profile.cluster==1 && profile.hdr;
-    const int directMode=directProfile?Cvar_VariableIntegerValue("dw_ula05"):0;
-    DW_Direct::batch().begin(directMode>=1 && directMode<=4,directMode>=2,directMode>=3,directMode==4,
-        directMode==4 && Cvar_VariableIntegerValue("dw_ula06b")==1);
+    const bool directProfile=DW_ALDR::watch && profile.cluster==1 && profile.hdr;
+    const bool production=directProfile && !QD3D12_P01Enabled();
+    int directMode=0;
+    bool hard=false;
+    if(directProfile){
+        // Register before CGame draws Tesla or Crypt2. Keep command-line
+        // overrides and leave the mode selection to the CFG in test runs.
+        static cvar_t* const lighting=Cvar_Get("dw_ula05",production?"4":"0",0);
+        static cvar_t* const shadows=Cvar_Get("dw_ula06b",production?"1":"0",0);
+        directMode=lighting->integer;
+        hard=directMode==4 && shadows->integer==1;
+    }
+    DW_Direct::batch().begin(directMode>=1 && directMode<=4,directMode>=2,directMode>=3,directMode==4,hard);
     if(DW_Direct::batch().runtimeHard){
         static cvar_t* controls[]={
-            Cvar_Get("dw_shadowDensity","1",CVAR_ARCHIVE),
+            Cvar_Get("dw_shadowDensity",production?"2":"1",CVAR_ARCHIVE),
             Cvar_Get("dw_shadowSunStrength","1",CVAR_ARCHIVE),
             Cvar_Get("dw_shadowLampStrength","1",CVAR_ARCHIVE),
             Cvar_Get("dw_shadowFireStrength","1",CVAR_ARCHIVE),

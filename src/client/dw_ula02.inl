@@ -88,16 +88,17 @@ static void load(const char* mapname){
         ++ok;
         if(row.first==key)active=std::move(w);
     }
-    if(!diag)return;
+    // Runtime ownership and sky bounds must also exist without P01 logging.
     active.indexLamps();
+    active.indexFire();
+    active.indexDirected();
+    if(!diag)return;
     const auto& local=active.solar;
     Com_Printf("ULA06B_LOCAL map=%s lamps=%u fire=%u nearby=%u merged=%u rejected=%u overflow=%d\n",
         active.name.c_str(),unsigned(local.panels.size())-local.flames,local.flames,
         local.nearby,local.merged,local.rejected,int(local.overflow));
     Com_Printf("ULA05_LAMPS cages=%u links=%u conflicts=%u limit=%d preserveBake=1 newEmitters=0\n",
         active.lampCandidates,unsigned(active.fixtures.size()),active.lampConflicts,int(active.lampLimit));
-    active.indexFire();
-    active.indexDirected();
     Com_Printf("ULA05_SUN map=%s sources=%d triangles=%u incomplete=%d preserveBake=1\n",
         active.name.c_str(),active.suns,unsigned(active.solar.triangles.size()),int(active.solar.incomplete));
     Com_Printf("ULA05_FIRE groups=%u links=%u conflicts=%u rejected=%u limit=%d directedCards=%u preserveBake=1 newEmitters=0\n",

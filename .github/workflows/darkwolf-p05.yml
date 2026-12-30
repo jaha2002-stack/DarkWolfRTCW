@@ -1,8 +1,8 @@
-name: DarkWolf P05 ULA06B Density Win64
+name: DarkWolf P05 ULA06B Interim Production Win64
 
 on:
   push:
-    branches: [research/p05-ula06b-density]
+    branches: [production/p05-ula06b-interim]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -640,7 +640,7 @@ jobs:
           git merge-base --is-ancestor $base HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Missing P04U ancestor' }
           if ((git rev-parse "$base^{tree}") -ne (git rev-parse 'ba485387e671ae32159db97a42ba7e773ccc94c7^{tree}')) { throw 'Production source mismatch' }
-          $scope=@('.github/workflows/darkwolf-p05.yml','src/cgame/cg_flamethrower.cpp','src/renderer/tr_backend.cpp','src/renderer/tr_bsp.cpp','src/cgame/cg_light.cpp','src/server/sv_game.cpp','src/game/dw_p02_static_light.h','src/cgame/cg_ents.cpp','docs/ula/ULA05.md','docs/HANDOFF.md','scripts/RUN_ULA05.bat','scripts/run-ula05.ps1','scripts/test-ula05.cmd','scripts/test-ula05.cpp','scripts/ula03b_warp.inl','scripts/verify-ula05.py','scripts/verify-dxr-cleanvisual-rt-effects-lab.ps1','src/client/cl_cgame.cpp','src/client/dw_ula05.h','src/client/dw_ula02.h','src/client/dw_ula02.inl','src/opengl/gl_d3d12raylight.cpp','src/opengl/gl_d3d12shim.cpp','test-cfgs/ula05.cfg')
+          $scope=@('.github/workflows/darkwolf-p05.yml','src/cgame/cg_flamethrower.cpp','src/renderer/tr_backend.cpp','src/renderer/tr_bsp.cpp','src/cgame/cg_light.cpp','src/server/sv_game.cpp','src/game/dw_p02_static_light.h','src/cgame/cg_ents.cpp','docs/ula/ULA05.md','docs/HANDOFF.md','scripts/RUN_ULA05.bat','scripts/run-ula05.ps1','scripts/test-ula05.cmd','scripts/test-ula02.cpp','scripts/test-ula05.cpp','scripts/ula03b_warp.inl','scripts/verify-ula05.py','scripts/verify-dxr-cleanvisual-rt-effects-lab.ps1','src/client/cl_cgame.cpp','src/client/dw_ula05.h','src/client/dw_ula02.h','src/client/dw_ula02.inl','src/opengl/gl_d3d12raylight.cpp','src/opengl/gl_d3d12shim.cpp','test-cfgs/ula05.cfg')
           $changed=@(git diff --name-only $base HEAD)
           if ($LASTEXITCODE -ne 0 -or @(Compare-Object ($scope | Sort-Object) ($changed | Sort-Object)).Count) { throw 'P05 scope mismatch' }
           python scripts/verify-ula05.py
@@ -747,7 +747,7 @@ jobs:
       - name: Stage runtime and dependencies
         shell: pwsh
         run: ./scripts/package-p01.ps1 -Stage P02 -Configuration '${{ matrix.configuration }}' -ShaderManifest (Join-Path $env:RUNNER_TEMP 'p01-shader.json')
-      - name: Check materialized runtime sources and stage diagnostics
+      - name: Check materialized runtime sources and stage interim production
         shell: pwsh
         run: |
           trap { Write-Host "::error::Package verification failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"; exit 1 }
@@ -764,63 +764,43 @@ jobs:
           $dist = (Resolve-Path dist).Path
           $stage = $dist
           $dist = Join-Path $env:RUNNER_TEMP 'ULA05'
-          $runtime = @('collect-test-windows.ps1','main/p01-common.cfg','main/dxr_lab_common.cfg','WolfSP.exe','main/cgamex64.dll','main/qagamex64.dll','main/uix64.dll','OpenAL32.dll','dxcompiler.dll','dxil.dll','sl.common.dll','sl.interposer.dll','licenses/streamline/3rd-party-licenses.md','licenses/streamline/license.txt','BUILD-MANIFEST.json')
+          $runtime = @('WolfSP.exe','main/cgamex64.dll','main/qagamex64.dll','main/uix64.dll','OpenAL32.dll','dxcompiler.dll','dxil.dll','sl.common.dll','sl.interposer.dll','licenses/streamline/3rd-party-licenses.md','licenses/streamline/license.txt','BUILD-MANIFEST.json')
           foreach ($file in $runtime) {
             $dest = Join-Path $dist $file
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
             Copy-Item -LiteralPath (Join-Path $stage $file) -Destination $dest -ErrorAction Stop
           }
-          Copy-Item scripts/RUN_ULA05.bat,scripts/run-ula05.ps1 -Destination $dist
-          Copy-Item test-cfgs/ula05.cfg -Destination (Join-Path $dist 'main')
-          $runtime += @('RUN_ULA05.bat','run-ula05.ps1','main/ula05.cfg')
-          $collector = Join-Path $dist 'collect-test-windows.ps1'
-          $source = Get-Content $collector -Raw
-          $anchor = '    $screenshots = Join-Path $homePath'
-          if (!$source.Contains($anchor)) { throw 'Collector layout changed' }
-          $extra = @'
-              $ald = Join-Path $homePath 'main/ula02'
-              foreach ($name in @('campaign.txt','reload.txt')) {
-                  $item = Join-Path $ald $name
-                  if (Test-Path -LiteralPath $item -PathType Leaf) {
-                      Copy-Item -LiteralPath $item -Destination (Join-Path $evidence $name)
-                  }
-              }
-          '@
-          $source.Replace($anchor,$extra + [Environment]::NewLine + $anchor) | Set-Content -LiteralPath $collector -Encoding utf8BOM
-          $tokens=$null
-          $issues=$null
-          foreach ($script in @($collector,(Join-Path $dist 'run-ula05.ps1'))) {
-            $null=[Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$issues)
-            if ($issues.Count) {throw 'Invalid PowerShell script'}
-          }
           $readme = @'
-          P05 ULA.06B DENSITY high fixtures, local shadow contrast and automatic Tesla isolation. Protected P04U Run 52080745692. No promotion.
-          Extract into a separate copy with original game data. Keep all DLLs together. Launch RUN_ULA05.bat.
-          Walk through both Assault warehouses under rectangular ceiling panels with NPCs. No hotkeys needed for capture.
-          F9 opens Escape1. Observe the Tesla arc. PgUp opens Dig for torches. PgDn opens Xlabs for electrical doors.
-          AUTO checks the same frame with Tesla shadows disabled and with Tesla removed. The displayed mode stays fixed.
-          Optional console tuning after a default pass: /set dw_shadowDensity 1.2 (default 1, range 0 to 2).
-          Individual controls: dw_shadowSunStrength, dw_shadowLampStrength, dw_shadowFireStrength, dw_shadowElectricStrength.
-          Native direct shadows saturate at full occlusion. Zero removes the corresponding shadow, not the emitter.
-          Up to four automatic thumbnails per launch. Manual F12 is optional, full-size and synchronous.
-          Exit normally. Inspect ula05-results. For large ZIPs use all numbered files from the matching .parts folder.
-          F1 = accepted P04U routing. F2 = native points. F3 = cage links. F4 = F3 plus subtle game-time fire modulation, bake preserved. End restores ULA.06B directional and local shadows.
+          DarkWolf IceBridge P05 ULA.06B Interim Production, Windows x64
+          Install in a separate copy of RTCW with your own original game data.
+          Keep all DLLs together, including the three in main. Start WolfSP.exe directly.
+          No test launcher, map override, capture bindings or telemetry required.
+          Single-player DXR. Hard shadows only. Density defaults to 2 on a fresh profile.
+          Use /set dw_shadowDensity 1 for the previous test default or 2 for higher contrast.
+          Range 0 to 2. Sun, lamp, fire and electric controls default to 1.
+          dw_shadowSunStrength, dw_shadowLampStrength, dw_shadowFireStrength, dw_shadowElectricStrength
+          Multiple lights can cast distinct silhouettes. Furniture contrast and closely
+          spaced authored lights are still under review. No soft shadow claim.
+          Based on Density Run 52722581982. P04U Run 52080745692 remains available separately.
+          This intermediate build does not complete P05 or replace the accepted P04U release.
           '@
-          Set-Content -LiteralPath (Join-Path $dist 'README-ULA05.txt') -Value $readme -Encoding UTF8
+          Set-Content -LiteralPath (Join-Path $dist 'README.txt') -Value $readme -Encoding UTF8
           $manifestPath = Join-Path $dist 'BUILD-MANIFEST.json'
           $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
           if ($manifest.commit -ne $env:GITHUB_SHA) { throw 'Stale runtime manifest' }
           $manifest['base'] = '145dc686278ae14b275eb47907b7a967a4e9b3cb'
           $manifest['candidateSourceRun'] = '52080745692'
           $manifest['candidateSourceCommit'] = 'ba485387e671ae32159db97a42ba7e773ccc94c7'
-          $manifest['stage'] = 'P05-ULA06B-Density'
-          $manifest['candidateParentRun'] = '52713986876'
-          $manifest['candidateParentCommit'] = '12ee8c9e1a3df21376d3608b4caf3f88534e3685'
+          $manifest['stage'] = 'P05-ULA06B-Interim-Production'
+          $manifest['candidateParentRun'] = '52722581982'
+          $manifest['candidateParentCommit'] = '81c665c83aaeb34e9a534129c6d6f7872f834ad5'
+          if ((git rev-parse HEAD~1) -ne $manifest.candidateParentCommit) { throw 'Unexpected Density parent' }
           $manifest['generatedFiles'] = $materialized
           foreach ($path in $materialized) {
             if ((Get-FileHash -LiteralPath $path).Hash -ne $manifest.materializedSources[$path]) { throw "Materialized hash mismatch $path" }
           }
-          $manifest['profile'] = 'High fixture reach, bounded density, Tesla light and shadow controls, props, door, personal and NPC isolation, RGB sun, instance witnesses, SCREEN and isolated fixture controls, up to four source-class thumbnails, F1 OFF, F2 dw_ula05 1, F3 dw_ula05 2, F4 dw_ula05 3, Home Pairs, End or F11 hard, F12 ULA06 runtime hard shadows and hidden NPC pairs, moving lights, lightstyles, grenade impacts and continuous solar visibility, registry 2, cluster 1, guarded HDR, 75 FPS target'
+          $manifest['profile'] = 'Interim native SP DXR, direct launch, hard shadows, dw_shadowDensity default 2, no diagnostic CFG, 75 FPS target'
+          $manifest['interim'] = $true
           $manifest['protectedRun'] = '52080745692'
           $manifest['runId'] = $env:GITHUB_RUN_ID
           $manifest['promotion'] = $false
@@ -830,7 +810,7 @@ jobs:
           $manifest['acceptance'] = 'pending-hardware-test'
           foreach ($file in @('src/cgame/cg_flamethrower.cpp','src/cgame/cg_light.cpp','src/game/dw_p02_static_light.h','src/client/dw_ula05.h','src/game/dw_ula08a1.h','src/game/dw_ula08a.h','src/game/dw_ula04.h','src/game/dw_ula03.h','src/client/dw_ula03.inl','src/game/dw_ula02d.h','src/cgame/cg_ents.cpp','src/game/dw_ula02b.h','src/cgame/cg_localents.cpp','src/cgame/cg_weapons.cpp','src/server/sv_game.cpp','src/client/dw_ula01.h','src/client/dw_ula02.h','src/client/dw_ula02.inl','src/renderer/tr_shader.cpp','src/renderer/dw_p04f2.h','src/renderer/dw_p04f.h','src/renderer/dw_p04b.h','src/renderer/tr_local.h','src/renderer/tr_backend.cpp','src/opengl/gl_d3d12shim.cpp','src/opengl/dw_p04a_probe.inl','src/opengl/dw_p04a_shader.h','src/opengl/dw_p04a_metrics.h','src/opengl/dw_p04a_slots.h','src/game/dw_p03d2.h','src/cgame/cg_public.h','src/game/dw_p03d_offscreen_brush.h','src/client/cl_cgame.cpp','src/renderer/tr_bsp.cpp','src/opengl/opengl.h','src/opengl/gl_d3d12raylight.cpp')) { $manifest['materializedSources'][$file]=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() }
           $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
-          $expected = $runtime + @('README-ULA05.txt','SHA256SUMS.txt')
+          $expected = $runtime + @('README.txt','SHA256SUMS.txt')
           New-Item -ItemType File -Path (Join-Path $dist 'SHA256SUMS.txt') | Out-Null
           $actual = @(Get-ChildItem -LiteralPath $dist -File -Force -Recurse | ForEach-Object { $_.FullName.Substring($dist.Length+1).Replace('\','/') })
           if (@(Compare-Object ($expected | Sort-Object) ($actual | Sort-Object)).Count -ne 0) { throw 'Unexpected native production package files' }
@@ -838,7 +818,7 @@ jobs:
             Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object FullName | ForEach-Object {
               '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant(), $_.FullName.Substring($dist.Length+1).Replace('\','/')
             } | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS.txt') -Encoding ASCII
-          $archive = Join-Path $env:RUNNER_TEMP 'P05-ULA05.zip'
+          $archive = Join-Path $env:RUNNER_TEMP 'P05-Interim.zip'
           [IO.Compression.ZipFile]::CreateFromDirectory($dist,$archive)
           $check = Join-Path $env:RUNNER_TEMP 'P05-checked'
           [IO.Compression.ZipFile]::ExtractToDirectory($archive,$check)
@@ -848,11 +828,11 @@ jobs:
             if ((Get-FileHash (Join-Path $check $file)).Hash -ne (Get-FileHash (Join-Path $dist $file)).Hash) { throw "Archive mismatch $file" }
           }
           Write-Host "Validated local ZIP SHA256 $((Get-FileHash $archive).Hash)"
-      - name: Upload P05 ULA.06B diagnostics
+      - name: Upload ULA.06B interim production package
         id: candidate
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P05-ULA06B-Density-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA06B-Interim-Production-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/ULA05/
           if-no-files-found: error
       - name: Retrieve the uploaded candidate for independent comparison
@@ -871,7 +851,7 @@ jobs:
         if: steps.retrieve.outcome == 'failure'
         uses: actions/download-artifact@v4
         with:
-          name: DarkWolf-P05-ULA06B-Density-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA06B-Interim-Production-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/P05-retry/
       - name: Verify downloaded artifact against stage and checksum list
         shell: pwsh
@@ -887,4 +867,4 @@ jobs:
             if ($line -notmatch '^([a-f0-9]{64})  (.+)$') { throw 'Invalid checksum list' }
             if ((Get-FileHash -LiteralPath (Join-Path $received $Matches[2])).Hash -ne $Matches[1]) { throw "Artifact hash mismatch $line" }
           }
-          Write-Host "Verified $($items.Count) files in uploaded P05 diagnostic package"
+          Write-Host "Verified $($items.Count) files in uploaded interim package"

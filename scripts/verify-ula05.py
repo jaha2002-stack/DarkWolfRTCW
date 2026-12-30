@@ -75,6 +75,17 @@ if ("pad[1]=DW_Direct::runtimeFlags(pad[1],runtime,lighting.worldReady);" not in
         or "(gIndependentAlbedoPad.y&0x30100000u)==0x30100000u" not in new
         or "if(!glRaytracingLightingUploadConstants())" not in candidate):
     raise ValueError("Lost compact hard-shadow constants or upload guard")
+# Clean WolfSP has no P01 telemetry or diagnostic CFG. Keep the same
+# lighting sources and ownership but never schedule probes on this path.
+loader = Path("src/client/dw_ula02.inl").read_text().split("static void load(",1)[1]
+if not (loader.index("active.indexLamps();") < loader.index("active.indexFire();")
+        < loader.index("active.indexDirected();") < loader.index("if(!diag)return;")):
+    raise ValueError("Clean loader missed a light index")
+if ("const bool directProfile=DW_ALDR::watch && profile.cluster==1 && profile.hdr;" not in draw
+        or 'Cvar_Get("dw_ula05",production?"4":"0",0)' not in draw or 'Cvar_Get("dw_ula06b",production?"1":"0",0)' not in draw
+        or 'QD3D12_P01Enabled' in upload.split("const bool allowImpacts=",1)[1].split(";",1)[0]
+        or 'const bool auditEnabled=spatial==1 && QD3D12_P01Enabled()' not in upload):
+    raise ValueError("Production lighting must be independent of diagnostic output")
 # Both passes must use the submitted color. The shadowless pass owns
 # separate storage and must never resolve to the displayed output.
 for marker in ("if(nativePoint && p04Pass!=4u && p04Pass<6u)", "if(p04Pass==4u || p04Pass>=6u)",

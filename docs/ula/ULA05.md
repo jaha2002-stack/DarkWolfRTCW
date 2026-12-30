@@ -1061,3 +1061,33 @@ Check steady frame time against 13.33 ms and count frames over 20 ms.
 Separate loading, captures, audit cost and ordinary frames. Universal
 had four such gameplay frames on Escape1 and one on Dig after warmup
 and excluding manual captures. Hardware acceptance remains open.
+
+### Interim Production after Density 81c665c (Run 52722581982)
+
+The owner's two-part archive matched the tested runtime checksums. Exit 0.
+4 sessions, 1,041,645 valid shadow comparison lanes, zero invalid lanes and
+zero duplicate registrations. After 375 warmup frames per session, excluding
+manual capture frames, mean FPS ranged from 74.96 to 75.03. Six frames over
+20 ms remained (max 32.84 ms). One was two frames after manual capture.
+Do not infer perfect pacing or attribute them all to the shadow pass.
+
+For Xlabs frame 29172, the floor estimate yields three separate ceiling
+candidates with similar weights. Escape1 frame 51192 has three nearby
+orange radius-450 owners (408, 1002, 1003). They have distinct coordinates.
+A single physical emitter may be represented by several map lights.
+No exact repeated owner is needed to produce multiple silhouettes. A sample
+does not identify every caster-light pair. Keep energy and current visibility
+intact for this build. Verify per-emitter grouping and isolation before
+changing the reference. Check weak prop shadows separately for caster
+membership, wall rejection, baked headroom, light reach and floor response.
+Contact hardening alone cannot restore missing geometry.
+
+The diagnostic CFG used a master density of 1 initially. The owner found
+2 more readable and used it through Xlabs and Escape1. Fresh native profiles
+default to 2. Preserve explicit values. Native startup now builds lamp,
+fire and sky indices and routes direct, grenade and hard shadow contributions
+without a P01 stream. Keep probe scheduling, evidence and telemetry opt-in.
+No new shader math. The clean loader test originally failed on the missing
+solar axis. Verify direct startup and frame pacing on hardware when possible.
+Use the tagged interim commit as the next development parent. Keep P04U
+protected and retain the ULA.06B acceptance gate.
