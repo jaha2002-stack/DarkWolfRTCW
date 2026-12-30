@@ -1,8 +1,8 @@
-name: DarkWolf P05 ULA06B Receivers Win64
+name: DarkWolf P05 ULA06B Contrast Win64
 
 on:
   push:
-    branches: [research/p05-ula06b-receivers]
+    branches: [research/p05-ula06b-contrast]
     paths-ignore: ['docs/**']
   workflow_dispatch:
 
@@ -710,7 +710,7 @@ jobs:
       - name: ULA.04A scheduling, resource replay, ULA.03E visibility, WARP HDR and ULA.05 sky
         shell: cmd
         run: scripts\test-ula03.cmd
-      - name: ULA06 receiver, flame spot and isolated fixture controls, automatic comparison and triggers, runtime hard shadows and hidden NPC pairs, hard visibility, moving lights, lightstyle, grenade impact, transient lifetimes, directed sources, fire time, crossing cards, cage links, runtime identity, direct RGB and fallback
+      - name: ULA06 coverage, door, player and NPC controls, receiver, flame spot and isolated fixture controls, automatic comparison and triggers, runtime hard shadows and hidden NPC pairs, hard visibility, moving lights, lightstyle, grenade impact, transient lifetimes, directed sources, fire time, crossing cards, cage links, runtime identity, direct RGB and fallback
         shell: cmd
         run: scripts\test-ula05.cmd
       - name: Verify evidence splitting without starting the game
@@ -794,10 +794,10 @@ jobs:
             if ($issues.Count) {throw 'Invalid PowerShell script'}
           }
           $readme = @'
-          P05 ULA.06B RECEIVERS directional shadows, skeletal self-hit checks and fixture controls. Protected P04U Run 52080745692. No promotion.
+          P05 ULA.06B CONTRAST local fixture reach and falloff, door, player and NPC controls. Protected P04U Run 52080745692. No promotion.
           Extract into a separate copy with original game data. Keep all DLLs together. Launch RUN_ULA05.bat.
           Play Assault outdoors with NPCs and fire near walls and cover. No hotkeys needed for capture.
-          F9 opens Escape1. Play around grilles, doors and fire. Insert opens Crypt2 for torches.
+          F9 opens Escape1. Walk under cage lamps and open doors near NPCs. Insert opens Crypt2 for torches.
           The audit samples both lighting modes without switching the displayed image.
           Up to four automatic thumbnails per launch. Manual F12 is optional, full-size and synchronous.
           Exit normally. Inspect ula05-results. For large ZIPs use all numbered files from the matching .parts folder.
@@ -810,12 +810,12 @@ jobs:
           $manifest['base'] = '145dc686278ae14b275eb47907b7a967a4e9b3cb'
           $manifest['candidateSourceRun'] = '52080745692'
           $manifest['candidateSourceCommit'] = 'ba485387e671ae32159db97a42ba7e773ccc94c7'
-          $manifest['stage'] = 'P05-ULA06B-Receivers'
+          $manifest['stage'] = 'P05-ULA06B-Contrast'
           $manifest['generatedFiles'] = $materialized
           foreach ($path in $materialized) {
             if ((Get-FileHash -LiteralPath $path).Hash -ne $manifest.materializedSources[$path]) { throw "Materialized hash mismatch $path" }
           }
-          $manifest['profile'] = 'RGB directional visibility, skeletal receivers, instance witnesses, SCREEN and isolated fixture controls, up to four source-class thumbnails, F1 OFF, F2 dw_ula05 1, F3 dw_ula05 2, F4 dw_ula05 3, Home Pairs, End or F11 hard, F12 ULA06 runtime hard shadows and hidden NPC pairs, moving lights, lightstyles, grenade impacts and continuous solar visibility, registry 2, cluster 1, guarded HDR, 75 FPS target'
+          $manifest['profile'] = 'Fixture reach and rolloff, door, personal and NPC isolation, RGB sun, instance witnesses, SCREEN and isolated fixture controls, up to four source-class thumbnails, F1 OFF, F2 dw_ula05 1, F3 dw_ula05 2, F4 dw_ula05 3, Home Pairs, End or F11 hard, F12 ULA06 runtime hard shadows and hidden NPC pairs, moving lights, lightstyles, grenade impacts and continuous solar visibility, registry 2, cluster 1, guarded HDR, 75 FPS target'
           $manifest['protectedRun'] = '52080745692'
           $manifest['runId'] = $env:GITHUB_RUN_ID
           $manifest['promotion'] = $false
@@ -847,7 +847,7 @@ jobs:
         id: candidate
         uses: actions/upload-artifact@v4
         with:
-          name: DarkWolf-P05-ULA06B-Receivers-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA06B-Contrast-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/ULA05/
           if-no-files-found: error
       - name: Retrieve the uploaded candidate for independent comparison
@@ -866,7 +866,7 @@ jobs:
         if: steps.retrieve.outcome == 'failure'
         uses: actions/download-artifact@v4
         with:
-          name: DarkWolf-P05-ULA06B-Receivers-Windows-x64-${{ matrix.configuration }}
+          name: DarkWolf-P05-ULA06B-Contrast-Windows-x64-${{ matrix.configuration }}
           path: ${{ runner.temp }}/P05-retry/
       - name: Verify downloaded artifact against stage and checksum list
         shell: pwsh

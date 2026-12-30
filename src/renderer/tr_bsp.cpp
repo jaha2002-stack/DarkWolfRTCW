@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 // tr_map.c
 
 #include "tr_local.h"
+#include "../game/dw_p02_static_light.h"
 #include "../opengl/gl_d3d12profile.h"
 #include "dw_p02_coplanar_contract.h"
 #include "dw_p03_brush_contract.h"
@@ -2309,6 +2310,32 @@ void R_LoadLightGrid( lump_t *l ) {
 R_LoadEntities
 ================
 */
+static DW_DoorProbe::Models s_ulaDoors;
+static void R_IndexShadowDoors(char* cursor){
+    s_ulaDoors={};
+    DW_DoorProbe::motion()={};
+    DW_DoorProbe::Models parsed{};
+    while(cursor){
+        const char* token=COM_ParseExt(&cursor,qtrue);
+        if(!*token)break;
+        if(std::strcmp(token,"{"))return;
+        int model=0;
+        bool door=false;
+        for(;;){
+            token=COM_ParseExt(&cursor,qtrue);
+            if(!*token)return;
+            if(!std::strcmp(token,"}"))break;
+            const bool isClass=!Q_stricmp(token,"classname");
+            const bool isModel=!Q_stricmp(token,"model");
+            token=COM_ParseExt(&cursor,qtrue);
+            if(!cursor)return;
+            if(isClass)door=!Q_stricmp(token,"func_door") || !Q_stricmp(token,"func_door_rotating");
+            if(isModel)model=DW_DoorProbe::Models::index(token);
+        }
+        parsed.record(model,door);
+    }
+    s_ulaDoors=parsed;
+}
 void R_LoadEntities( lump_t *l ) {
 	char *p, *token, *s;
 	char keyname[MAX_TOKEN_CHARS];
@@ -2326,6 +2353,7 @@ void R_LoadEntities( lump_t *l ) {
 	w->entityString = (char *)ri.Hunk_Alloc( l->filelen + 1, h_low );
 	strcpy( w->entityString, p );
 	w->entityParsePoint = w->entityString;
+    R_IndexShadowDoors(w->entityString);
 
 	token = COM_ParseExt( &p, qtrue );
 	if ( !*token || *token != '{' ) {
@@ -2550,6 +2578,20 @@ void R_P03SyncBrushInstances(const trRefdef_t& scene) {
         slot.lastSeen=s_p03cBrushEpoch;
         if(slot.instances.empty()) slot.instances.resize(surfaceCount,0);
         const bool changed=std::memcmp(slot.transform,transform,sizeof(transform))!=0;
+        const bool door=s_ulaDoors.door(modelIndex);
+        if(door && changed && slot.active && QD3D12_P01Enabled()){
+            const auto stamp=QD3D12_CurrentProfileStamp();
+            auto& motion=DW_DoorProbe::motion();
+            if(!motion.active(stamp.frame)){
+                motion={stamp.frame,modelIndex};
+                QD3D12_P01Sample("ula06b_door_model",modelIndex);
+                QD3D12_P01Sample("ula06b_door_x",transform[3]);
+                QD3D12_P01Sample("ula06b_door_y",transform[7]);
+                QD3D12_P01Sample("ula06b_door_z",transform[11]);
+                QD3D12_P01Sample("ula06b_door_axis_x",transform[0]);
+                QD3D12_P01Sample("ula06b_door_axis_y",transform[4]);
+            }
+        }
         if(compact && DW_P03D::reuseComplete(slot.active,slot.complete,changed)){
             surfaces+=surfaceCount;supplementalSurfaces+=surfaceCount;++unchangedReused;
             continue;
@@ -2570,7 +2612,7 @@ void R_P03SyncBrushInstances(const trRefdef_t& scene) {
             glRaytracingInstanceDesc_t desc{};
             desc.meshHandle=mesh;
             desc.instanceID=compact?GL_RAYTRACING_INSTANCE_OFFSCREEN_BRUSH:GL_RAYTRACING_INSTANCE_TRANSFORMED_BRUSH;
-            desc.mask=0xFF;
+            desc.mask=door?4u:0xFFu;
             std::memcpy(desc.transform,transform,sizeof(transform));
             if(!handle) {handle=glRaytracingCreateInstance(&desc);++updates;}
             else {

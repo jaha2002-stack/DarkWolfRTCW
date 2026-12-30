@@ -8,10 +8,19 @@
 // can reject before glRaytracingLightingAddLight, so tag only a successful push.
 // The client, renderer and GL adapter link into WolfSP. No DLL ABI changes.
 namespace DW_Direct {
-// The renderer submits 1 for static BSP, 0x80 for personal and 0xff
-// for live geometry. Preserve all existing 0x7f and 0xff queries.
-constexpr unsigned char casterMask(unsigned mask){
-    return mask==1?1:mask==128?128:2;
+// Preserve 0x7f and 0xff membership. Static BSP 1, general live 2,
+// door 4, tagged NPC 8 and personal 128. Solar live union is 142.
+constexpr unsigned char casterMask(unsigned mask,unsigned role=0){
+    return mask==1?1:mask==128?128:mask==4 && (role==4 || role==16)?4:role==32?8:2;
+}
+// Only exact, already-bound POINT fixtures. The authored radius remains
+// the registry key. No second row, no change to the selection budget.
+constexpr float fixtureReach(float r,float height,unsigned card){
+    return height>=1 ? (std::max)(r,160.f) :
+        height<0 || (height>0 && card) ? (std::max)(r,(std::min)(240.f,(std::max)(160.f,r*1.5f))) : r;
+}
+constexpr unsigned checkPass(unsigned serial,bool linked){
+    return 9u+serial%(linked?5u:3u);
 }
 // Parallel rays have constant (xy*L.z-z*L.xy). Conservative rectangles
 // reject whole blocks, never reorder the closest/auxiliary sky tie break.
@@ -568,11 +577,19 @@ struct AutoEvidence {
     using FrameId=std::uint64_t;
     FrameId offered=0,reviewed=0,last=0,lastEvent=0,first=0,staged=0,lastCopy=0;
     unsigned saved=0,seen=0,reason=0,attempts=0;
-    FrameId lastFixture[2]{};
+    FrameId lastFixture[2]{},mapEpoch=0;
+    void map(FrameId epoch){
+        if(!epoch || mapEpoch==epoch)return;
+        mapEpoch=epoch;
+        // Allow one new fire/lamp example on a different map, with the
+        // same global cap and no carry-over of stale fixture evidence.
+        seen&=3u;lastFixture[0]=lastFixture[1]=0;
+        first=available=offered=0;
+    }
     void observe(FrameId frame,unsigned pass,unsigned changed){
         if((pass==7 || pass==8) && changed)lastFixture[pass-7]=frame;
     }
-    unsigned available=0;
+    unsigned available=0,stagedKinds=0;
     struct Pixel { unsigned x,y; float on,off; unsigned channel,kinds; };
     Pixel samples[576]{};
     unsigned count=0,width=0,height=0;
@@ -605,6 +622,11 @@ struct AutoEvidence {
                           ((i/32*32+(seed*17u)%29u+1u)*height)/576u,
                           on.rgb[k]*255.f,off.rgb[k]*255.f,k,kinds};
     }
+    FrameId lastDoor=0;
+    bool doorDue(FrameId frame,bool moving){
+        if(!moving || frame<lastDoor+15)return false;
+        lastDoor=frame;return true;
+    }
     bool eventDue(FrameId frame,bool event){
         if(!event || frame<lastEvent+45)return false;
         lastEvent=frame;return true;
@@ -623,16 +645,16 @@ struct AutoEvidence {
             saved<4 && attempts<8 && (available&~seen);
     }
     void stage(FrameId frame,unsigned w,unsigned h){
-        lastCopy=staged=frame;width=w;height=h;count=reason=0;
+        lastCopy=staged=frame;stagedKinds=available;width=w;height=h;count=reason=0;
     }
     void review(FrameId frame,unsigned flags,unsigned strong,unsigned kinds){
         if(frame!=staged)return;
         reviewed=frame;
         reason=0;
         if((flags&64) || !strong || count!=strong)return;
-        const unsigned fresh=kinds&15u&~seen;
+        const unsigned fresh=kinds&15u&~seen&stagedKinds;
         // Short-lived muzzle shadows take priority over daylight.
-        reason=(fresh&2u)?2u:(fresh&4u)?4u:(fresh&1u)?1u:fresh;
+        reason=(fresh&2u)?2u:(fresh&4u)?4u:(fresh&8u)?8u:fresh;
     }
     void finish(FrameId frame,unsigned why,bool ok){
         ++attempts;last=frame;

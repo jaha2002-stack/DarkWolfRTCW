@@ -138,3 +138,12 @@ ULA.06B remains open. No ULA.06C, merge or Promotion.
 4. Исключить экспериментальные сборки без технической гипотезы, обоснованной анализом кода.
 5. Подбирать логи и телеметрию так, чтобы различать первопричины за минимум итераций. Связывать наблюдения с версией, сценой, кадром, режимом и участниками события. Отдельно учитывать стоимость диагностики.
 6. Перед выдачей тестового релиза удостовериться, что он исправляет выявленный дефект либо собирает достаточно данных для его целенаправленного устранения.
+
+### P05 ULA.06B · research/p05-ula06b-contrast
+
+Combined candidate based on Receivers 25bb13a, Run 52541420796.
+Launch RUN_ULA05.bat. Play near NPCs outdoors on Assault, use F9 for
+Escape1 cage lamps and moving doors, then Insert for Crypt2 torches.
+No manual captures. Exit normally and collect the ZIP in ula05-results.
+Review the controls and limitations in docs/ula/ULA05.md. Keep P04U
+Run 52080745692 protected. ULA.06C waits for explicit ULA.06B acceptance.

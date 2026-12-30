@@ -16,3 +16,31 @@ constexpr bool mobile(int value){return (unsigned(value)&0xfffff800u)==unsigned(
 struct Record { int entity; float origin[3], radius, color[3]; };
 constexpr bool canUse(int count){return count>0 && count<=Capacity;}
 }
+
+// DXR diagnostics only. Reject shared BSP models instead of treating every
+// rotating brush, lift or switch as a door. No game entity or save changes.
+namespace DW_DoorProbe {
+struct Models {
+    unsigned char use[2048]{};
+    bool door(unsigned model)const{return model<2048 && use[model]==1;}
+    static int index(const char* text){
+        if(!text || *text!='*')return 0;
+        int n=0;
+        while(*++text){
+            if(*text<'0' || *text>'9')return 0;
+            n=n*10+(*text-'0');
+            if(n>=2048)return 0;
+        }
+        return n;
+    }
+    void record(int model,bool isDoor){
+        if(model>0 && model<2048)use[model]=isDoor && !use[model]?1:2;
+    }
+};
+struct Motion {
+    unsigned long long frame=0;
+    int model=0;
+    bool active(unsigned long long now)const{return model && now==frame;}
+};
+inline Motion& motion(){static Motion value;return value;}
+}

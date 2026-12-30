@@ -809,6 +809,34 @@ static void autoTest(){
     counts.add(16,true);assert(counts.strong[4]==1 && counts.mask==31);
     static_assert(fixturePass(19,0)==0 && fixturePass(4,1)==7 && fixturePass(8,0)==8);
     static_assert(fixturePass(15,0)==7 && fixturePass(15,1)==8);
+    static_assert(casterMask(4,4)==4 && casterMask(4,16)==4 && casterMask(255,32)==8);
+    static_assert(casterMask(1,4)==1 && casterMask(128,8)==128);
+    static_assert(fixtureReach(21,13299,0)==160 && fixtureReach(50,1,0)==160);
+    static_assert(fixtureReach(100,-1,0)==160 && fixtureReach(140,-1,0)==210);
+    static_assert(fixtureReach(575,.8f,971)==575 && fixtureReach(150,.8f,1169)==225);
+    static_assert(fixtureReach(65,.8f,0)==65 && fixtureReach(32,0,0)==32);
+    for(unsigned j=0;j<15;++j){
+        assert(checkPass(j,true)==9+j%5 && checkPass(j,false)==9+j%3);
+    }
+    DW_Spatial::Scene bounds{};
+    float center[]={0,0,0},floor[]={0,0,-139};
+    bounds.set(0,center,21);bounds.finish(1);
+    assert(!bounds.point(floor).has(0));
+    bounds.set(0,center,fixtureReach(21,1,0));bounds.finish(1);
+    assert(bounds.point(floor).has(0));
+    static_assert(casterMask(255,4)==2 && casterMask(255,16)==2);
+    DW_DoorProbe::Models models;
+    models.record(models.index("*22"),true);assert(models.door(22));
+    models.record(models.index("*22"),false);assert(!models.door(22));
+    assert(!models.index("*22x") && !models.index("*2048") && !models.index("door") && !models.index("*0"));
+    AutoEvidence maps;
+    assert(!maps.doorDue(100,false) && maps.doorDue(100,true) && !maps.doorDue(114,true) && maps.doorDue(115,true));
+    maps.map(10);maps.offer(100,8);maps.observe(300,8,2);maps.offer(310,8);
+    assert(maps.eligible(310));maps.finish(310,8,true);
+    maps.map(10);maps.offer(400,8);assert(!maps.eligible(400));
+    maps.map(14);maps.offer(410,8);maps.offer(600,8);assert(!maps.eligible(600));
+    maps.observe(600,8,3);maps.offer(610,8);assert(maps.eligible(610) && maps.saved==1);
+    std::puts("ULA06B caster masks, coverage, controls and cross-map evidence PASS");
     AutoEvidence idle;
     idle.offer(100,4);idle.offer(400,4);assert(!idle.eligible(400));
     idle.observe(400,7,1);idle.offer(450,4);assert(idle.eligible(450));
@@ -817,7 +845,7 @@ static void autoTest(){
     AutoEvidence plan;
     assert(!plan.eventDue(100,false) && plan.eventDue(100,true) && !plan.eventDue(144,true));
     assert(plan.eventDue(145,true) && !plan.eligible(224));
-    plan.offer(828,9);
+    plan.observe(826,8,1);plan.offer(828,9);
     assert(!plan.eligible(828) && !plan.eligible(977));
     plan.stage(978,32,18);
     plan.review(978,16,0,0);
@@ -839,7 +867,7 @@ static void autoTest(){
     assert(plan.eligible(2000));
     for(unsigned j=0;j<3;++j){
         unsigned f=2000+75*j;
-        plan.offer(f,15);
+        plan.observe(f,7,2);plan.offer(f,15);
         assert(plan.eligible(f));
         plan.stage(f,1920,1080);
         for(unsigned k=0;k<20;++k)plan.record(k,8,false,dark,bright,1);

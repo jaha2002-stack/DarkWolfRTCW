@@ -923,3 +923,41 @@ was SUNLIGHT 4499b3a, Run 52497432669. Keep P04U 52080745692 protected.
   coverage, frame-time tails and GPU dispatch timing. Require actual
   moving shadows, clean contacts, stable 75 FPS and a visual review.
   Leave ULA.06B open pending hardware acceptance. No ULA.06C or Promotion.
+
+### ULA.06B Contrast · candidate after Receivers Run 52541420796
+
+Parent 25bb13a, evidence 20261230T031201995Z. All 27972 requested frames
+active. In isolated controls only 1/29373 cage samples and 259/145152
+Crypt2 fire samples exceeded five display codes. On frame 28476 the
+fire peak was 0.44 even with 21 blocked probes. Nine 112–127 ms frames
+coincided with full-size captures. Avoid F12. Keep monitoring Escape1.
+
+The test profile changes only already bound, unique native fixtures.
+Keep original radius r for scene selection, registry identity and temporal
+membership. For cluster bounds and per-pixel support, use max(r,160)
+for cage lights and max(r,clamp(1.5r,160,240)) for fire, in map units
+before the existing global radius scale. For distance d and support R
+add (1-oldWeight) * k * saturate(1-d²/R²)² to the old quadratic weight.
+Trial k is 0.16 for lamps and 0.22 for flames. The peak stays at one.
+Integrated local energy increases. Check overbright surfaces, seams,
+cluster parity, frame tails and GPU time. No new emitters, ambient
+multiplier or lightmap edits. Unlinked materials and absent native rows
+do not acquire lighting. Home restores the old non-hard path. F1 is OFF.
+
+Passes 7/8 still isolate cage/fire visibility. One extra 32x18 control
+per audit rotates independently. Read ula06b_check_pass, valid, invalid,
+changed, strong, peak, lane and brighter on the recorded frame.
+9 excludes only BSP models uniquely owned by func_door or
+func_door_rotating. 10 excludes the personal world mesh. 11 excludes
+tagged P03D2 NPC parts. Compare each to the normal hard reference.
+A second blocker can still hide the light. Motion can request pass 9
+once per 15 frames. door_model and pose describe the first changing
+door on that frame. The control measures the whole class, not an
+individual door if several are in view. 12 compares the clear parent
+profile to clear candidate pass 6. 13 keeps the new curve at the old
+cutoff, isolating additional reach against 6. These controls are on
+different frames. Do not subtract unrelated frames. Inspect expanded,
+fixture counts and class visibility together. None of these passes
+changes the presented frame. Automatic capture requires recent strong
+isolated fixture evidence and can revisit fixtures on a new map.
+The four-thumbnail limit remains global. Pending hardware review.

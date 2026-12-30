@@ -51,14 +51,15 @@ float3 ApplyOutputPost(float3 x){return x;}
 // Analytic test wall at x=2. Only the ray intersection primitive is substituted.
 uint TraceShadowHit(float3 origin,float3 dir,float maxT,bool closest,uint mask){
     if(dir.x<=0 || closest)return 0u;
-    if(mask!=255u && mask!=1u && mask!=130u)return 0u;
-    float wall=mask==130u?(origin.y>2.5?7.0:4.5):2.0;
+    if(mask!=255u && mask!=1u && mask!=142u)return 0u;
+    float wall=mask==142u?(origin.y>2.5?7.0:4.5):2.0;
     float t=(wall-origin.x)/dir.x;
     return t>.001 && t<maxT?1u:0u;
 }
 )";
     shader+=slice(ray,"struct Light\n{","struct ShadowPayload");
     shader+=R"(
+static const uint p04Pass=0;
 static const float4 gSunDirection=float4(1,0,0,2);
 static const uint3 gIndependentAlbedoPad=uint3(0,1,0);
 StructuredBuffer<Light> gLights : register(t0);
@@ -74,7 +75,7 @@ float TraceVisibility(float3 o,float3 d,float t){
     shader+=R"(
 static const float3 gCameraPos=float3(0,0,10);
 uint ULA06Index(float3 p,float3 L,float stop,uint mask){
-    if(mask==2u)return p.x>.5 && p.x<1.5 && L.z>0?128u:64u;
+    if(mask==14u)return p.x>.5 && p.x<1.5 && L.z>0?128u:64u;
     if(stop<=.1)return p.x==2?64u:0u;
     return p.x==3?128u:64u;
 }
@@ -128,6 +129,14 @@ RWStructuredBuffer<float4> values : register(u0);
 void main(uint3 id:SV_DispatchThreadID){
     uint n=id.x;
     float3 p=float3(0,0,0),normal=float3(1,0,0);
+    float u=float(n)/31;
+    float previous=(1-u)*(1-u);
+    float broadened=ULA06Falloff(previous,u*u,1,.22);
+    if(ULA06Mask(0)!=255u || ULA06Mask(9)!=251u || ULA06Mask(10)!=127u ||
+       ULA06Mask(11)!=247u || ULA06Mask(12)!=255u || broadened<previous ||
+       broadened>1 || ULA06Falloff(0,160*160,160,.16)!=0 ||
+       abs(ULA06Falloff(0,80*80,160,.16)-.09)>.00001 ||
+       abs(ULA06Falloff(.04,80*80,160,.22)-.1588)>.00001){values[n]=0;return;}
     float4 clearLayer=float4(0,0,0,1);
     if(!ULA06ProxySurface(1,2,normal,clearLayer) ||
        ULA06ProxySurface(11,2,normal,clearLayer) ||
