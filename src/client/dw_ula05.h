@@ -11,7 +11,7 @@ namespace DW_Direct {
 // Preserve 0x7f and 0xff membership. Static BSP 1, general live 2,
 // door 4, tagged NPC 8 and personal 128. Solar live union is 142.
 constexpr unsigned char casterMask(unsigned mask,unsigned role=0){
-    return mask==1?1:mask==128?128:mask==4 && (role==4 || role==16)?4:role==32?8:2;
+    return mask==1?1:mask==128?128:mask==4 && (role==4 || role==16)?4:(role==32 || (role==0 && mask==8))?8:2;
 }
 // Only exact, already-bound POINT fixtures. The authored radius remains
 // the registry key. No second row, no change to the selection budget.

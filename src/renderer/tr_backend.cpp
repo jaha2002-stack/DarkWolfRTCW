@@ -928,6 +928,15 @@ void RB_UpdateDXRInstance(trDXRMesh_t* mesh, int surfaceId, uint32_t instanceID,
 	// The fill at the eye cannot be occluded by its own avatar.
 	desc.mask = instanceID == GL_RAYTRACING_INSTANCE_PERSONAL_SHADOW ? 0x80 : 0xFF;
 
+    // Visible body parts have canonical P03C tags. Keep their ordinary
+    // instance IDs so hidden-NPC lifetime and visibility probes stay separate.
+    const auto& entity=backEnd.currentEntity->e;
+    const unsigned role=entity.p03IdentityTag&255u;
+    if(!desc.instanceID && !(entity.renderfx&(RF_FIRST_PERSON|RF_DEPTHHACK)) &&
+       role>=DW_P03_ROLE_LEGS && role<=DW_P03_ROLE_HEAD &&
+       DW_P03C::valid(entity.p03IdentityTag,entity.p03Generation,entity.p03EntityNumber,MAX_GENTITIES))
+        desc.mask=8;
+
 	RB_CopyModelMatrixToDXRTransform(modelMatrix, desc.transform);
 
 	if (!surf->dxrInstanceHandle)

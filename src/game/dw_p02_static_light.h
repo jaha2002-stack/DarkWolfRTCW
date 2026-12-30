@@ -1,6 +1,17 @@
 #pragma once
 // Engine/CGame adapter only: no network or save-format change.
 // Tagged overdraw is intercepted by the local engine before reaching renderer.
+namespace DW_FlameVisual {
+// The collision clock stops advancing when a chunk comes to rest.
+// Advance only sprite animation and opacity, never simulation state.
+inline void stopped(int now,int start,int end,int lastMove,float& phase,float& alpha){
+    if(end<=start || now>=end){alpha=0;return;}
+    float elapsed=float(now-start)/float(end-start);
+    if(phase<elapsed)phase=elapsed;
+    float t=float(now-lastMove)/160.f;
+    if(t>0)alpha*=t>=1 ? 0.f : 1.f-t*t*(3.f-2.f*t);
+}
+}
 namespace DW_StaticLight {
 constexpr int Tag=0x40000000, Capacity=256;
 constexpr int encode(int id){return Tag|id;}

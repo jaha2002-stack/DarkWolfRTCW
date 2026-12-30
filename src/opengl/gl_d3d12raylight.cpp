@@ -5527,6 +5527,40 @@ R"DXRHLSL(    float ambientEnergy = dot(max(gAmbientColor.rgb * gAmbientColor.a,
                 }
             }
         }
+        // Occlude a bounded fraction of existing bake. No additive light,
+        // no static-only shadow and no stacking with prior modulation.
+        [branch] if(p04Pass!=6u && p04Pass!=7u && p04Pass<12u && (hdrPixel || !fixedFog) &&
+            (gIndependentAlbedoPad.y&0x02000000u) && gSunEnabled==0 && exchange==1 &&
+            all(mapVisibility==1) && all(worldPos>float3(1688,2712,-81)) &&
+            all(worldPos<float3(3816,3864,319))){
+            uint base=1121u+(gIndependentAlbedoPad.y&65535u);
+            uint start=base+(uint)gSunDirection.w;
+            [branch] if(start+10u<=3105u && gLights[base].normal.z==10){
+                float total=0,loss=0;
+                [loop] for(uint j=0;j<10u;++j){
+                    float3 d=gLights[start+j].position-worldPos;
+                    float d2=dot(d,d);
+                    if(d.z<=0 || d2<1 || d2>=129600)continue;
+                    blockedKinds|=32u;
+                    float3 L=d*rsqrt(d2);
+                    float t=1-d2/129600;
+                    float w=t*t*L.z*saturate(dot(N,L));
+                    if(w<=0)continue;
+                    total+=w;
+                    if(w<.002)continue;
+                    blockedKinds|=128u;
+                    if(!any(hardFace))hardFace=ULA06Normal(int2(pixel),positionSample,N);
+                    float3 a=worldPos+.025*hardFace;
+                    float stop=sqrt(d2)-.1;
+                    [branch] if(TraceShadowHit(a,L,stop,false,142u&ULA06Mask(p04Pass)))
+                        if(!TraceShadowHit(a,L,stop,false,1u))loss+=w;
+                }
+                if(loss>0){
+                    mapVisibility=1-.55*loss/max(.8,total);
+                    blockedKinds|=4u;
+                }
+            }
+        }
     }
     if(p04Pass==3u && probeDirect)
         p04Result.Store(directOffset+44u,firstOwner|(blockedKinds<<16));
@@ -6404,6 +6438,12 @@ static bool DW_UploadCurrentLights(bool allowDirect)
                 dst.axisV={tri.c[0]-tri.a[0],tri.c[1]-tri.a[1],tri.c[2]-tri.a[2]};
                 dst.radius=tri.emitter?1.f:0.f;
             }
+            // The first sky bound uses xy only. Reset the count above on every upload.
+            if(DW_Direct::hardActive(pad[1]) && batch.sky->panelCount==10 && end+10<=auditRows-64){
+                rows[auditWorld+world.count].normal.z=10.f;
+                for(const auto& p:batch.sky->panels)rows[end++].position={p[0],p[1],p[2]-1.f};
+            }
+            if(due)QD3D12_P01Sample("ula06b_panels",rows[auditWorld+world.count].normal.z);
         }
         // Reserve only unused rows. Never overwrite a world or solar record.
         if(pad[1]&0x00400000u){
@@ -7444,6 +7484,10 @@ bool glRaytracingLightingExecute(const glRaytracingLightingPassDesc_t* pass, boo
     p04.fixture=p04.checkPass=0;
     if(control){
         available=(g_glRaytracingLighting.constants.independentAlbedoPad[1]&0x02000000u)?1u:0u;
+        const auto* sky=DW_Direct::batch().sky;
+        if(available && sky && sky->panelCount==10 &&
+           auditWorld+(g_glRaytracingLighting.constants.independentAlbedoPad[1]&65535u)+sky->triangles.size()+10<=auditRows-64)
+            available|=4u;
         for(unsigned i=0;i<g_glRaytracingLighting.selectedSceneLightCount;++i){
             const auto& row=g_glRaytracingLighting.selectedLights[i];
             if(row.halfWidth>0 && row.intensity>0 && row.type==GL_RAYTRACING_LIGHT_TYPE_POINT)

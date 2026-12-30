@@ -257,6 +257,9 @@ struct SkyTriangle {
     bool emitter;
 };
 struct Solar {
+    // Indexed in BSP face order. These are visibility endpoints only.
+    std::array<V,10> panels{};
+    unsigned panelCount=0;
     static constexpr unsigned limit=1536;
     std::vector<SkyTriangle> triangles;
     V rgb{};
@@ -276,7 +279,32 @@ struct World {
     std::map<int,Fixture> fixtures;
     unsigned lampCandidates=0, lampConflicts=0;
     bool lampLimit=false;
+    void indexPanels(){
+        solar.panelCount=0;
+        if(name!="maps/assault.bsp" || fingerprint!=15529043112379052781ull)return;
+        unsigned seen=0;
+        for(const auto& g:groups){
+            if(g.first<7074 || g.first>7119 || (g.first-7074)%5)continue;
+            unsigned i=(g.first-7074)/5;
+            const auto& p=g.anchor;
+            if((seen&(1u<<i)) || g.family!=Baked || g.owner || g.faces!=1 ||
+               g.material!="textures/lights/light_xlight_2500" ||
+               g.shaderHash!=3827948618448853482ull || g.direction!=V{0,0,-1} ||
+               !(p[0]>=2048 && p[0]<=3456 && p[1]>=3072 && p[1]<=3504 &&
+                 (p[2]==280 || p[2]==320)))return;
+            for(unsigned j=0;j<10;++j)if((seen&(1u<<j)) && solar.panels[j]==p)return;
+            for(const auto& e:entities)if(e.located){
+                float d2=0;
+                for(int k=0;k<3;++k){float d=p[k]-e.p[k];d2+=d*d;}
+                if(d2<=32*32)return;
+            }
+            solar.panels[i]=p;
+            seen|=1u<<i;
+        }
+        if(seen==1023)solar.panelCount=10;
+    }
     void indexLamps(){
+        indexPanels();
         fixtures.clear();lampCandidates=lampConflicts=0;lampLimit=false;
         // Only the active map, once per load. Reject the entire join on overflow.
         size_t budget=2000000;

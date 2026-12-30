@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 // NOTE: some AI's are treated different, mostly for aesthetical reasons.
 
 #include "cg_local.h"
+#include "../game/dw_p02_static_light.h"
 
 // a flameChunk is a ball or section of fuel which goes from fuel->blue ignition->flame ball
 // optimization is necessary, since lots of these will be spawned, but as they grow, they can be
@@ -893,6 +894,27 @@ void CG_AddFlameSpriteToScene( flameChunk_t *f, float lifeFrac, float alpha ) {
 		return; // we dont want to see this
 
 	}
+    if(!f->ignitionOnly && f->velSpeed<=1 && unsigned(f->ownerCent)<MAX_GENTITIES &&
+       cg_entities[f->ownerCent].currentState.aiChar==AICHAR_ZOMBIE){
+        static int checked=-1;
+        static bool enabled=false;
+        if(checked!=cg.time){
+            checked=cg.time;
+            char mode[16]={};
+            sys->Cvar_VariableStringBuffer("dw_ula06b",mode,sizeof(mode));
+            enabled=atoi(mode)==1;
+        }
+        if(enabled){
+            DW_FlameVisual::stopped(cg.time,f->timeStart,f->timeEnd,f->baseOrgTime,lifeFrac,alpha);
+            static int samples=0,last=-1000;
+            if(samples<12 && (cg.time<last || cg.time-last>=1000)){
+                ++samples;last=cg.time;
+                CG_Printf("ULA06B_STOP owner=%d time=%d idle=%d phase=%.3f alpha=%.3f\n",
+                    f->ownerCent,cg.time,cg.time-f->baseOrgTime,lifeFrac,alpha);
+            }
+            if(alpha<=0)return;
+        }
+    }
 	radius = ( f->size / 2.0 );
 	if ( radius < 6 ) {
 		radius = 6;

@@ -961,3 +961,23 @@ fixture counts and class visibility together. None of these passes
 changes the presented frame. Automatic capture requires recent strong
 isolated fixture evidence and can revisit fixtures on a new map.
 The four-thumbnail limit remains global. Pending hardware review.
+
+### ULA.06B Overhead (research only)
+
+Parent be7ba8c, Run 52673905483. Both 0404 and 0413 recorded no expanded
+points on Assault. The depot fixtures are baked-only XLight surfaces.
+On the matching BSP require all ten downward anchors and reject a competing
+point within 32 units. Reuse sky SRV space only with complete scene data.
+The 360-unit support and 55% cap are experimental bounds on removal of
+existing light, not measured emitter power. Clear rays, static-only hits
+and prior visibility reductions get no further modulation. Static walls
+veto a dynamic hit. A shared baked value cannot identify individual lamps
+exactly. Check for spill, over-darkening and frame cost under overlapping lamps.
+
+AUTO expects ula06b_panels=10 on eligible Assault audits. Pass 7 removes
+panel and linked lamp shadows, 10 excludes personal, 11 excludes canonical
+body parts and supplemental NPCs. Compare same-frame display deltas near
+the truck. Zero hits with ten anchors calls for receiver and TLAS inspection.
+Crypt2 ULA06B_STOP logs up to twelve stalled zombie sprite observations.
+No samples would leave other effect paths open. Home disables hard mode
+and the sprite correction. No changes to damage, lifetime or collision.

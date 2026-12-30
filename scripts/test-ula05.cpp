@@ -883,7 +883,37 @@ static void autoTest(){
     assert(!fail.eligible(90000) && !fail.saved && !fail.seen);
     std::puts("ULA06B AUTO same-frame control, invalid samples, deduplication and shot budget PASS");
 }
+static void overheadTest(){
+    using namespace DW_ALDR;
+    World w;
+    w.name="maps/assault.bsp";w.fingerprint=15529043112379052781ull;
+    Candidate g;
+    g.family=Baked;g.faces=1;g.material="textures/lights/light_xlight_2500";
+    g.shaderHash=3827948618448853482ull;g.direction={0,0,-1};
+    for(int i=0;i<10;++i){
+        g.first=7074+5*i;g.anchor={2048.f+100*i,3152,320};
+        w.groups.push_back(g);
+    }
+    w.indexLamps();assert(w.solar.panelCount==10 && w.fixtures.empty());
+    Evidence e;e.located=true;e.p=g.anchor;w.entities={e};
+    w.indexLamps();assert(!w.solar.panelCount);
+    w.entities.clear();w.groups.push_back(g);w.indexLamps();assert(!w.solar.panelCount);
+    w.groups.pop_back();++w.fingerprint;w.indexLamps();assert(!w.solar.panelCount);
+    --w.fingerprint;++w.groups.back().shaderHash;w.indexLamps();assert(!w.solar.panelCount);
+    w.groups.pop_back();w.indexLamps();assert(!w.solar.panelCount);
+    static_assert(DW_Direct::casterMask(8)==8 && DW_Direct::casterMask(8,4)==2);
+    float phase=.2f,alpha=1;
+    DW_FlameVisual::stopped(500,0,1000,420,phase,alpha);
+    assert(phase==.5f && alpha==.5f);
+    DW_FlameVisual::stopped(580,0,1000,420,phase,alpha);
+    assert(phase>.5f && !alpha);
+    phase=.9f;alpha=1;
+    DW_FlameVisual::stopped(500,0,1000,500,phase,alpha);
+    assert(phase==.9f && alpha==1);
+    DW_FlameVisual::stopped(500,0,500,500,phase,alpha);assert(!alpha);
+}
 int main() {
+    overheadTest();
     runtimeRouteTest();
     autoTest();
     targetTest();

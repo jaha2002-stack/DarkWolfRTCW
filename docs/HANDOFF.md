@@ -147,3 +147,8 @@ Escape1 cage lamps and moving doors, then Insert for Crypt2 torches.
 No manual captures. Exit normally and collect the ZIP in ula05-results.
 Review the controls and limitations in docs/ula/ULA05.md. Keep P04U
 Run 52080745692 protected. ULA.06C waits for explicit ULA.06B acceptance.
+
+ULA.06B Overhead follows Contrast be7ba8c (52673905483) on
+research/p05-ula06b-overhead. See docs/ula/ULA05.md for the Assault depot
+and Crypt2 zombie fire checks. Pending hardware timing and visual acceptance.
+P04U 52080745692 remains protected. No promotion or ULA.06C transition.
